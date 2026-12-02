@@ -14,7 +14,7 @@ Started 2026-12-02. Each interface is revisited alone, for a minimal contract, a
 | Store | Done, 2026-12-02, amended the same day for the direction |
 | Volume | Done, 2026-12-02 |
 | Authority | Done, 2026-12-02 |
-| Engine | Next |
+| Engine | Interface done, 2026-12-02; its documents still to rewrite |
 
 ### Direction: a synced filesystem is a Store
 
@@ -112,6 +112,38 @@ Carried to the engine review:
 
 - An edit accepted into a detached subtree vanishes from the tree without a word. The authority combines by identity, as designed; whether the engine says anything is its question.
 - A preserved version's remote side may name bytes that are not local, now that content is lazy.
+
+### Engine: interface done
+
+The engine takes a local Store and an Authority and presents a Store. [sync.engine.ts](./sync.engine.ts) is now:
+
+```ts
+synced({ storage: Store, authority }): Promise<SyncEngine>
+
+interface SyncEngine {
+	readonly store: Store
+	sync(): Promise<void>
+	status(): Promise<{ initialized: boolean; pending: number }>
+	conflicts(): Promise<Conflict[]>
+	dismiss(id: string): Promise<void>
+}
+```
+
+- `storage` is a Store, the engine's private storage; `store` replaces `volume`, and the host wraps it with `volume()`.
+- The synced Store's node IDs are the tree's entity IDs, so the map between view IDs, backend IDs and entity IDs is gone.
+- Before the first bootstrap every call on the Store rejects with `EAGAIN`. `ReplicaError` keeps one code, `TREE_MISMATCH`; `UNINITIALIZED` became `EAGAIN`, and `LOCKED` went with the lease.
+- A call that resolves is durable locally, which is stronger than Store requires.
+- An edit the authority accepts into something removed elsewhere goes with it, without notice. It stays in the authority's trash until purge.
+
+Cut, as more than the design needs:
+
+- `close()`. Its job was the lease, and the engine runs nothing in the background.
+- The status phase. A host knows when a pass is running, since it called `sync()`; it cannot know whether a bootstrap ever completed or how much is pending.
+- Error issues. `sync()` rejects with the failure, and the lasting sources of errors, the lease and collisions with entries the engine did not own, are gone. `issues()` and `conflict(id)` became `conflicts()`.
+- The base and remote sides of a conflict and its operation list. A preserved version holds the local state that lost and its bytes, the only thing that exists nowhere else; what won is the tree. Those bytes are always local, so lazy content does not touch it.
+- The private `StoredConflict` type, which is the implementation's format.
+
+Still to do: [sync-state.md](./sync-state.md), the [main design](../../tasks/fs-sync-design.md), the [walkthrough](./sync-walkthrough.html) and the sections below describe the engine before the direction was set.
 
 ## Current milestone
 
