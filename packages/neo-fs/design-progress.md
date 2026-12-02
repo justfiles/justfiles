@@ -13,7 +13,8 @@ Started 2026-12-02. Each interface is revisited alone, for a minimal contract, a
 | Direction | Set, 2026-12-02 |
 | Store | Done, 2026-12-02, amended the same day for the direction |
 | Volume | Done, 2026-12-02 |
-| Authority, engine | Next |
+| Authority | Done, 2026-12-02 |
+| Engine | Next |
 
 ### Direction: a synced filesystem is a Store
 
@@ -81,6 +82,36 @@ Considered, and not needed:
 - `rename` refusing to overwrite, a `flush` that also covers the parent directory, `exists`, `mkdir` with parents, `rm` ignoring a missing path, and more detail in a watch event. Each is a few lines over the existing calls, or works as written.
 
 Known edge: a new file is a `create`, which makes it empty, then a `write`. A crash between the two leaves an empty file, and a synced store sends it on, as it would any file.
+
+### Authority: done
+
+Reviewed on the necessity test, under the direction above. Most of the contract stands. Changed in [sync.authority.ts](./sync.authority.ts):
+
+- A file's bytes are described by `Content`, a hash and a size that travel together, so a synced Store can answer for a file whose bytes are not local yet. The authority checks the size against the bytes.
+- No name is reserved. `STATE_DIR` and the rule that refused a root entry named `.sync` are gone, since the engine's storage no longer shares a root with the user's files. The comments in [sync.engine.ts](./sync.engine.ts) still mention it until the engine review.
+- Uploaded bytes that no entity refers to yet are kept long enough to submit the proposal that does. Without that sentence an authority could drop an upload at once and the client would retry forever. A `missing-content` rejection loses nothing: upload again and propose under a new ID.
+- Names follow Store's rule and are the same only when identical, so `a.txt` and `A.txt` are two files on every device. Synced names live in the engine's records and are never used as backend file names, so no device has trouble holding both; the folder mirror will have to deal with a disk that ignores case.
+- Modified time stays local and is not synced. It says when this replica's copy changed: a file edited elsewhere a week ago and synced today is modified today, here. For a file whose bytes are not local yet, that is when the change arrived, and fetching the bytes later does not move it. An app that wants the time of the last edit by a person keeps it itself.
+
+Removed, as surface nothing uses under the direction; each can come back without breaking anything:
+
+- `Revision` and `Entity`. A revision compared an installed file with its target, and nothing is installed into a tree now. A bootstrap and a change carry plain `EntityData`.
+- `delete` in `Operation`. No client writes one: removal is an update that detaches, and only the authority purges, which still reaches clients as a `Change`.
+- `target` in an update. Nothing in Store or Volume can retarget a symlink, so its target is fixed at creation, and the authority merges content, location and mode.
+
+Checked and left as written:
+
+- Generations and stored outcomes. The cost is that the authority can discard outcomes only by expiring a generation, which makes that replica bootstrap again.
+- Settling pending work after a rebootstrap. Known edge: an edit whose outcome was never learned is proposed again when the entity still equals its base, so it can apply twice if someone reverted the entity to exactly that state in between.
+- Authorization failures reject and are retried, which is right while a tree belongs to one user.
+- A bootstrap arrives in one response. Fine at the sizes in scope; paging is a known limit beyond that.
+- `changes` is pull only; when to call it is the host's business.
+- Lazy reads against "only current content is retained": bytes that are gone mean the file has moved on, so catch up and read the newer ones.
+
+Carried to the engine review:
+
+- An edit accepted into a detached subtree vanishes from the tree without a word. The authority combines by identity, as designed; whether the engine says anything is its question.
+- A preserved version's remote side may name bytes that are not local, now that content is lazy.
 
 ## Current milestone
 

@@ -16,6 +16,8 @@ import type { NodeSpec } from './node'
  * - Content: bytes are retained for the current state of every live entity, for detached
  *   entities until purge, and for a bootstrap snapshot until its generation expires.
  *   Superseded content may be collected at any time; clients fetch only the latest state.
+ *   Uploaded bytes that no entity refers to yet are kept long enough to submit the
+ *   proposal that does.
  * - Purged IDs: the authority remembers purged entity IDs for at least as long as any
  *   generation that could carry a create for them, and rejects such a create as invalid-tree.
  */
@@ -64,19 +66,19 @@ export interface Authority {
 
 export type EntityId = string
 
-/**
- * Reserved root entry name. Clients keep private sync state there, so the authority
- * rejects any entity with this name under the root as invalid-tree.
- */
-export const STATE_DIR = '.sync'
-/** SHA-256 of canonical EntityData, including identity and location; see the design doc. */
-export type Revision = string
-/** Opaque position in one tree's history, distinct from an entity revision. */
+/** Opaque position in one tree's history. */
 export type Cursor = string
 /** Authority-issued submission scope for one replica and tree. */
 export type Generation = string
 /** SHA-256 of the file bytes, encoded as lowercase hex. */
 export type Hash = string
+
+/**
+ * A file's bytes, described without holding them: enough to answer for a file whose
+ * bytes are not local yet. The two travel together. The authority checks size against
+ * the bytes and rejects a mismatch as an invalid proposal.
+ */
+export type Content = { hash: Hash; size: bigint }
 
 /**
  * Filesystem data with global IDs and file bytes referenced by hash.
@@ -86,10 +88,7 @@ export type EntityData = NodeSpec & {
 	id: EntityId
 	parent: EntityId | null
 	name: string
-} & ({ type: 'file'; content: Hash } | { type: 'directory' | 'symlink' })
-
-/** An accepted node with its state hash. Equal states have equal revisions, even after an undo. */
-export type Entity = EntityData & { revision: Revision }
+} & ({ type: 'file'; content: Content } | { type: 'directory' | 'symlink' })
 
 export type Bootstrap = {
 	root: EntityId
@@ -99,11 +98,14 @@ export type Bootstrap = {
 	 * Every live entity, including detached subtrees. Content for a detached file is
 	 * retained by the authority until purge and need not be fetched at bootstrap.
 	 */
-	nodes: Entity[]
+	nodes: EntityData[]
 }
 
-/** Full accepted states and explicit deletions; a deletion is not a filesystem node. */
-export type Change = { type: 'put'; node: Entity } | { type: 'delete'; id: EntityId }
+/**
+ * Full accepted states and explicit deletions; a deletion is not a filesystem node.
+ * Deletions come only from the authority's purge.
+ */
+export type Change = { type: 'put'; node: EntityData } | { type: 'delete'; id: EntityId }
 
 export type ChangeBatch = {
 	cursor: Cursor
@@ -123,7 +125,8 @@ export type Changes = { status: 'ok'; batches: ChangeBatch[] } | BootstrapRequir
  * Resolve paths to global IDs when authoring; moving a directory does not rewrite descendants.
  * Parent and name form one location for rebasing, even when only one is supplied.
  * A parent of null detaches the entity with its subtree in one operation; a later update
- * may re-attach it. Delete is reserved for purging and requires an entity without children.
+ * may re-attach it. Nothing here deletes: removal is a detach, and purging is the
+ * authority's. A symlink's target is fixed at creation.
  */
 export type Operation =
 	| { type: 'create'; node: EntityData }
@@ -133,32 +136,30 @@ export type Operation =
 			changes: {
 				parent?: EntityId | null
 				name?: string
-				content?: Hash
-				target?: string
+				content?: Content
 				mode?: number
 			}
 	  }
-	| { type: 'delete'; id: EntityId }
 
 /**
  * IDs are globally unique and reused only for retries. Each entity appears once at most.
  * Base has exactly the operated entity IDs: null for creates, complete before-state data
- * for updates/deletions, with each node's ID matching its key. These are merge inputs,
- * not strict revision guards, and may describe earlier local work never accepted verbatim.
+ * for updates, with each node's ID matching its key. These are merge inputs, not strict
+ * guards, and may describe earlier local work never accepted verbatim.
  * Operations describe one atomic change from that base; array order is not a timeline.
  * Clients may collapse consecutive edits to one entity into one operation with the earliest
  * base, and may bundle a connected group of new entities into one proposal. An edit to an
  * existing entity waits for its prerequisites to be installed, keeping its original base.
  * Retries preserve the entire request, including base.
  *
- * Rebase content, location, symlink target, and mode separately; mode is one whole value.
+ * Rebase content, location, and mode separately; mode is one whole value.
  * Apply a component if current still equals base; an already-satisfied change is a no-op;
  * competing values conflict.
- * Deletion requires unchanged entity data, or an already-absent entity. Never resurrect
- * a deleted entity; a detached one is not deleted. Validate the final root, directory parents,
- * sibling names, and cycles; a root child named STATE_DIR is invalid. Detached entities keep
- * their name, have no siblings to collide with, and cannot be attached beneath their own subtree.
- * Name replacement explicitly deletes or moves the known occupant. New content must exist
+ * An update never brings back a deleted entity; a detached one is not deleted.
+ * Validate the final root, directory parents, sibling names, and cycles. Names follow
+ * Store's rule and are the same only when identical. Detached entities keep their name,
+ * have no siblings to collide with, and cannot be attached beneath their own subtree.
+ * Name replacement explicitly detaches or moves the known occupant. New content must exist
  * before acceptance. Base data cannot bypass authorization or current tree validation.
  */
 export type Proposal = {
@@ -174,6 +175,11 @@ export type Outcome =
 			status: 'rejected'
 			/** Authority position at the decision; catch up before capturing the remote side. */
 			cursor: Cursor
+			/**
+			 * conflict and invalid-tree: the local work lost and is preserved.
+			 * missing-content: the proposed bytes are not there. Nothing lost: upload them
+			 * again and propose under a new ID.
+			 */
 			reason: 'conflict' | 'invalid-tree' | 'missing-content'
 			message: string
 	  }
