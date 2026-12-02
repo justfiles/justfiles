@@ -10,13 +10,34 @@ Started 2026-12-02. Each interface is revisited alone, for a minimal contract, a
 
 | Interface | Status |
 | --- | --- |
-| Store | Done, 2026-12-02 |
-| Volume | Next |
+| Direction | Set, 2026-12-02 |
+| Store | Done, 2026-12-02, amended the same day for the direction |
+| Volume | In review |
 | Authority, engine | Not started |
+
+### Direction: a synced filesystem is a Store
+
+A Volume is the interface a consumer program holds, like `node:fs`, and it always sits on exactly one Store. What varies is the Store beneath it:
+
+```ts
+volume(idbStore(name))                                        // local only
+volume(synced({ storage: idbStore(name), authority }).store)  // synced
+volume(remoteStore(url))                                      // remote only
+```
+
+- `synced` takes a local Store and an Authority and returns a Store, with its controls (sync, status, issues) beside it. The local Store is whatever the platform has: IndexedDB, SQLite, a private directory.
+- The local Store is the engine's private storage: its journal and state, and file bytes by hash. It is not a tree anyone browses, and no accepted tree is laid out at its root.
+- Lazy content falls out of that: a file whose bytes are not local yet is fetched on its first read. A large volume costs its metadata, not its bytes.
+- The journal stays. Every write goes through the Volume, so the engine records each edit and its base as it happens; nothing is found by scanning.
+- A real folder that other programs edit is a separate component, mirroring a folder against a Volume. Scanning and comparing live only there.
+
+This removes from the older design, whose text is still below and in the design documents until the engine review: `engine.volume` as a second Volume implementation, the accepted tree at the storage root and installing into it, entries the engine does not own, the reserved `.sync` name in the protocol, renaming removed folders into a trash directory, and the rule that storage must be one Store.
+
+Open for the later reviews: the Authority must send each file's size, so a file can be described before its bytes arrive; and what the synced Store shows before its first bootstrap.
 
 ### Store: done
 
-Store is the primitive a backend implements, modeled on a real filesystem. It is not the place to guard against how it is used. No signature changed; the contract in [store.ts](./store.ts) now says:
+Store is the primitive a backend implements, modeled on a real filesystem. It is not the place to guard against how it is used. The contract in [store.ts](./store.ts) now says:
 
 - An ID is the backend's own identity for a node, such as an inode number or a database key. It survives move, write, update and reopening the store, is unique among existing nodes, and may be reused after a removal.
 - Names hold no `/` or NUL. Whether two names are the same is the backend's to say, as on a filesystem that ignores case; a node reports the name it is stored under.
@@ -24,6 +45,12 @@ Store is the primitive a backend implements, modeled on a real filesystem. It is
 - `write` is in place and may be seen half-done. An atomic replacement is a new file moved over the old one. `move` always replaces.
 - `flush` stays per node. Until flushed, a crash may lose a change, leave a write half-done, or keep a later change without an earlier one; a move is kept whole or not at all.
 - A directory's `mtimeNs` and `size` are backend-defined. Mode is data: no call fails because of a node's mode.
+
+Three changes follow from the direction, so that a synced filesystem can be a Store:
+
+- `remove` takes a directory with everything beneath it, in one call, so removing a folder reaches a synced store as one edit. Refusing a nonempty directory is Volume's rule.
+- An optional `watch`, the only signature change: a store that changes on its own reports the nodes that changed. A plain backend leaves it out. It is a wake, not a log, and it is what Volume reports as `remote`.
+- One error code, `EAGAIN` in [error.ts](./error.ts): the data cannot be reached right now, for a lazy read while offline and for a remote store.
 
 Considered and dropped:
 
@@ -34,9 +61,8 @@ Considered and dropped:
 Carried to the later reviews:
 
 - Host: opening a store once, the two-tab case, is the host's job.
-- Engine: the lease built from Store calls is redundant now. Replacing a file by temp-and-move gives the entry a new backend ID, to record after each install. Look a name up before installing onto it, and decide what happens to siblings that differ only by case. Writes through the view can be atomic, since they are journaled.
-- Volume: `rename` keeps replacing by calling `move`; `writeFile` is not atomic on a plain volume.
-- Open: whether Store needs a signal that it changed, to decide with the engine.
+- Engine: the lease built from Store calls is redundant. It may be stronger than the Store contract, for instance never showing a half-done write, since it journals them.
+- Volume: `rename` keeps replacing by calling `move`; `writeFile` is not atomic on a plain store.
 - Known limit: a file must fit in memory, to revisit with sync.
 
 ## Current milestone

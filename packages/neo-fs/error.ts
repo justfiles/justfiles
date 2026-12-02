@@ -41,6 +41,8 @@ export type FsErrorCode =
 	| 'ENFILE'
 	/** Storage failed to read, write, or persist data. */
 	| 'EIO'
+	/** The data cannot be reached right now, such as bytes not yet local while offline. */
+	| 'EAGAIN'
 	/** The filesystem does not support the requested operation. */
 	| 'ENOTSUP'
 	/** The platform does not provide the required system call. */

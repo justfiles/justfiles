@@ -14,8 +14,8 @@ export const DIR_MODE = 0o755
  * from this volume's root. Resolve `..` after following links; at root it stays at root.
  * Parent components follow symlinks. Link loops and other failures reject.
  * Mutating returned values does not change storage.
- * Calls do not form transactions, and external writers may race them; only writes
- * through this Volume are observable by watch.
+ * Calls do not form transactions. watch observes writes through this Volume and the
+ * changes its store reports through Store.watch, nothing else.
  * Known filesystem failures follow the FsError contract in error.ts.
  */
 export interface Volume {
@@ -103,7 +103,7 @@ export interface Volume {
 	): () => void
 }
 
-/** local: a write through this Volume. remote: an installed authority change (sync.engine.ts). */
+/** local: a write through this Volume. remote: a change its store reported (Store.watch). */
 export type WatchEvent = { source: 'local' | 'remote' }
 
 export function volume(store: Store): Volume {

@@ -62,7 +62,11 @@ export interface Store {
 	 */
 	move(id: NodeId, parent: NodeId, name: string): Promise<void>
 
-	/** Remove a file, symlink, or empty directory. Missing nodes and the root reject. */
+	/**
+	 * Remove a node; a directory goes with everything beneath it, in this one call.
+	 * A failure may leave part of a directory removed. Missing nodes and the root reject.
+	 * Refusing a nonempty directory is Volume's rule, not the store's.
+	 */
 	remove(id: NodeId): Promise<void>
 
 	/**
@@ -72,4 +76,11 @@ export interface Store {
 	 * Durability is limited to the backing storage's lifetime.
 	 */
 	flush(id: NodeId): Promise<void>
+
+	/**
+	 * Optional, for a store that changes on its own, such as one that syncs. Reports the
+	 * nodes whose state or entries changed without a call on this store. A wake, not a
+	 * log: nothing may depend on receiving every one. Returns the unsubscribe.
+	 */
+	watch?(listener: (ids: NodeId[]) => void): () => void
 }
