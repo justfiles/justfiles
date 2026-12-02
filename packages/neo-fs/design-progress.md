@@ -12,8 +12,8 @@ Started 2026-12-02. Each interface is revisited alone, for a minimal contract, a
 | --- | --- |
 | Direction | Set, 2026-12-02 |
 | Store | Done, 2026-12-02, amended the same day for the direction |
-| Volume | In review |
-| Authority, engine | Not started |
+| Volume | Done, 2026-12-02 |
+| Authority, engine | Next |
 
 ### Direction: a synced filesystem is a Store
 
@@ -64,6 +64,23 @@ Carried to the later reviews:
 - Engine: the lease built from Store calls is redundant. It may be stronger than the Store contract, for instance never showing a half-done write, since it journals them.
 - Volume: `rename` keeps replacing by calling `move`; `writeFile` is not atomic on a plain store.
 - Known limit: a file must fit in memory, to revisit with sync.
+
+### Volume: done
+
+Volume is the interface a consumer program holds, like `node:fs`, over exactly one Store. `volume(store)` is its one implementation; a proxy across a process or frame only forwards calls.
+
+Decisions are made out of necessity: a change goes in only when the design breaks without it. Reviewed on that test, [volume.ts](./volume.ts) stays as it was, with one sentence added and two comments following the direction:
+
+- Paths start with `/`; empty components and `.` are skipped, so a doubled or trailing slash changes nothing.
+- A `remote` watch event is a change the store reported through `Store.watch`; a `local` one is a write through this Volume.
+- `rm` keeps refusing a nonempty directory unless `recursive`, now over a `Store.remove` that takes the whole subtree.
+
+Considered, and not needed:
+
+- An atomic `writeFile`. It takes the whole buffer in one call, so sync never sees partial bytes, and a synced store saves the bytes before it records the edit. Only a plain real-folder backend can show a half-written file, to a reader during the write or after a crash, as a real filesystem does.
+- `rename` refusing to overwrite, a `flush` that also covers the parent directory, `exists`, `mkdir` with parents, `rm` ignoring a missing path, and more detail in a watch event. Each is a few lines over the existing calls, or works as written.
+
+Known edge: a new file is a `create`, which makes it empty, then a `write`. A crash between the two leaves an empty file, and a synced store sends it on, as it would any file.
 
 ## Current milestone
 

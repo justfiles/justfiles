@@ -10,9 +10,11 @@ export const DIR_MODE = 0o755
 
 /**
  * A rooted filesystem with absolute, slash-separated paths and no working directory.
- * Relative symlink targets resolve from the link's parent; absolute targets resolve
- * from this volume's root. Resolve `..` after following links; at root it stays at root.
- * Parent components follow symlinks. Link loops and other failures reject.
+ * Paths start with `/`; empty components and `.` are skipped, so a doubled or trailing
+ * slash changes nothing. Relative symlink targets resolve from the link's parent;
+ * absolute targets resolve from this volume's root. Resolve `..` after following links;
+ * at root it stays at root. Parent components follow symlinks. Link loops and other
+ * failures reject.
  * Mutating returned values does not change storage.
  * Calls do not form transactions. watch observes writes through this Volume and the
  * changes its store reports through Store.watch, nothing else.
