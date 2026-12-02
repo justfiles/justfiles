@@ -1,9 +1,9 @@
 import type { NodeSpec } from './node'
 
 /**
- * An authenticated connection to one shared filesystem tree. Entity IDs are global;
- * mapping them to Store IDs belongs to the client. Transport, authorization, and
- * storage failures reject; expected submission and catch-up outcomes are explicit.
+ * An authenticated connection to one shared filesystem tree. Entity IDs are global; the
+ * synced Store uses them as its node IDs. Transport, authorization, and storage failures
+ * reject; expected submission and catch-up outcomes are explicit.
  * Removal is detachment: an entity whose parent becomes null leaves the tree with its
  * subtree intact and remains restorable. The authority purges detached entities after
  * its retention period, and purges arrive as ordinary deletion changes.
@@ -173,7 +173,7 @@ export type Outcome =
 	| { status: 'accepted'; cursor: Cursor }
 	| {
 			status: 'rejected'
-			/** Authority position at the decision; catch up before capturing the remote side. */
+			/** Authority position at the decision; catch up to it before preserving the local work. */
 			cursor: Cursor
 			/**
 			 * conflict and invalid-tree: the local work lost and is preserved.

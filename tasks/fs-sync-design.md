@@ -1,111 +1,112 @@
 # Filesystem and sync design
 
-Build a complete local filesystem first. Add synchronization through an accepted filesystem plus a durable pending overlay, with one logical authority per shared tree. Use the same client engine and persistence format across runtimes. This document defines the target architecture; implementation and migration are separate work.
+Build a complete local filesystem first. Add synchronization as a filesystem of its own: a Store built from a local Store and one logical authority per shared tree, holding the authority's tree with a durable journal of pending local edits applied. Use the same client engine and persistence format across runtimes. This document defines the target architecture; implementation and migration are separate work.
 
 **Glossary**
 
 | Term | Meaning |
 | --- | --- |
-| Tree | One shared filesystem with one root: one authority history, one Store on the client, one `.sync`. Its identity is the root's entity ID. |
+| Store | The primitive a backend implements: nodes addressed by the backend's own IDs. Modeled on a real filesystem. |
+| Volume | The interface a consumer program holds, like `node:fs`: paths, over exactly one Store. |
+| Tree | One shared filesystem with one root and one authority history. Its identity is the root's entity ID. |
 | Replica | One device's copy of a tree, with a permanent replica ID the engine generates on first open. |
 | Authority | The one service per tree that accepts or rejects proposals, orders accepted changes, and keeps the history and content. |
-| Bootstrap | Fetching a complete snapshot of the tree at one cursor, to start from or to recover when history has expired. |
+| Bootstrap | Fetching a complete snapshot of the tree's metadata at one cursor, to start from or to recover when history has expired. |
 | Cursor | An opaque bookmark in a tree's history. The engine stores the cursor of the last batch it installed and asks for changes after it. |
 | Generation | A replica's current bootstrap generation. Every proposal carries it; an old generation is refused until the replica bootstraps again. |
-| Entity | A replicated file, directory or symlink with a global ID that survives moves. A `Node` is the local counterpart inside a Store or Volume. |
-| Revision | A hash of an entity's replicated state, including identity, location and mode. Equal states have equal revisions. |
+| Entity | A replicated file, directory or symlink with a global ID that survives moves. In the synced Store, an entity's ID is its node ID. |
 | Hash | SHA-256 of a file's bytes; how content is referenced everywhere. |
-| Edit | One local journal record: the operations of one write through the view, with their before-state and dependencies. |
-| Operation | One create, update or delete addressed by entity ID. Edits and proposals are made of them. |
+| Content | A file's bytes described without holding them: the hash and the size. |
+| Edit | One local journal record: the operations of one call on the synced Store, with their before-state and dependencies. |
+| Operation | One create or update addressed by entity ID. Edits and proposals are made of them. |
 | Proposal | One request to the authority: operations plus the exact base they were authored against, under a generation, with an immutable ID. |
 | Outcome | The authority's verdict on a proposal: accepted with a cursor, rejected with a reason and cursor, or bootstrap required. |
 | Change, batch | What the authority actually committed: full entity states or deletions, grouped per accepted proposal and delivered in cursor order. |
-| Accepted | The last authority state this replica has installed. Lives at the storage root. |
-| Pending | Local edits not yet retired by an installed acceptance. Lives under `.sync`. |
-| View | `engine.volume`: accepted state with pending edits applied. The only filesystem consumers use. |
+| Accepted | The last authority state this replica has installed, held as entity metadata in the engine's state. |
+| Pending | Local edits not yet retired by an installed acceptance. |
+| Synced Store | `engine.store`: accepted state with pending edits applied. The filesystem consumers use, through a Volume. |
 | Conflict | A preserved version: local work the authority refused, kept with its bytes until dismissed. Never blocks sync. |
-| Detach, trash, purge | Removal sets an entity's parent to null; the engine keeps it under `.sync/trash`; the authority deletes it after its retention period. |
-| Reconcile | The idempotent loop that makes storage match the target state. Installation, bootstrap and crash recovery are all one reconcile. |
+| Detach, purge | Removal sets an entity's parent to null; the authority deletes it after its retention period. |
 
 **Why a redesign**
 
 The current `packages/fs` syncs one replicated table between two Stores that share a seam, where a remote peer is just another Store. Rows carry a version with an author tag, deletions are tombstone rows in the same table, private subtrees are mount rows, and the host keeps the replica ID, both cursors and a discard flag in slots of its own. Writes are guarded by compare-and-set against whatever the peer holds at push time, which was already found insufficient: a guard taken at push time cannot tell a write that is merely stale from one that competes with another author, so the push guard was removed and conflicts were left to structural recovery rules such as revive, rename and re-parent, plus two whole-store resets. The model has no durable record of what state an edit was authored against, so it cannot preserve a losing edit, cannot explain a rejection, and cannot keep a replica usable while its own history is unsettled.
 
-This design keeps a durable accepted baseline and a journal of pending intent with the exact base each edit was authored against, one filesystem-aware authority that rebases by identity and decides atomically, a view that always converges to the authority while losing work is preserved with its bytes, and engine-owned state beside the files instead of in the replicated table or the host. Store and Volume become plain filesystem primitives with no sync vocabulary. The old package stays until the new one is implemented and migration is designed.
+This design keeps a durable accepted baseline and a journal of pending intent with the exact base each edit was authored against, one filesystem-aware authority that rebases by identity and decides atomically, a tree that always converges to the authority while losing work is preserved with its bytes, and engine-owned state in the engine's own storage instead of in the replicated table or the host. Store and Volume are plain filesystem primitives with no sync vocabulary. The old package stays until the new one is implemented and migration is designed.
 
 **Responsibilities**
 
 | Part | Owns |
 | --- | --- |
-| `Volume` | Public filesystem operations: paths, file contents, directories, links, metadata, change notification. |
-| `Store` | Smaller filesystem primitives over local entities, implemented by each backend. |
-| `Node` | A filesystem entity and its local identity. No replication revisions, cursors, or tombstones. |
-| Filesystem sync engine | Replicated identity, accepted baseline, pending overlay, preserved versions, transfers, and recovery. |
+| `Store` | Filesystem primitives over the backend's own IDs, implemented by each backend. |
+| `Volume` | The consumer interface: paths, file contents, directories, links, metadata, change notification. |
+| `Node` | A filesystem node and its identity in its Store. No cursors or tombstones. |
+| Sync engine | A Store: the accepted baseline, the pending journal, lazy file bytes, preserved versions, transfers, and recovery. |
 | Authority | Filesystem-aware rebasing, tree invariants, atomic acceptance, ordering, and retained history. |
 
-Keep `Volume` over `Store`. Store primitives express filesystem actions, including their atomicity and errors; they do not promise arbitrary atomic row batches. The sync engine composes ordinary Volumes and exposes its own view. Neither base interface depends on synchronization.
+A Volume always sits on exactly one Store. What varies is the Store beneath it:
 
-`NodeSpec.mode` represents owner/group/other rwx bits (`0..0o777`) for files and directories; symlinks have a fixed `0o777` mode. `Node` and `EntityData` share this representation. Special bits, ownership, and host access enforcement are outside the model. Backends preserve the modeled mode or reject unsupported writes; native permission handling stays behind the backend. `Store.create` receives the mode explicitly and never defaults it: Volume creates files with `FILE_MODE` (`0o644`) and directories with `DIR_MODE` (`0o755`), an overwrite through `writeFile` keeps the existing mode, and no layer applies a umask, because the value is replicated verbatim and a umask default such as `0o666` would install world-writable files on every native replica. A created entity's mode travels in its create operation; a later `chmod` collapses into that create when both are still pending.
+```ts
+volume(idbStore(name))                                        // local only
+volume(synced({ storage: idbStore(name), authority }).store)  // synced
+volume(remoteStore(url))                                      // remote only
+```
 
-`Store.update(id, { mode?, mtimeNs? })` sets writable metadata on files and directories. Volume resolves paths and symlinks for `chmod` and `utimes` before calling it. Omitted fields stay unchanged, an empty update on an existing file or directory does nothing, and backend timestamp precision may round values. It does not flush or guarantee atomicity across fields; failures may leave partial changes. `write` maintains size and automatic mtime; explicit metadata overrides follow the content write.
+Store is the least a backend must implement, modeled on a real filesystem; it is not the place to guard against how it is used. Volume is judged by what a consumer program needs. Decisions in both are made out of necessity: a change goes in only when the design breaks without it. [store.ts](../packages/neo-fs/store.ts) and [volume.ts](../packages/neo-fs/volume.ts) hold the contracts; the points that shape the rest of this document:
 
-Node IDs are opaque and scoped to their Store or Volume. The engine maps backing IDs to globally unique replicated IDs, including parent references. Its view also represents pending entries that have no accepted backing node yet; their visible IDs survive acceptance. Replicated IDs survive moves and are never intentionally reused. The authority supplies the shared root identity.
+- A node ID is the backend's own identity for a node, separate from its name. It survives move, write, update and reopening, and may be reused after a removal.
+- Whether two names are the same is the backend's to say, as on a filesystem that ignores case. The authority and the synced Store say: only when identical.
+- A Store assumes it is the only writer of its backing storage. Opening a store once, the two-tab case, is the host's job.
+- `write` is in place and may be seen half-done; an atomic replacement is a new file moved over the old one. `move` always replaces. `remove` takes a directory with everything beneath it in one call, and refusing a nonempty directory is Volume's rule.
+- `flush` is per node. Until flushed, a crash may lose a change, leave a write half-done, or keep a later change without an earlier one; a move is kept whole or not at all.
+- A store that changes on its own reports it through the optional `Store.watch`, a wake and not a log. Volume reports those as `remote` and writes through itself as `local`.
+- `EAGAIN` says the data cannot be reached right now.
 
-**Composition and persistence**
+`NodeSpec.mode` represents owner/group/other rwx bits (`0..0o777`) for files and directories; symlinks have a fixed `0o777` mode. `Node` and `EntityData` share this representation. Special bits, ownership, and host access enforcement are outside the model. Mode is data: no Store call fails because of a node's mode, and native permission handling stays behind the backend. `Store.create` receives the mode explicitly and never defaults it: Volume creates files with `FILE_MODE` (`0o644`) and directories with `DIR_MODE` (`0o755`), an overwrite through `writeFile` keeps the existing mode, and no layer applies a umask, because the value is replicated verbatim and a umask default such as `0o666` would install world-writable files on every replica. A created entity's mode travels in its create operation; a later `chmod` collapses into that create when both are still pending.
 
-`synced` receives one `storage: Volume` and an `authority: Authority`. It returns a controller whose `volume` is the filesystem consumers use. Status, preserved versions, explicit sync passes, and shutdown belong to the controller. Volume flushing confirms local durability; it never waits for authority acceptance. Closing sync releases only resources it owns.
+`Store.update(id, { mode?, mtimeNs? })` sets writable metadata on files and directories. Volume resolves paths and symlinks for `chmod` and `utimes` before calling it. `write` maintains a file's size and modified time. A directory's modified time and size are backend-defined.
 
-Storage holds the last installed authority tree at its root and private state under the reserved root entry `.sync`: replica/tree identity, accepted metadata and cursor, ID mappings, pending operations and bytes, local metadata, conflicts, and recovery records. One private implementation manages that state through filesystem operations, without backend database access. A reader holding the storage Volume directly sees accepted files plus the hidden directory, like a checkout beside its `.git`, and never pending work.
+**The engine is a Store**
 
-`.sync` is reserved by the protocol, not by convention. The view hides it: listing the root omits it, reads under it fail with `ENOENT`, and creating, renaming into, or removing it fails with `EPERM`. The authority rejects any root child with that name as `invalid-tree`, so no incoming change can target it. Persisted state records the authority root and a replica identity the engine generates on first open. Opening compares the saved root with `Authority.root` and rejects a mismatch with `TREE_MISMATCH`, offline included; pending work is never retargeted to another tree.
+`synced` receives `storage`, a local Store, and an `authority`. It returns a controller whose `store` is the synced filesystem; the host wraps it with `volume()`. The controller also runs sync passes, reports status, and lists and dismisses preserved versions.
 
-The shared tree has no mount points: one authority, one root, one Store. A host that wants private subtrees beside synced data composes Volumes with a path router, an ordinary wrapper that maps prefixes to Volumes, strips the prefix, forwards every method, and forwards `watch` with path translation. The private Volume is never handed to the engine, so the authority never learns its paths and no remote replica can create entries under them, which is the property mount rows provided before. A mounted prefix shadows the underlying path, and a rename across router boundaries rejects with `EXDEV`. The private Volume may live anywhere, including a directory physically inside the storage folder, since the engine ignores entries it does not own. The router is a host concern, not part of this package.
+`storage` is the engine's private storage, managed through ordinary Store calls with no backend database access: its journal and state, and file bytes by hash. The private [state layout](../packages/neo-fs/sync-state.md) describes it. It is not a tree of the user's files, so nobody browses it, no name is reserved in the shared tree, and nothing depends on how the backend treats names: `a.txt` and `A.txt` are two files on every device. Any backend the platform has will do: IndexedDB in a browser, SQLite or a private directory elsewhere.
 
-One active engine owns writes to storage, and the engine enforces it with a lease at `.sync/lock` holding an owner token and an expiry. Opening creates the lease exclusively through `Store.create`, so `EEXIST` means another owner and opening rejects with `LOCKED`. An expired lease is taken over by renaming it under `.sync/tmp` and creating fresh; rename is atomic, so of two racing takers exactly one succeeds, and the create resolves any remaining race. The engine renews the lease while open and removes it on close. If a renewal finds the lease missing or owned by another token, the engine stops writing, reports a `LOCKED` issue, and sync passes reject until close; pending work stays in the journal for the next owner. Renewal interval and expiry are implementation constants, with the expiry several times the interval so a paused tab keeps its lease under normal scheduling. Hosts may still route tabs through one owner for convenience, but correctness does not depend on it. All consumer reads and writes go through `engine.volume`; direct storage access bypasses its view and consistency guarantees.
+The synced Store meets the Store contract and is stronger where it can be:
+
+- Its node IDs are entity IDs, and its root is `Authority.root`.
+- A call that resolves is durable locally, so `flush` adds nothing. A reader never sees a half-done write, because the bytes are saved before the edit is recorded.
+- `remove` detaches, in one edit, a file or a directory with everything beneath it.
+- It implements `Store.watch`, reporting installed authority changes and the removal of refused local work.
+- A file's size comes from its `Content`; its bytes are fetched on the first read.
+
+The shared tree has no mount points: one authority, one root. A host that wants private data beside synced data keeps it in another Store; joining the two under one path space is host code, not part of this package.
 
 **Startup**
 
-Opening never uses the network. Storage without `.sync` gets the private layout and a replica identity and returns an uninitialized replica: status reports the phase, every `engine.volume` call rejects with `UNINITIALIZED`, and nothing exists to lose. Entries already present are left alone and stay invisible to the view: pre-existing files carry no shared identity, and adopting them is a migration tool's job, copying through `engine.volume` after bootstrap. Managed storage replays its journal and recovers before returning.
+Opening never uses the network. Fresh storage gets the private layout and a replica identity and returns an uninitialized replica: `status().initialized` is false, every call on the synced Store rejects with `EAGAIN`, and nothing exists to lose. Storage that holds state replays its journal before returning. Persisted state records the authority root; opening compares it with `Authority.root` and rejects a mismatch with `TREE_MISMATCH`, offline included. Pending work is never retargeted to another tree.
 
-The engine never touches storage entries it does not own. Its view of the tree is the authority's entity map, not a scan of the directory, so a `.DS_Store`, an editor's temporary file, or a host's private directory placed inside storage is never synced, never removed, and never visible through the view. A native backend cannot work without this rule. Its one consequence is a collision: if an incoming entity's name is occupied by such an entry, reconcile cannot install it and reports an error issue that persists until the host resolves the name; nothing is overwritten.
+Bootstrap is one path. `sync()` runs it when no authority cursor is installed or when the authority answers bootstrap-required, and an interrupted bootstrap resumes on the next pass. A bootstrap is metadata only, so a fresh replica is usable after one snapshot, whatever the size of its files. Pre-existing files elsewhere carry no shared identity; adopting them is a migration tool's job, copying through a Volume after bootstrap.
 
-Bootstrap is one path. `sync()` runs it when no authority cursor is installed or when the authority answers bootstrap-required, and an interrupted bootstrap resumes on the next pass. Completing the first bootstrap ends the uninitialized phase.
+**Reads and lazy content**
 
-**Local view and writes**
+The visible tree is the accepted entities with pending edits applied. Listings, lookups and metadata are answered from the engine's state and never need the network once the replica is initialized.
 
-The visible filesystem is the accepted tree with pending intent and local metadata applied. Derive each changed component from the edit's original base, including the complete intended location tuple; leave untouched components at their accepted values. Reads, listings, paths, renames, deletions, links, and metadata all use this view. Preserve tree invariants.
+A file's bytes are fetched from the authority on its first read, verified against the hash, kept, and returned. A large tree costs its metadata, not its bytes. The authority keeps only current content, so a null answer means the file has moved on: catch up, install, and read the bytes the newer state names. A read that cannot reach the authority rejects with `EAGAIN`; it never returns partial or empty bytes. Bytes of pending edits and preserved versions were written here and are always local. Which bytes to fetch ahead of a read, to keep, or to evict is a policy for later: the minimum fetches none until read and evicts none.
 
-For a write through `engine.volume`:
+Modified time is local and never synced. It says when this replica's copy changed: a file edited elsewhere a week ago and installed today is modified today, here. For a file whose bytes are not local yet it is when the change arrived, and fetching the bytes later does not move it. An app that wants the time a person last edited a file keeps it itself. Timestamps are never conflict clocks.
 
-1. Validate the operation against the view.
-2. Persist required content and publish the edit or local metadata event in the state journal.
-3. Expose the updated view and return. Submit the edit once its local prerequisites have been accepted and installed, or together with them when the rules below allow.
+**Writes**
 
-**Change notification**
+For a mutating call on the synced Store:
 
-`Volume.watch` is one wake-style primitive: the entry at a path, its immediate entries for a directory, or everything beneath it with `recursive`. A delivery says the entry or listing is stale and carries no per-change detail, so bursts coalesce into bounded deliveries with a guaranteed trailing one. The event carries only its source, `local` or `remote`, so an app can ignore its own writes.
+1. Validate the operation against the visible tree.
+2. Publish required content, then the edit, in the journal.
+3. Show the updated tree and return. Submit the edit once its local prerequisites have been accepted and installed, or together with them when the rules below allow.
 
-The implementation lives in whichever Volume performs the writes, because the Volume resolves every path before touching the Store and therefore knows exactly which nodes and parent entries a call touched. `volume(store)` wakes after its own mutating calls; two Volume instances over one Store do not observe each other, which is the single-writer rule again. The view wakes `local` once a write is persisted and `remote` for every entry whose visible state changed when an installation completes, including the removal of refused local work. The first bootstrap wakes the root recursively once. Wrappers such as a path router forward watch with path translation; a proxy across a process or frame boundary needs one subscription channel. Watching storage directly shows accepted installs as local writes plus `.sync` activity; consumers watch the view. External writers to a backend remain invisible, as the ownership rules already require.
+Derive each changed component from the edit's original base, including the complete intended location; leave untouched components at their accepted values. Pending work survives restart and may remain offline indefinitely.
 
-**Removal is detachment**
-
-`rm` through the view, recursive or not, records one update that sets the entity's parent to null. Its base is that entity's before-state alone; the subtree keeps its identities and parent references and is never enumerated. The proposal, the journal record, the authority's check and the install are all O(1), and a rejected detach involves one entity. Pending creates beneath the path keep their dependencies and simply land in the detached tree; the detach does not depend on them.
-
-Detached entities are unreachable from the root by construction, so the view needs no filtering rule, no reserved trash name exists in the shared tree, and detached entities have no siblings to collide with. Only the subtree root has a null parent; its descendants keep their parents and are detached by ancestry, so the same reachability walk that builds the view places unreachable entities in the trash. Locally the engine keeps them under `.sync/trash/<entityId>`. Restoring is one move back under a parent. The engine may discard a detached subtree's bytes locally and refetch them on restore, since the authority retains content for detached entities until purge. Browsing and restoring the trash are deferred to a later interface.
-
-Storage is one Store. Detachment is O(1) only because the engine renames the accepted entry into `.sync/trash`, and journal publication renames from `.sync/tmp` into place; a rename across stores rejects with `EXDEV` and cannot be recovered. The engine does not probe for this at open; a cross-store rename surfaces as an issue on the first removal or publication, and the host fixes the wiring.
-
-Every replica installs a detachment. In the feed it is a put whose parent is null and whose id is not the root, installed by renaming the accepted entry into the trash; a purge is deletes, installed by removing trash entries. Bootstrap includes detached entities and their descendants as metadata in the entity map, creates nothing under the trash for them, and fetches no content. A put that re-attaches a detached entity is installed like any incoming change: required bytes are fetched and verified first, whether they were dropped locally or never present. Trash bytes are therefore present when this replica performed or installed the detachment and optional afterwards; nothing reads them except a restore or a future trash interface.
-
-Purging is the authority's retention policy, not a client operation. A purge deletes detached entities and arrives at replicas as ordinary deletion changes, installed incrementally. The `delete` operation therefore describes purges and requires an entity without children; clients do not author it for removal.
-
-Concurrent work beneath a detached directory combines by identity like any ancestor move: it rides into the detached tree and stays recoverable, rather than rejecting the removal. That replica sees its entry vanish from the visible tree. The engine may raise a local notice when an incoming change targets a subtree it has pending-detached; the authority does not.
-
-The plain `volume(store)` has nothing to detach into. Its recursive removal walks bottom-up through single Store removes, stops at the first failure, and leaves the rest, consistent with the base contract.
-
-Local edits leave accepted files unchanged. Pending work survives restart and may remain offline indefinitely. A pending deletion hides the entry through the overlay; it needs no placeholder file or deleted Node. Metadata queries describe the visible entry, including pending size and mtime, without reading file contents.
-
-| Event | Accepted file | Pending content | Visible file |
+| Event | Accepted content | Pending content | Visible file |
 | --- | --- | --- | --- |
 | Initially synchronized | A | None | A |
 | Local save B | A | B | B |
@@ -113,33 +114,53 @@ Local edits leave accepted files unchanged. Pending work survives restart and ma
 | Install authority acceptance of B | B | C | C |
 | Install authority acceptance of C | C | None | C |
 
-The table shows acceptance without rebasing. The authority may instead accept B as M. Install M from the canonical change feed before retiring B, then preserve C's original B-to-C intent; never relabel C as an M-to-C edit. An acknowledgment alone does not supply the accepted result or retire pending work. Local metadata outside the replicated fields remains local when authority updates arrive.
+The table shows acceptance without rebasing. The authority may instead accept B as M. Install M from the canonical change feed before retiring B, then preserve C's original B-to-C intent; never relabel C as an M-to-C edit. An acknowledgment alone does not supply the accepted result or retire pending work.
 
-**Retained versions and conflicts**
+A new file through a Volume is two Store calls, `create` then `write`, so two edits. A crash between them leaves an empty file, which syncs like any other. That is a known edge, as on a real filesystem.
 
-Journaled edits preserve affected before-state metadata and content hashes; applying their operations derives the after-state. They do not require full tree snapshots. A synchronized file needs only its accepted bytes; state need not duplicate all clean files. Pending writes initially store complete replacement bytes, not byte-level patches. Before replacing or deleting accepted content, preserve any version still referenced by pending work, recovery, or a current conflict. Retention grows with changed files and required history.
+**Change notification**
 
-`StoredConflict` stores small frozen maps of `{ node: EntityData, path }` for base/local/remote, with file bytes referenced by hash. Null entries mean absence; a null base means unknown. Capture historical paths directly, without retaining ancestors merely to reconstruct names. The three maps have the same keys, so there is no separate entity-ID list. Edit IDs supply `Conflict.operations`; snapshot hydration does not replay those edits. `Conflict` adds offline `readFile` methods. No separate snapshot files or full baseline copy are required.
+`Volume.watch` is one wake-style primitive: the entry at a path, its immediate entries for a directory, or everything beneath it with `recursive`. A delivery says the entry or listing is stale and carries no per-change detail, so bursts coalesce into bounded deliveries with a guaranteed trailing one. The event carries only its source, so an app can ignore its own writes: `local` is a write through this Volume, `remote` a change the store reported through `Store.watch`.
 
-Conflicts never block and never wait for a person. The authority's state always installs. When a submission is rejected as a conflict or an invalid tree, or when an incoming change invalidates pending work, the engine captures the affected edits and their dependents as a preserved version, drops them from pending, and installs the authority state, all in one local transition. The view never shows work the authority has refused. Unrelated work and the incoming cursor are unaffected, so there is no suspension, no blocked submission and no comparison refresh: a preserved version is immutable from the moment it is captured. Operational errors never cause a capture; they are retried.
+`volume(store)` knows which nodes its own calls touched and wakes after them. A plain backend changes only through those calls and implements no `Store.watch`. The synced Store does, and reports every entity whose visible state changed when an installation completes, including the removal of refused local work and the first bootstrap. `Store.watch` only wakes consumers; sync never depends on a delivery, since every edit is in the journal.
 
-A preserved version is informational. It appears in `issues()` with its base, local and remote snapshots and readable bytes, and stays until dismissed. There is no automatic TTL yet; a local retention period mirroring the authority's purge is a later knob. Restoring needs no engine operation: the host writes the preserved version back through the view, a `writeFile` for a lost content edit, a `rename` for a lost move, as ordinary pending work against current state, which may lose again and produce a new preserved version. `dismiss` releases the snapshot and its retained bytes and is a no-op for unknown IDs. Recovery UI should group preserved versions by the sync pass that produced them, so a device that lost a day of work can restore in bulk.
+**Removal is detachment**
 
-An error issue is keyed by the operation it blocks: a submission, a content fetch, a reconcile, or the lease. It stays listed while retries keep failing, is replaced under the same ID on a repeat failure, and is removed when the operation succeeds. There is no dismissal for errors, because a dismissed error would reappear on the next pass. Errors the engine cannot fix itself, such as a lost lease, corrupt state, or a tree mismatch, persist until the host corrects the cause and the retried operation succeeds.
+`remove` on the synced Store, for a file or a directory with contents, records one update that sets the entity's parent to null. Its base is that entity's before-state alone; the subtree keeps its identities and parent references and is never enumerated. The proposal, the journal record and the authority's check are all O(1), and a rejected detach involves one entity. Pending creates beneath it keep their dependencies and simply land in the detached tree; the detach does not depend on them.
+
+Detached entities are unreachable from the root by construction, so the tree needs no filtering rule, no reserved trash name exists, and detached entities have no siblings to collide with. Only the subtree root has a null parent; its descendants keep their parents and are detached by ancestry. They stay in the engine's accepted entities until purged, and their cached bytes may be dropped. Restoring is one move back under a parent; browsing and restoring are deferred to a later interface.
+
+Every replica installs a detachment. In the feed it is a put whose parent is null and whose ID is not the root; a purge is deletes. Bootstrap includes detached entities and their descendants.
+
+Purging is the authority's retention policy, not a client operation, so clients have no delete operation. A purge deletes detached entities and arrives at replicas as ordinary deletion changes.
+
+Concurrent work beneath a detached directory combines by identity like any ancestor move: it rides into the detached tree and stays recoverable at the authority until purge, rather than rejecting the removal. That replica sees its entry leave the tree, without notice.
+
+A plain backend has nothing to detach into: its `remove` removes, and a failure may leave part of a directory removed.
+
+**Preserved versions**
+
+Journaled edits preserve affected before-state metadata and content hashes; applying their operations derives the after-state. They do not require tree snapshots. Pending writes store complete replacement bytes, not byte-level patches.
+
+Conflicts never block and never wait for a person. The authority's state always installs. When a submission is rejected as a conflict or an invalid tree, or when an incoming change invalidates pending work, the engine captures the affected edits and their dependents as a preserved version, drops them from pending, and installs the authority state, all in one local transition. The tree never shows work the authority has refused. Unrelated work and the incoming cursor are unaffected. Operational errors never cause a capture; they are retried.
+
+A preserved version holds only the losing side: for each affected entity, the local state that lost and the path it had, with the file bytes readable locally. What won is the tree itself, and the state the work started from is not kept. It is immutable from capture, appears in `conflicts()`, and stays until dismissed; there is no automatic expiry yet. Restoring needs no engine operation: the host writes it back through a Volume, a `writeFile` for a lost content edit, a `rename` for a lost move, as ordinary pending work against current state, which may lose again. `dismiss` releases the version and its bytes and is a no-op for unknown IDs. The winner is whoever synced first, not whoever edited last, so recovery UI should group preserved versions by the pass that produced them and restore in bulk.
+
+There is no list of errors. A failed pass rejects `sync()` with the failure and the next pass retries. Apps that keep state in files treat their own save as provisional and read again on a `remote` wake.
 
 **Authority contract**
 
 | Operation | Contract |
 | --- | --- |
-| Bootstrap | A consistent snapshot of the shared tree, its identity, cursor `S`, and a replica submission generation. |
+| Bootstrap | A consistent snapshot of the shared tree's metadata, its identity, cursor `S`, and a replica submission generation. |
 | Changes | Ordered accepted changes after a cursor, or an explicit bootstrap-required response. |
 | Submit | A generation, immutable proposal ID, filesystem operations, and their exact base metadata; returns acceptance or rejection with the cursor at the decision. |
 | Purge | Delete detached entities after the retention period, as ordinary deletion changes in the feed. Content for detached entities is retained until then. |
-| Content transfer | Upload/download immutable content by hash; verify bytes before accepting references to them. |
+| Content transfer | Upload and download immutable content by hash; verify bytes before accepting references to them. |
 
-Pending edits and submissions share `Operation`: create, update selected fields, or delete. Resolve Volume paths to global IDs when authoring. An edit to `/notes/a.txt`, rename of `/notes` to `/text`, and edit to `/text/a.txt` become three ordered edits: change F's content, change D's name, change F's content again. F retains its parent D and identity; descendant paths need no rewrite. Operations within one `Proposal` describe an atomic change, with each entity appearing at most once. Sequential edits remain ordered journal entries.
+Pending edits and submissions share `Operation`: create, or update selected fields. An edit to `/notes/a.txt`, a rename of `/notes` to `/text`, and an edit to `/text/a.txt` become three ordered edits: change F's content, change D's name, change F's content again. F retains its parent D and identity; descendant paths need no rewrite. Operations within one `Proposal` describe an atomic change, with each entity appearing at most once. Sequential edits remain ordered journal entries.
 
-`Proposal.base` contains exactly the operated IDs: null for a create, complete before-state `EntityData` for an update or deletion. Base metadata is small; content remains a hash reference. It describes the author's input, not a strict current-revision guard. Carrying it explicitly also covers intermediate local states that the authority never accepted verbatim. No historical-state lookup API or second operation vocabulary is needed. The authority can use retained history and bytes, but must not assume its journal contains every client's intermediate state.
+`Proposal.base` contains exactly the operated IDs: null for a create, complete before-state `EntityData` for an update. Base metadata is small; content is a hash and a size. It describes the author's input, not a strict guard on current state. Carrying it explicitly also covers intermediate local states that the authority never accepted verbatim, so no historical-state lookup is needed. The authority can use retained history and bytes, but must not assume its journal contains every client's intermediate state.
 
 Keep necessary dependencies in the client journal: creation of a referenced entity, or an earlier edit whose result is the next edit's input. A renamed ancestor alone does not make an ID-based content write dependent on that rename. Submit dependent work after prerequisites are installed, retaining the original base. Once a request may have been sent, never change its base, operations, generation, or ID.
 
@@ -153,9 +174,9 @@ Edits stay separate journal records; these rules apply when a proposal is prepar
 4. Fly independent groups concurrently. Proposals with no dependency between them may be in flight at once; the authority serializes them.
 5. Retire together. An accepted proposal retires every edit it covered once canonical effects are installed, not before. A rejection captures every edit it covered and their dependents as one preserved version.
 
-**Filesystem rebasing and revisions**
+**Filesystem rebasing**
 
-The authority compares base, intended result, and current state for each semantic component: content, location `(parent, name)`, symlink target, and mode. Mode is one whole value, with no per-bit merge. A partial location update first derives the intended tuple from its base. If current equals base, apply the intended value; if current already equals the intended value, the change is satisfied. Otherwise competing values conflict. Different components can combine. A location update to parent null detaches; detached entities keep their name, are exempt from sibling-name validation, and may be re-attached anywhere except beneath their own subtree. Deletion is a purge: it requires unchanged entity data or an already-absent entity, and an entity without children; updates never resurrect deleted entities. Creates require fresh identities, even when an old path is reused.
+The authority compares base, intended result, and current state for each semantic component: content, location `(parent, name)`, and mode. Mode is one whole value, with no per-bit merge. A symlink's target is fixed at creation. A partial location update first derives the intended location from its base. If current equals base, apply the intended value; if current already equals the intended value, the change is satisfied. Otherwise competing values conflict. Different components can combine. A location update to parent null detaches; detached entities keep their name, are exempt from sibling-name validation, and may be re-attached anywhere except beneath their own subtree. An update never brings back a deleted entity. Creates require fresh identities, even when an old path is reused.
 
 | Concurrent intent | Initial policy |
 | --- | --- |
@@ -167,65 +188,57 @@ The authority compares base, intended result, and current state for each semanti
 | Detach a directory; edit or add a descendant | Combine by identity: the work rides into the detached tree and remains recoverable. |
 | Move A into B; move B into A | Reject the later proposal if it creates a cycle. |
 
-After rebasing, validate authorization and the complete resulting tree: root, existence, directory parents, unique valid sibling names, no root child named `.sync`, and no cycles. Name replacement must explicitly detach or move the known occupant; a purge must not leave children behind. Validate and commit against the same authority state. A stale proposal is not itself a conflict; incompatible intent is. `invalid-tree` diagnoses an invalid proposal, `missing-content` a missing proposed blob, and `conflict` an intent that cannot safely apply to current state. Operational failures preserve work for repair.
+After rebasing, validate authorization and the complete resulting tree: root, existence, directory parents, unique sibling names, and no cycles. Names follow Store's rule and are the same only when identical. Name replacement must explicitly detach or move the known occupant. Validate and commit against the same authority state. A stale proposal is not itself a conflict; incompatible intent is. `invalid-tree` diagnoses an invalid proposal and `conflict` an intent that cannot safely apply to current state; both mean the local work lost and is preserved. `missing-content` means the proposed bytes are not there: nothing lost, upload them again and propose under a new ID.
 
 This uses OT's ideas of identity, intent, and rebasing, with one authority ordering accepted results. It does not require a transform for every operation sequence or a decentralized tree CRDT. Future content-specific merging belongs on the authority and need not change `Operation`; automatic byte merging is deferred.
 
-`Revision` is a hash of replicated entity state, not just file bytes or a server counter. For the current schema, hash the UTF-8 `JSON.stringify` encoding of `["neo-fs:entity:1", id, type, parent, name, mode, value]`, where value is the content hash for a file, target for a symlink, or null for a directory. Use SHA-256 lowercase hex. This includes location, identity, and mode, excludes local metadata and the revision itself, and changes encoding version when a shipped schema changes replicated fields. A → B → A has the same revision as A; revisions test state equality, not absence of intervening operations. A directory revision does not cover descendants. The opaque ordered `Cursor` governs catch-up. Neither belongs to Store or Volume.
+Entities are compared by their data; there is no revision hash on the wire. A → B → A is the same state as A: equality tests state, not the absence of intervening operations. The opaque ordered `Cursor` governs catch-up. Neither belongs to a plain backend's Store.
 
-Canonical state, outcome, and one `ChangeBatch` commit atomically, including an empty batch for an accepted no-op. Clients install those accepted effects, which may differ from the proposal. A rejection durably records its outcome and decision cursor without changing the tree; catch up to that position or later before capturing the preserved version's remote side. Repeated submissions return the original outcome without rerunning rebasing.
+Canonical state, outcome, and one `ChangeBatch` commit atomically, including an empty batch for an accepted no-op. Clients install those accepted effects, which may differ from the proposal. A rejection durably records its outcome and decision cursor without changing the tree; catch up to that position or later before capturing the preserved version. Repeated submissions return the original outcome without rerunning rebasing.
 
 **Durability and recovery**
 
-The private [state layout](../packages/neo-fs/sync-state.md) uses immutable journal segments, a periodic checkpoint, shared content files, and unpublished temporary writes. Publish content before its referencing segment through write, flush, rename, and directory flush. Segments can contain several events; ordinary saves never rewrite a growing checkpoint. Store and Volume need no physical append primitive.
+The private [state layout](../packages/neo-fs/sync-state.md) uses immutable journal segments, a periodic checkpoint, content files by hash, and unpublished temporary writes. Publish content before its referencing segment through write, flush, move, and directory flush. Segments can contain several events; ordinary saves never rewrite a growing checkpoint. Store needs no physical append primitive.
 
-The local checkpoint covers recorded events, not synchronized edits. The separate authority cursor advances after accepted effects are installed. Acknowledgment awaiting catch-up remains pending even when covered by the local checkpoint. Compaction retains required records and bytes, publishes a durable checkpoint, then collects covered segments. Recovery replays the uncovered tail without blindly repeating network requests or completed writes.
+The local checkpoint covers recorded events, not synchronized edits. The separate authority cursor advances when accepted effects are installed. Acknowledgment awaiting catch-up remains pending even when covered by the local checkpoint. Compaction retains required records and bytes, publishes a durable checkpoint, then collects covered segments. Recovery replays the uncovered tail without repeating network requests.
 
-No transaction spans accepted files and `.sync`. Installation is target-oriented and idempotent: `.sync` records each entity's target revision from the authority and the revision installed in the storage tree, content is fetched per hash into `.sync/content` ahead of time and resumes after interruption, and one reconcile loop makes every differing storage entry match its target, recording progress in batches. Recovery runs the same loop again. Only its completion advances the accepted baseline and authority cursor and retires matching pending work. View access must not expose a partially installed batch; run the local reconcile under the serialization that excludes reads and writes, with every byte already local, never during network waits. The engine may fetch content for later batches concurrently while installing batches in order. Status remains available.
+Installing authority state is one journal event: it puts and deletes entities, advances the cursor, retires the edits the batches accepted, and captures any preserved version they displace. No file bytes are needed for it, so a batch is visible whole or not at all and installation never waits on a transfer. Bootstrap is the same event from an empty accepted set.
 
-Bootstrap is the same reconcile from an empty installed set, and the uninitialized phase ends when it completes. Initial usability and catch-up latency therefore scale with the size of referenced content, which is the accepted v1 trade-off. Per-file availability, where metadata installs before bytes, is deferred; if added, reads of a file whose bytes are not yet local reject with a dedicated code, and no read ever returns partial or empty bytes in place of content.
+Missing or corrupt required state stops sync for recovery; inaccessible storage never means deletion. Durability depends on storage honoring file and directory flushes. An ephemeral backend supports only an ephemeral replica.
 
-Recovery reruns an unfinished reconcile before exposing the Volume, without network access. An interrupted call may have taken effect. Missing/corrupt required state stops sync for recovery; inaccessible storage never means deletion. Durability depends on storage honoring file and directory flushes. An ephemeral backend supports only an ephemeral replica.
+**A real folder other programs edit**
 
-**Native filesystem behavior**
-
-Native files are a storage backend under the same accepted-plus-overlay model. Direct disk reads bypass the view and can miss pending changes; direct disk writes violate backing ownership. This is equivalent to bypassing an application's database access layer. Neither behavior changes the core sync contract.
-
-Supporting ordinary editors, Git, or shell tools against a live working directory is a separate integration. Such an integration must expose the view or import external changes through it, and own its identity tracking, scans, races, and any extra copies. Defer this integration; the core engine does not scan backing files for consumer edits.
+The synced filesystem is reached through a Volume. A folder on disk that editors, Git or shell tools read and write is a separate component: it mirrors a folder against a Volume, and owns its own scanning, comparing, identity tracking, races, and any extra copies. Scanning and comparing live only there; the engine never finds an edit by scanning, because every edit passes through it. The mirror will also have to place names on a disk that ignores case. It is deferred.
 
 **Catch-up and retention**
 
-The authority gives exactly four retention guarantees, and the engine relies on nothing else.
+The authority gives exactly these retention guarantees, and the engine relies on nothing else.
 
 1. **Outcomes live with the generation.** While a generation is live, a repeated proposal ID returns its recorded outcome. Once it expires, every proposal under it answers bootstrap-required, even if its outcome was never collected. The authority may expire generations by age, by inactivity, or whenever it compacts; the client never learns the policy.
 2. **History may expire at any time.** `changes` may answer bootstrap-required at any cursor. The engine must be able to rebootstrap from any state without losing pending work.
-3. **Only current content is retained.** The authority keeps bytes for the current state of every live entity, for detached entities until purge, and for a bootstrap snapshot until that generation expires. It need not keep superseded content. The engine therefore coalesces every batch it has received into one target, the latest state per entity, before fetching, and installs that target as one reconcile; the cursor advances to the last coalesced batch. A null content read for a hash learned from `changes` means the state was superseded in the meantime: fetch newer changes and recompute the target. Only a hash the authority still reports as current may be treated as an error. Rejected proposals' bytes are the client's own.
+3. **Only current content is retained.** The authority keeps bytes for the current state of every live entity, for detached entities until purge, and for a bootstrap snapshot until that generation expires. It need not keep superseded content, so a null content read for a hash learned from `changes` means the state was superseded: fetch newer changes and read what they name. Uploaded bytes that no entity refers to yet are kept long enough to submit the proposal that does. Rejected proposals' bytes are the client's own.
 4. **Purged IDs stay refused.** The authority remembers purged entity IDs for at least as long as any live generation could carry a create for them, and rejects such a create as invalid-tree. This is what keeps a stale replica from resurrecting an entity another user removed and the authority purged.
 
 Bootstrap installs the snapshot at cursor `S`, then consumes changes after `S` without a gap. Preserve pending bases and local work across bootstrap; never silently reinterpret them against the new baseline.
 
-Deletion history belongs to the authority's log. Removal is detachment; deletions come from purges. Pending detachments and incoming deletion records live in private state; the accepted filesystem moves detached entries under `.sync/trash` and removes purged ones. Native storage needs no tombstone files in the user tree. A new entry at a removed path has a new ID.
+Deletion history belongs to the authority's log. Removal is detachment; deletions come from purges. A new entry at a removed path has a new ID.
 
-**Settling after a rebootstrap.** Pending work is never guessed about. For each pending edit, the engine compares the fresh snapshot with the edit per component. If the entity already equals the edit's intended state, the proposal was accepted: retire the edit. If the entity still equals the edit's base, it was never applied: re-propose it under the new generation with the same base and a new proposal ID. Otherwise someone else changed it: capture a preserved version. One narrow exception keeps deleted things deleted: a create that was sent, whose outcome is unknown, and whose entity is absent from the snapshot might have been accepted and then purged, so it becomes a preserved version rather than a re-proposal; a create that was never sent is re-proposed as usual. Updates and moves carry no resurrection risk, because the authority rejects a reference to a purged entity.
+**Settling after a rebootstrap.** For each pending edit, the engine compares the fresh snapshot with the edit per component. If the entity already equals the edit's intended state, the proposal was accepted: retire the edit. If the entity still equals the edit's base, it was never applied: re-propose it under the new generation with the same base and a new proposal ID. Otherwise someone else changed it: capture a preserved version. One exception keeps deleted things deleted: a create that was sent, whose outcome is unknown, and whose entity is absent from the snapshot might have been accepted and then purged, so it becomes a preserved version rather than a re-proposal; a create that was never sent is re-proposed as usual. Updates and moves carry no resurrection risk, because the authority rejects a reference to a purged entity. Known edge: "still equals the base" cannot tell "never applied" from "applied, then reverted by someone to exactly the base", so such an edit can apply twice.
 
-Locally, preserved versions have no TTL until a retention knob exists, the journal is bounded by checkpoints, content under `.sync` is collected when nothing retained references it, and trash bytes are droppable at any time.
+Locally, preserved versions have no expiry until a retention knob exists, the journal is bounded by checkpoints, and cached content may be dropped at any time.
 
 **Initial scope**
 
-V1 sync covers file bytes, directory structure, symlink targets, and mode (`0o777`, including executable bits). Timestamps remain local; size derives from contents or the backend. A `chmod` through the view records a pending mode update, while `utimes` records local metadata. Symlinks are entries; sync does not traverse their targets. Each shared tree excludes mounts into other trees; hosts compose private Volumes with a path router. Report unsupported names, local name collisions, and unsupported entries without overwriting or deleting them.
+V1 sync covers file bytes, directory structure, symlinks, and mode (`0o777`, including executable bits). Timestamps remain local; a file's size travels with its content. A `chmod` records a pending mode update, while `utimes` records local metadata. Symlinks are entries; sync does not traverse their targets. File content is lazy: fetched on first read.
 
-Defer lazy loading, cache eviction beyond detached subtrees, trash browsing and restore, byte-level patches, native working-directory integration, symmetric P2P, automatic content merging, hard-link topology, full ACL/xattr fidelity, and a generic object-sync framework. Timestamps are metadata, never conflict clocks. Version the protocol and state format; incompatible clients stop or bootstrap through an explicit upgrade path while preserving pending work.
+Known limits: a file must fit in memory; a bootstrap arrives in one response; authorization failures are retried, which is right while a tree belongs to one user; `changes` is pull only, and when to call it is the host's business.
 
-Before implementation is complete, demonstrate offline save/restart, namespace and metadata operations through the view, edit/move/edit sequences, rebased acceptance with dependent edits, competing moves and cycles, detach/edit and detach/create, purge installation, remote-wins capture and restore through the view, interrupted installation, duplicate submissions, expired history, and exclusion of private state. Exercise combinations against a small reference tree, checking invariants, idempotency, and agreement with the authority after pending work drains.
+Defer fetch-ahead, pinning and eviction, browsing and restoring removed entries, byte-level patches, the folder mirror, symmetric P2P, automatic content merging, hard-link topology, full ACL/xattr fidelity, and a generic object-sync framework. Version the protocol and state format; incompatible clients stop or bootstrap through an explicit upgrade path while preserving pending work.
 
-**Milestone: Complete interface design — complete (2026-10-10)**
+Before implementation is complete, demonstrate offline save and restart, namespace and metadata operations, edit/move/edit sequences, rebased acceptance with dependent edits, competing moves and cycles, detach/edit and detach/create, purge installation, remote-wins capture and restore through a Volume, a first read that fetches, a read while offline, a read of superseded content, an interrupted publish, duplicate submissions, expired history, and a missing-content retry. Exercise combinations against a small reference tree, checking invariants, idempotency, and agreement with the authority after pending work drains.
 
-Scope: types and behavioral contracts. Runtime implementation is outside this milestone. The handoff in `packages/neo-fs/design-progress.md` records the eleven decisions that closed it.
+**Status**
 
-- [x] Store metadata contract: `update` now supports Volume's `chmod` and `utimes`, with field, failure, precision, and durability rules. Creation uses `FILE_MODE` and `DIR_MODE` from Volume, with no umask at any layer.
-- [x] Mode replication: `NodeSpec.mode` uses `0o777` for files and directories, with fixed symlink mode; operations, revisions, and conflict comparisons include it. Native permission handling belongs to the backend.
-- [x] Initial bootstrap/import and replica binding: one engine-owned `storage` Volume with private state under the reserved `.sync` root entry; local-only opening with an uninitialized phase until the first `sync()` bootstraps; engine-generated replica identity; `Authority.root` checked against saved state; pre-existing entries left untouched and invisible, with import left to migration tooling.
-
-Exit check, passed: the interfaces, this document, the state document and the walkthrough agree on initialization, failure, retention and vocabulary. Internal journal schemas, retention tuning, and installation algorithms follow during implementation; they must honor those guarantees.
+The interface design was first completed on 2026-10-10. It was reviewed interface by interface on 2026-12-02, which set the direction that a synced filesystem is a Store and reshaped the engine. The handoff in [design-progress.md](../packages/neo-fs/design-progress.md) records every decision of that review, what was dropped, and what is left. Runtime implementation has not started.
 
 The accepted-baseline and pending-operation model takes inspiration from the [Linear sync-engine study](https://raw.githubusercontent.com/wzhudev/reverse-linear-sync-engine/refs/heads/main/README.md); ordered authority updates and rebasing also appear in [CodeMirror's collaboration design](https://codemirror.net/examples/collab/). [Verified OT for trees](https://pschuprikov.me/www/publications/verif-ot.pdf) establishes that OT applies beyond text. The filesystem policies above are this design's choices, not claims about Linear's server implementation.
