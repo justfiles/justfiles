@@ -1,14 +1,20 @@
 import type { Node, NodeId, NodeSpec } from './node'
 
 /**
- * Filesystem primitives over backend-local IDs. Names are nonempty path components
- * other than `.` or `..`. Volume resolves paths and follows symlinks. Mutating returned
- * values does not change stored data. Calls do not form transactions, and external
- * writers may race them.
+ * Filesystem primitives over backend-local IDs. An ID is the backend's own identity for
+ * a node, separate from its name: an inode number, a database key. It survives move,
+ * write, update and reopening the store, and is unique among existing nodes; a removed
+ * node's ID may be reused. Names are nonempty, hold no `/` or NUL, and are not `.` or
+ * `..`. Whether two names are the same is the backend's to say, as on a filesystem that
+ * ignores case; a node always reports the name it is stored under. Volume resolves paths
+ * and follows symlinks. Mutating returned values does not change stored data. Concurrent
+ * calls on one Store behave as if run one at a time; calls do not form transactions.
+ * A Store assumes it is the only writer of its backing storage; other writers are
+ * outside this contract.
  *
- * Store maintains node metadata. Writes update file size and mtimeNs; creating,
- * removing, or moving entries updates the affected parent directories' mtimeNs.
- * Native backends expose only the modeled metadata; host permission details stay
+ * Store maintains node metadata. Writes update a file's size and mtimeNs; a directory's
+ * mtimeNs and size are backend-defined. Mode is data: no call fails because of a node's
+ * mode. Native backends expose only the modeled metadata; host permission details stay
  * behind the backend. Metadata queries do not read file contents.
  * Known filesystem failures follow the FsError contract in error.ts.
  */
@@ -44,7 +50,10 @@ export interface Store {
 	/** Read a regular file; missing nodes and other node types reject. */
 	read(id: NodeId): Promise<Uint8Array>
 
-	/** Replace a regular file's bytes. Does not create; atomic visibility is not guaranteed. */
+	/**
+	 * Replace a regular file's bytes in place, keeping its ID. Does not create; a reader
+	 * may see the write half-done. For an atomic replacement, move a new file over it.
+	 */
 	write(id: NodeId, data: Uint8Array): Promise<void>
 
 	/**
@@ -58,6 +67,8 @@ export interface Store {
 
 	/**
 	 * Persist prior changes to a file or directory, including directory entries.
+	 * Until flushed, a crash may lose a change, leave a write half-done, or keep a later
+	 * change without an earlier one; a move is kept whole or not at all.
 	 * Durability is limited to the backing storage's lifetime.
 	 */
 	flush(id: NodeId): Promise<void>

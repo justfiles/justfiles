@@ -1,8 +1,43 @@
 # neo-fs design progress
 
-Updated: 2026-10-10.
+Updated: 2026-12-02.
 
 This is a handoff for the design discussion. It distinguishes agreed contracts from proposals; the linked design documents contain the detail.
+
+## Interface review
+
+Started 2026-12-02. Each interface is revisited alone, for a minimal contract, and its consequences for the other layers are recorded here. Where a decision below differs from the older text in this note or the design documents, the decision wins; that text is updated when its own layer is reviewed.
+
+| Interface | Status |
+| --- | --- |
+| Store | Done, 2026-12-02 |
+| Volume | Next |
+| Authority, engine | Not started |
+
+### Store: done
+
+Store is the primitive a backend implements, modeled on a real filesystem. It is not the place to guard against how it is used. No signature changed; the contract in [store.ts](./store.ts) now says:
+
+- An ID is the backend's own identity for a node, such as an inode number or a database key. It survives move, write, update and reopening the store, is unique among existing nodes, and may be reused after a removal.
+- Names hold no `/` or NUL. Whether two names are the same is the backend's to say, as on a filesystem that ignores case; a node reports the name it is stored under.
+- Concurrent calls behave as if run one at a time. A Store assumes it is the only writer of its backing storage.
+- `write` is in place and may be seen half-done. An atomic replacement is a new file moved over the old one. `move` always replaces.
+- `flush` stays per node. Until flushed, a crash may lose a change, leave a write half-done, or keep a later change without an earlier one; a move is kept whole or not at all.
+- A directory's `mtimeNs` and `size` are backend-defined. Mode is data: no call fails because of a node's mode.
+
+Considered and dropped:
+
+- An atomic `write`: on a real filesystem the only atomic replacement is a rename, which gives a new inode, so it cannot keep the ID.
+- A `replace` option on `move`: a refusing move is a lookup then a move, which the store's one owner can order for itself.
+- Bytes on `create`, a store-wide `flush`, one exact name rule for every backend, and ranged reads.
+
+Carried to the later reviews:
+
+- Host: opening a store once, the two-tab case, is the host's job.
+- Engine: the lease built from Store calls is redundant now. Replacing a file by temp-and-move gives the entry a new backend ID, to record after each install. Look a name up before installing onto it, and decide what happens to siblings that differ only by case. Writes through the view can be atomic, since they are journaled.
+- Volume: `rename` keeps replacing by calling `move`; `writeFile` is not atomic on a plain volume.
+- Open: whether Store needs a signal that it changed, to decide with the engine.
+- Known limit: a file must fit in memory, to revisit with sync.
 
 ## Current milestone
 
