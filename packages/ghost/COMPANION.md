@@ -108,7 +108,10 @@ the run may call `read_source` with a `path` and an optional first `line`.
   Volume reads by path, so the bytes are handed over only when they are the
   content the checked file held, by its hash: a link that stood in the way
   during the read gives nothing. The first read opens the workspace as any
-  file tool does, so later ones see what was saved on disk since.
+  file tool does, so later ones see what was saved on disk since. In the
+  shell that can create the workspace's `.jfs` index, the one thing an
+  observation may leave on disk. The size limit is checked before the read,
+  which itself takes the whole file: the Volume has no bounded read.
 - **Budget.** Four calls in one observation, counted by place, not by call
   id; the next is refused, and so is a read that shares its id with another
   call of the same answer.

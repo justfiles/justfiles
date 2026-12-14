@@ -272,8 +272,8 @@ separate from Ghost home and the workspace. An ordinary directory is enough.
 Use the KB's own index, search and conventions to find and update material.
 The shell uses a subset of Volume operations for home and KB files. Local
 bindings skip symbolic links and need no index. The workspace opens the
-existing `fsStore` on first use of a built-in file tool, which may create a
-`.jfs` index there. Watching or switching alone requires no scan.
+existing `fsStore` on first use of a built-in file tool, an observation's
+`read_source` included, which may create a `.jfs` index there. Watching or switching alone requires no scan.
 
 A shell can also expose a well-described tool such as `ken` through the
 existing [tool contract](./types.ts). Describe which KB it targets, how to
