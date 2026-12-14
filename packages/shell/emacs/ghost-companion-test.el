@@ -1847,13 +1847,28 @@ for it."
                         (ghost-companion-test--end (get-buffer-process (funcall start)))))))
         (funcall again (lambda () (with-current-buffer build (recompile))))
         (should (= (length ghost-companion--events) 1))
-        ;; It is of the conversation of that agent, whichever is summoned.
+        ;; It is of the conversation of that agent: with that one
+        ;; summoned it is told, run again from its own buffer too.
         (let ((ghost-companion--session
                (cons (let ((ghost--selection-key ghost--selection-key)) (ghost--resolve))
                      (cdr ghost-companion--session))))
-          (should (with-current-buffer build (ghost-companion--build-here-p))))
-        (should-not (with-current-buffer build (ghost-companion--build-here-p)))
+          (funcall again (lambda () (with-current-buffer build (recompile))))
+          (should (= (length ghost-companion--events) 2))
+          ;; Not once another build started there that was not seen, as
+          ;; while dismissed: whose that one was is not known.
+          (let ((compilation-start-hook nil))
+            (funcall again (lambda () (compile "echo unseen"))))
+          (funcall again (lambda () (with-current-buffer build (recompile))))
+          (should (= (length ghost-companion--events) 2)))
         (kill-local-variable 'ghost-agent)
+        ;; Nor is one told that is started where another home is set.
+        (let ((home (file-name-as-directory (make-temp-file "ghost-home" t))))
+          (unwind-protect
+              (progn (setq-local ghost-home home)
+                     (ghost-companion-test--build "echo away"))
+            (kill-local-variable 'ghost-home)
+            (delete-directory home t)))
+        (should (= (length ghost-companion--events) 2))
         (funcall again (lambda () (compile "echo back")))
         (funcall again (lambda () (with-current-buffer build (recompile)))))
       ;; Nor is one started in Comint, where what is typed is in the
@@ -1862,6 +1877,7 @@ for it."
       (should (equal (mapcar (lambda (event) (take 3 event)) ghost-companion--events)
                      `((compilation-finished ,root "$ echo back\nfinished\nback\n")
                        (compilation-finished ,root "$ echo back\nfinished\nback\n")
+                       (compilation-finished ,root "$ echo apart\nfinished\napart\n")
                        (compilation-finished ,(expand-file-name "src/" root)
                                              "$ echo here\nfinished\nhere\n"))))
       ;; One that started before the summon is not told, nor one that
@@ -2350,7 +2366,12 @@ for it."
             (go (expand-file-name "go" bin)))
         (ghost-companion-test--type 0 "one ")
         (save-buffer 0)
-        (let ((build (ghost-companion-test--start (ghost-companion-test--gated go "built"))))
+        ;; Started elsewhere in the project: whose the build is does not
+        ;; turn on this buffer.
+        (let ((build (with-temp-buffer
+                       (setq default-directory root)
+                       (ghost-companion-test--start
+                        (ghost-companion-test--gated go "built")))))
           ;; The ghost sees a later text as the build runs.
           (ghost-companion-test--type 1 "two ")
           (ghost-companion-test--wait

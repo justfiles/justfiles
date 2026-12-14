@@ -347,15 +347,17 @@ listed as `observe` as it comes.
   started it, not where a `cd` in its command leads. Mode and directory
   are looked at first, so that no other job has the CLI asked anything.
 - **Whose.** A build is of the conversation `ghost-ask` reaches from the
-  buffer it was started in, judged as it starts and again as it ends,
-  and is told to that conversation alone. An agent or KB set for that
-  buffer stays with the buffer of the build, also when the build is run
-  again from there with `g`: such a build may be of that one file, which
-  the summoned ghost does not follow. An agent or KB set for all buffers
-  counts as it is when the build starts and ends, so a build of an
-  earlier summon, run again under the next, is told to the next. One
-  that started before the summon, or ends after dismissal or in a
-  buffer killed meanwhile, is not told.
+  buffer it was started in, with all that is set there, agent, KB or
+  home: such a build may be of that one file, which the summoned ghost
+  does not follow. That is asked as the build starts, and again as it
+  ends while that buffer is there, and only a build of the summoned
+  conversation is told. Run again from its own buffer with `g`, a build
+  stays of the conversation it was of, whoever is summoned by then:
+  after selecting another agent, start it once from a file. A buffer of
+  builds in which one started that the ghost did not see, as while
+  dismissed, has forgotten whose its build was, and is then a buffer as
+  any other to start one in. One that started before the summon, or
+  ends after dismissal or in a buffer killed meanwhile, is not told.
 - **An event.** One for each job when it ends, however many steps its
   command has: the command, of which 1,000 characters are kept, how Emacs
   says it ended, as `finished` or `exited abnormally with code 1`, and its

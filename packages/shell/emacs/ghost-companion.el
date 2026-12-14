@@ -501,39 +501,53 @@ It is local, in its directory, and not in a project nested there, where
 (defvar compilation-arguments)
 
 (defvar-local ghost-companion--job nil
-  "The build that runs in this buffer, as (EMIT DIR COMMAND START SAVED).
+  "The build that runs in this buffer, as (EMIT DIR COMMAND START SAVED FROM).
 EMIT is of the source that saw it start, in DIR.  Its output starts at
-START, and SAVED is the followed files as saved when it started.")
+START, and SAVED is the followed files as saved when it started.  FROM
+is the buffer it was started in, nil for one run again from this one.")
 
 (defvar ghost-companion--from nil
-  "As a build starts, (BUFFER . SET) of the buffer `compile' was called in.
-SET has a (VARIABLE . VALUE) for the agent and for the KB, where BUFFER
-sets its own.")
+  "As a build starts, (BUFFER . ARGUMENTS) of where `compile' was called.
+ARGUMENTS is the `compilation-arguments' of BUFFER then: those of its
+last build, when it is the buffer of one.")
 
-(defvar-local ghost-companion--set nil
-  "The agent and KB set in the buffer this buffer's build was started from.
-Each as (VARIABLE . VALUE).  They stay for a build that is run again
-from its own buffer.")
-(put 'ghost-companion--set 'permanent-local t)
+(defvar-local ghost-companion--started nil
+  "The build last seen to start in this buffer, as (ARGUMENTS . CONVERSATION).
+ARGUMENTS is its `compilation-arguments', a list made anew for each
+start, and CONVERSATION the one it is of, nil when that was not told.")
+(put 'ghost-companion--started 'permanent-local t)
 
 (defun ghost-companion--start-from (start &rest args)
   "Call START, `compilation-start', with ARGS, keeping where it is called.
 `compilation-start-hook' runs in the buffer of the build, which does not
 tell where it was started."
-  (let ((ghost-companion--from
-         (cons (current-buffer)
-               (cl-loop for variable in '(ghost-agent ghost-kb)
-                        when (local-variable-p variable)
-                        collect (cons variable (symbol-value variable))))))
+  (let ((ghost-companion--from (cons (current-buffer) compilation-arguments)))
     (apply start args)))
 
-(defun ghost-companion--build-here-p ()
-  "Non-nil when the build of this buffer is of the summoned conversation.
-That is the one `ghost-ask' would reach where the build was started,
-with the agent and KB set there: such a build may be of the file of that
-buffer alone, which another conversation follows."
-  (cl-progv (mapcar #'car ghost-companion--set) (mapcar #'cdr ghost-companion--set)
-    (ignore-errors (ghost-companion--here-p))))
+(defun ghost-companion--whose ()
+  "Whose the build is that starts in this buffer, as (CONVERSATION . FROM).
+It is of the conversation `ghost-ask' reaches from FROM, the buffer it
+is started in, with all that is set there: such a build may be of the
+file of that buffer alone.  Run again from its own buffer it stays of
+the conversation it was of, and FROM is nil.  That is forgotten when a
+build started here since that was not seen, as while dismissed: then
+this buffer is one as any other to start a build in."
+  (pcase-let* ((`(,from . ,last) ghost-companion--from)
+               (`(,seen . ,kept) ghost-companion--started)
+               (again (and seen (eq from (current-buffer)) (eq last seen)))
+               (from (cond (again nil)
+                           ((buffer-live-p from) from)
+                           (t (current-buffer))))
+               (conversation
+                (if again
+                    kept
+                  (with-current-buffer from
+                    ;; Resolving keeps the key of what it found, which is
+                    ;; not selected here.
+                    (let ((ghost--selection-key ghost--selection-key))
+                      (ignore-errors (ghost--resolve)))))))
+    (setq ghost-companion--started (cons compilation-arguments conversation))
+    (cons conversation from)))
 
 (defun ghost-companion--compilation (emit)
   "Report the builds that end in the project to EMIT: `compilation-finished'.
@@ -541,31 +555,35 @@ A build is a job of `compile': one in `compilation-mode' itself, not grep
 or another mode made from it, nor one started in Comint, where what is
 typed to it is in the buffer with what it prints.  Only one seen to
 start is reported, with the files as they were saved then, and only one
-of the summoned conversation, as `ghost-companion--build-here-p' has it."
+of the summoned conversation, as `ghost-companion--whose' has it."
   (let ((started
          (lambda (_process)
            ;; An error here would stop the build.
            (with-demoted-errors "ghost: %S"
              (let ((dir (expand-file-name default-directory)))
-               ;; Before the conversation, which may take asking the CLI.
+               ;; Before whose it is, which may take asking the CLI.
                (when (and (eq major-mode 'compilation-mode)
-                          (ghost-companion--within-p dir)
-                          (pcase-let ((`(,from . ,set) ghost-companion--from))
-                            (when (and from (not (eq from (current-buffer))))
-                              (setq ghost-companion--set set))
-                            (ghost-companion--build-here-p)))
-                 (setq ghost-companion--job
-                       (list emit dir (car compilation-arguments) (point-max)
-                             (ghost-companion--saved))))))))
+                          (ghost-companion--within-p dir))
+                 (pcase-let ((`(,conversation . ,from) (ghost-companion--whose)))
+                   (when (and conversation
+                              (equal conversation (car ghost-companion--session)))
+                     (setq ghost-companion--job
+                           (list emit dir (car compilation-arguments) (point-max)
+                                 (ghost-companion--saved) from)))))))))
         (finished
          (lambda (buffer outcome)
            (with-demoted-errors "ghost: %S"
              (with-current-buffer buffer
-               (pcase-let ((`(,own ,dir ,command ,start ,saved) ghost-companion--job))
+               (pcase-let ((`(,own ,dir ,command ,start ,saved ,from)
+                            ghost-companion--job))
                  (setq ghost-companion--job nil)
                  ;; Its own callback: one of an earlier summon is dead.  An
                  ;; agent or KB set as it ran names another conversation.
-                 (when (and own (ghost-companion--build-here-p))
+                 (when (and own
+                            (or (not (buffer-live-p from))
+                                (with-current-buffer from
+                                  (let ((default-directory dir))
+                                    (ignore-errors (ghost-companion--here-p))))))
                    (let ((outcome (string-trim outcome)))
                      (pcase-let ((`(,text ,head ,rest)
                                   (ghost-companion--result command outcome start)))
