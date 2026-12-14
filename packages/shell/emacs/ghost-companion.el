@@ -19,8 +19,8 @@
 ;; A look is a `ghost observe' of the excerpt: activity, not a question.
 ;; The ghost may make a remark, which `*ghost*' shows as an ordinary answer
 ;; when it arrives, without opening or selecting it, or stay silent.  Ask it
-;; "Why?" with `ghost-ask' as after any answer.  Only a file of the summoned
-;; project is looked at.  A switch of agent, workspace or KB dismisses the
+;; "Why?" with `ghost-ask' as after any answer.  Only a local file whose
+;; Ghost workspace is the summoned project is looked at.  A switch of agent, workspace or KB dismisses the
 ;; companion; a look already sent stays with the conversation it was sent
 ;; to.  See packages/ghost/COMPANION.md.
 
@@ -56,6 +56,9 @@ KB; switching to another dismisses it.  Summoning calls no model:
   (when ghost-companion-mode
     (condition-case err
         (progn
+          ;; A pinned workspace would otherwise let a remote buffer through.
+          (when (file-remote-p default-directory)
+            (user-error "Summon the ghost from a local buffer"))
           (ghost--select)
           (setq ghost-companion--session (list ghost--selection))
           (add-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
@@ -90,17 +93,21 @@ remark on it in `*ghost*', or stay silent."
       (ghost-companion--observe text))))
 
 (defun ghost-companion--source-p ()
-  "Non-nil when the current buffer visits a local file of the summoned project."
+  "Non-nil when the current buffer visits a local file of the summoned project.
+Its Ghost workspace must be the summoned one too, as for a file of a
+nested project it is not: `ghost-ask' from there would go elsewhere."
   (let ((file (buffer-file-name))
         (root (alist-get 'root (car ghost-companion--session))))
     (and file root
          (not (file-remote-p file))
-         (file-in-directory-p file root))))
+         (file-in-directory-p file root)
+         (equal (directory-file-name (file-truename (ghost--workspace)))
+                (directory-file-name (file-truename root))))))
 
 (defun ghost-companion--batch ()
   "Where the look was invited, and the region or the lines around point.
 At most `ghost-companion--limit' characters of them, with a note of
-what is left out."
+what is left out: the end of a region, or what lies farthest from point."
   (let* ((region (use-region-p))
          (beg (if region
                   (region-beginning)
@@ -111,17 +118,32 @@ what is left out."
                                 (line-end-position))))
          (cut (> (- end beg) ghost-companion--limit)))
     (when cut
-      (setq end (save-excursion
-                  (goto-char (+ beg ghost-companion--limit))
-                  (if (> (line-beginning-position) beg) (line-beginning-position) (point)))))
+      (if region
+          (setq end (save-excursion
+                      (goto-char (+ beg ghost-companion--limit))
+                      (if (> (line-beginning-position) beg) (line-beginning-position) (point))))
+        ;; Half before point and half after, at whole lines where that
+        ;; keeps the line of point.
+        (let ((from (max beg (- (point) (/ ghost-companion--limit 2))))
+              (to (min end (+ (point) (/ ghost-companion--limit 2))))
+              (bol (pos-bol))
+              (eol (pos-eol)))
+          (setq beg (save-excursion
+                      (goto-char from)
+                      (if (or (bolp) (> (pos-bol 2) bol)) from (pos-bol 2)))
+                end (save-excursion
+                      (goto-char to)
+                      (if (or (eolp) (< (pos-eol 0) eol)) to (pos-eol 0)))))))
     (concat "The user invited a look in Emacs.  " (ghost-context) "\n\n"
             (when (buffer-modified-p)
               "The excerpt is the buffer's text, with changes not yet saved.\n\n")
             (cdr (ghost--region-context beg end))
             (when cut
-              (format "\n[Omitted: the rest of the %s, after line %d.]\n"
-                      (if region "region" "excerpt")
-                      (line-number-at-pos (1- end) t))))))
+              (if region
+                  (format "\n[Omitted: the rest of the region, after line %d.]\n"
+                          (line-number-at-pos (1- end) t))
+                (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
+                        ghost-companion--limit))))))
 
 (defun ghost-companion--observe (text)
   "Send TEXT with `ghost observe' in the summoned selection.
@@ -168,12 +190,17 @@ It runs from the directory of the current buffer's file."
 
 (defun ghost-companion--report (proc)
   "Say how the look PROC ended: silence, busy, a failure or an old CLI.
-A remark says nothing here: `*ghost*' shows it from the watch."
+A remark says nothing here: `*ghost*' shows it from the watch, and a
+hidden one gets the unseen mark."
   (let-alist (process-get proc 'ghost-reply)
     (pcase .type
       ("observed"
        (pcase .status
-         ("remark")
+         ;; Shown by the watch; marked here too, for a remark that came
+         ;; only in the snapshot of a watch that started after it.
+         ("remark" (unless (ghost--visible-p)
+                     (setq ghost--unseen t)
+                     (force-mode-line-update t)))
          ("silent" (message "ghost: looked, nothing to say"))
          ("busy" (ghost-companion--busy))
          (_ (message "ghost: the look failed: %s: %s" .failure.kind .failure.message))))

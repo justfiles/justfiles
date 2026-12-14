@@ -138,7 +138,10 @@ Return the look's process."
     (ghost-companion-mode -1)
     (with-temp-buffer
       (setq default-directory "/ssh:example:/src/")
-      (should-error (ghost-companion-mode 1) :type 'user-error))
+      (should-error (ghost-companion-mode 1) :type 'user-error)
+      ;; Not even with a local workspace pinned.
+      (let ((ghost--pinned root))
+        (should-error (ghost-companion-mode 1) :type 'user-error)))
     (should-not ghost-companion-mode)
     (should-not ghost-companion--session)))
 
@@ -154,7 +157,18 @@ Return the look's process."
                   (should-error (ghost-companion-look) :type 'user-error)
                 (kill-buffer)))
             (with-current-buffer (ghost--buffer)
-              (should-error (ghost-companion-look) :type 'user-error)))
+              (should-error (ghost-companion-look) :type 'user-error))
+            ;; A file of a project nested in it belongs to another workspace.
+            (let ((nested (expand-file-name "vendor/" root)))
+              (make-directory nested)
+              (cl-letf (((symbol-function 'project-current)
+                         (lambda (&rest _)
+                           (when (file-in-directory-p default-directory nested)
+                             (cons 'transient nested)))))
+                (with-current-buffer (find-file-noselect (expand-file-name "lib.c" nested))
+                  (unwind-protect
+                      (should-error (ghost-companion-look) :type 'user-error)
+                    (kill-buffer))))))
         (delete-file outside)))
     (should-not ghost-companion--process)
     (should-not (file-exists-p (expand-file-name "observe.in" bin)))))
@@ -214,6 +228,31 @@ Return the look's process."
                    "```\n\n[Omitted: the rest of the region, after line 254.]\n"
                    batch)))))))
 
+(ert-deftest ghost-companion-test-keeps-point-in-a-long-excerpt ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (let ((note (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
+                          ghost-companion--limit)))
+        ;; Long lines before point: the excerpt still holds point's line.
+        (goto-char (point-min))
+        (forward-line 30)
+        (dotimes (_ 20) (insert (make-string 999 ?x) "\n"))
+        (insert "HERE\n")
+        (forward-line -1)
+        (ghost-companion-test--wait (ghost-companion-test--look))
+        (let ((batch (ghost-companion-test--file bin "observe.in")))
+          (should (string-match-p "line 51 (unsaved changes)" batch))
+          (should (string-match-p "lines 43-71:\n\n```c\n\\(x\\{999\\}\n\\)\\{8\\}HERE\nline 31\n" batch))
+          (should (string-suffix-p (concat "line 50\n```\n" note) batch)))
+        ;; Far into one long line, the characters around point.
+        (erase-buffer)
+        (insert (make-string 30000 ?a) "HERE" (make-string 30000 ?b))
+        (goto-char 30001)
+        (ghost-companion-test--wait (ghost-companion-test--look))
+        (let ((batch (ghost-companion-test--file bin "observe.in")))
+          (should (string-match-p "line 1:\n\n```c\na\\{8000\\}HEREb\\{7996\\}\n```\n" batch))
+          (should (string-suffix-p note batch)))))))
+
 (ert-deftest ghost-companion-test-tells-the-outcomes-apart ()
   (ghost-companion-test--with
     (with-current-buffer source
@@ -235,6 +274,9 @@ Return the look's process."
         (ghost-companion-test--wait
          (ghost-companion-test--look :reply reply :exit exit :stderr stderr))
         (should-not ghost-companion--process)
+        ;; A hidden remark is marked unseen, even if the watch missed it live.
+        (should (eq ghost--unseen (null said)))
+        (setq ghost--unseen nil)
         (if said
             (progn (should (= (length ghost-companion-test--messages) 1))
                    (should (string-match-p (concat "\\`" said "\\'")

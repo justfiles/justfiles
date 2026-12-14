@@ -144,17 +144,20 @@ from the directory of ghost.el on `load-path`:
 
 - `ghost-companion-mode` summons from a buffer of the project: it resolves
   the selection, as `ghost-ask` does, and calls no model. A remote buffer
-  can't summon. Switching agent, workspace or KB dismisses the companion,
+  can't summon, even with a local workspace pinned. Switching agent, workspace or KB dismisses the companion,
   as does a command that follows another project.
 - `ghost-companion-look` sends the region, else the 20 lines either side of
-  point, from a file of the summoned project only, as one `ghost observe
-  --json` batch: where it was invited and a fenced, labelled excerpt of at
-  most 16,000 characters, with unsaved text said to be unsaved and a cut
-  said to be cut. No question is added. One look is in flight at a time;
+  point, as one `ghost observe --json` batch. It looks only at a local file
+  whose Ghost workspace is the summoned one, so not at a file of a nested
+  project, where `ghost-ask` would reach another conversation. The batch
+  says where the look was invited and holds a fenced, labelled excerpt of
+  at most 16,000 characters: the start of a long region, or the text
+  nearest point. Unsaved text is said to be unsaved and a cut to be cut. No question is added. One look is in flight at a time;
   an ask outstanding from Emacs or a busy ghost turns it away unsent.
 - A remark comes through the watch as an ordinary answer, the only copy:
-  the watch starts hidden if it isn't running, and the remark sets the
-  unseen mark as any answer would. The echo area says silence, busy, a
+  the watch starts hidden if it isn't running. A remark that arrives while
+  the sidebar is hidden sets the unseen mark, also one the watch only
+  caught in its first snapshot. The echo area says silence, busy, a
   failure, or a CLI that can't observe. A look outlives the companion it
   was sent from: dismissed or summoned again, its outcome isn't reported,
   and its remark stays with the conversation it was sent to.
