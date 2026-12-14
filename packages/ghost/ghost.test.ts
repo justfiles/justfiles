@@ -1898,6 +1898,12 @@ describe('state rotation', () => {
 	})
 })
 
+/** `target`'s member `key`, a method bound to it. */
+function bound(target: object, key: string | symbol): unknown {
+	const member = Reflect.get(target, key)
+	return typeof member === 'function' ? member.bind(target) : member
+}
+
 async function tables(state: StateDatabase): Promise<string[]> {
 	const rows = await state.all<{ name: string }>(
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'"
@@ -2047,6 +2053,37 @@ describe('a new session each day', () => {
 		})
 		release()
 		expect(await asked).toEqual({ id: '2', status: 'done', text: 'Next.' })
+	})
+
+	it('lets a retry join an observation still opening the day behind which an ask waits', async () => {
+		const ghost = await openOn(':memory:')
+		let release!: () => void
+		const noting = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		faux.setResponses([
+			fauxAssistantMessage('noted'),
+			async () => {
+				await noting
+				return fauxAssistantMessage('- The secret is 42.')
+			},
+			fauxAssistantMessage('Try x.'),
+			fauxAssistantMessage('Next.')
+		])
+		await ghost.ask('The secret is 42.', { id: '1' })
+
+		vi.setSystemTime(new Date('2026-10-20T04:00:00Z'))
+		const observed = ghost.observe('saved a.c', { id: 'o' })
+		await vi.waitFor(() => expect(faux.state.callCount).toBe(2))
+		const asked = ghost.ask('And now?', { id: '2' })
+		const retried = ghost.observe('saved a.c', { id: 'o' })
+		release()
+
+		const remark = { id: 'o', status: 'remark', text: 'Try x.' }
+		expect(await observed).toEqual(remark)
+		expect(await retried).toEqual(remark)
+		expect(await asked).toEqual({ id: '2', status: 'done', text: 'Next.' })
+		expect(faux.state.callCount).toBe(4)
 	})
 
 	it('keeps the session until the boundary hour', async () => {
@@ -2746,6 +2783,82 @@ describe('observations', () => {
 		expect(faux.state.callCount).toBe(2)
 		const users = snapshotOf(rotated).transcript.entries
 		expect(users).toEqual([])
+	})
+
+	it('answers a retry from its own outcome while a rotation moves it to the ledger', async () => {
+		const state = await openNodeSqliteState(':memory:')
+		let gate: Promise<void> | undefined
+		let release!: () => void
+		let reached!: () => void
+		const writing = new Promise<void>((resolve) => {
+			reached = resolve
+		})
+		// Held at the ledger write, while the switch is under way.
+		const held = async (sql: string) => {
+			if (gate === undefined || !sql.includes('ghost_requests')) return
+			reached()
+			await gate
+		}
+		// And a retry's ledger read: it found nothing, before the write, and goes on during the switch.
+		let reading: Promise<void> | undefined
+		let read!: () => void
+		let looked!: () => void
+		const lookedUp = new Promise<void>((resolve) => {
+			looked = resolve
+		})
+		const gated: StateDatabase = {
+			exec: (sql) => state.exec(sql),
+			runCounted: (sql, ...params) => state.runCounted(sql, ...params),
+			run: (sql, ...params) => state.run(sql, ...params),
+			async get(sql, ...params) {
+				const row = await state.get(sql, ...params)
+				if (reading !== undefined && sql.includes('ghost_requests')) {
+					const held = reading
+					reading = undefined
+					looked()
+					await held
+				}
+				return row as never
+			},
+			all: (sql, ...params) => state.all(sql, ...params),
+			transaction: (fn) =>
+				state.transaction((tx) =>
+					fn(
+						new Proxy(tx, {
+							get: (target, key) =>
+								key === 'run'
+									? async (sql: string, ...params: []) => {
+											await held(sql)
+											return target.run(sql, ...params)
+										}
+									: bound(target, key)
+						})
+					)
+				),
+			close: () => state.close()
+		}
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall('stay_silent', {})]),
+			fauxAssistantMessage('- Watched a build.')
+		])
+		const ghost = await openRotating(depsOn(gated, volume(memStore())), 0)
+		open.push(ghost)
+		await vi.waitFor(async () => expect(await tables(state)).toContain('g1_entries'))
+		gate = new Promise((resolve) => {
+			release = resolve
+		})
+
+		expect(await ghost.observe('saved a.c', { id: 'o' })).toEqual({ id: 'o', status: 'silent' })
+		reading = new Promise((resolve) => {
+			read = resolve
+		})
+		const retried = ghost.observe('saved a.c', { id: 'o' })
+		await Promise.all([lookedUp, writing])
+		read()
+		await new Promise((resolve) => setTimeout(resolve, 50))
+		release()
+		expect(await retried).toEqual({ id: 'o', status: 'silent' })
+		expect(faux.state.callCount).toBe(2)
 	})
 
 	it('keeps an observation retry record across successive rotations', async () => {

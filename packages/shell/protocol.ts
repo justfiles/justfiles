@@ -97,6 +97,8 @@ export const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	'max'
 ]
 
+const OBSERVE_FIELDS = new Set(['type', 'id', 'text', 'cwd'])
+
 /** `message` as a request, or undefined when it is not one. */
 export function asRequest(message: unknown): Request | undefined {
 	if (typeof message !== 'object' || message === null) return undefined
@@ -112,7 +114,9 @@ export function asRequest(message: unknown): Request | undefined {
 				? (m as Request)
 				: undefined
 		case 'observe':
-			return typeof m.id === 'string' &&
+			// Nothing else: an option it lacks, such as steer or context, is refused, not dropped.
+			return Object.keys(m).every((key) => OBSERVE_FIELDS.has(key)) &&
+				typeof m.id === 'string' &&
 				m.id !== '' &&
 				typeof m.text === 'string' &&
 				m.text.trim() !== '' &&

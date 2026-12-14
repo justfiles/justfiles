@@ -62,6 +62,11 @@ describe('asRequest', () => {
 			{ type: 'observe', id: 'o', text: ' \n', cwd: '/' },
 			{ type: 'observe', id: 'o', text: 'x'.repeat(OBSERVATION_LIMIT + 1), cwd: '/' },
 			{ type: 'observe', id: 'o', text: 'compile: ok' },
+			// An ask's or quick's options, even well formed, are not an observation's.
+			{ type: 'observe', id: 'o', text: 'compile: ok', cwd: '/', steer: true },
+			{ type: 'observe', id: 'o', text: 'compile: ok', cwd: '/', context: 'x' },
+			{ type: 'observe', id: 'o', text: 'compile: ok', cwd: '/', model: 'm' },
+			{ type: 'observe', id: 'o', text: 'compile: ok', cwd: '/', steer: 'yes' },
 			...['', 'counter', '/counter/', '/a//b', '/a/../b', '/./a'].map((cwd) => ({
 				type: 'observe',
 				id: 'o',

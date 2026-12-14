@@ -238,32 +238,66 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		return request.outcome as T
 	}
 
-	/** Whether `id` names an input of this or a retired generation. */
+	/**
+	 * Whether `id` names an input of this or a retired generation. Read again past a switch, which
+	 * moves the inputs from the one store to the other.
+	 */
 	async function known(id: string): Promise<boolean> {
-		if ((await recalledRequest(db, id)) !== undefined) return true
-		try {
-			return !switching && (await current.knows(id))
-		} catch {
-			return false
+		for (;;) {
+			const at = generation
+			if ((await recalledRequest(db, id)) !== undefined) return true
+			if (switching) {
+				await rotating
+				continue
+			}
+			const knows = await current.knows(id).catch(() => false)
+			if (knows) return true
+			if (generation === at && !switching) return false
 		}
+	}
+
+	// The asks and observations under way, by request id, so a retry joins its own.
+	const underWay = new Map<string, { kind: string; outcome: Promise<unknown> }>()
+
+	/**
+	 * The outcome of `run`, the input of `kind` with request `id`; while it is under way, a retry
+	 * gets the same one. Rejects when `id` is under way as another kind of input.
+	 */
+	function once<T>(id: string, kind: string, run: () => Promise<T>): Promise<T> {
+		const running = underWay.get(id)
+		if (running !== undefined)
+			return running.kind === kind
+				? (running.outcome as Promise<T>)
+				: Promise.reject(named(id, kind))
+		const outcome = Promise.resolve()
+			.then(run)
+			.finally(() => {
+				underWay.delete(id)
+			})
+		underWay.set(id, { kind, outcome })
+		return outcome
 	}
 
 	return {
 		// Checked after every ask too, so a shell that never consolidates stays bounded.
 		async ask(text, opts) {
-			return call(
-				async (ghost) => (await recalled<Settled>(opts.id, ASK)) ?? ghost.ask(text, opts)
-			).finally(() => {
-				check()
-			})
+			return once(opts.id, ASK, () =>
+				call(
+					async (ghost) => (await recalled<Settled>(opts.id, ASK)) ?? ghost.ask(text, opts)
+				).finally(() => {
+					check()
+				})
+			)
 		},
 		async observe(batch, opts) {
-			// A rotation waits for the turn running now: a new observation is turned away, not
-			// held for it, while a retry waits for its own.
-			if ((await due) && !(await known(opts.id))) return { id: opts.id, status: 'busy' }
-			return call(
-				async (ghost) => (await recalled<Observed>(opts.id, OBSERVE)) ?? ghost.observe(batch, opts)
-			).then((observed) => {
+			return once(opts.id, OBSERVE, async () => {
+				// A rotation waits for the turn running now: a new observation is turned away, not
+				// held for it, while a retry waits for its own.
+				if ((await due) && !(await known(opts.id))) return { id: opts.id, status: 'busy' }
+				const observed = await call(
+					async (ghost) =>
+						(await recalled<Observed>(opts.id, OBSERVE)) ?? ghost.observe(batch, opts)
+				)
 				// Turned away, it added nothing; a rotation now would hold up the very turn it waited on.
 				if (observed.status !== 'busy') check()
 				return observed

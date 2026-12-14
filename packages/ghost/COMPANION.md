@@ -70,7 +70,8 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
   `"busy"`, `"failed"` with `failure: {kind, message}`, or
   `{"type":"error","message":…}`, also for a refused batch and an
   unreachable daemon. The request's `cwd` must be a normalized Volume
-  path.
+  path, and it carries nothing but `type`, `id`, `text` and `cwd`: an
+  ask's or quick's option makes it `not a request`.
 - **Watchers.** Every `ghost watch` gets a remark as one ordinary assistant
   entry and nothing else of the observation. While it runs, status has
   `busy: true` for scheduling and `observing: true`, so a client draws no
