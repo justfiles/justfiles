@@ -304,7 +304,8 @@ Call (EMIT ORIGIN) or (EMIT ORIGIN TEXT) for each event.  ORIGIN is the
 file or directory where it happened, relative to `default-directory' of
 the call when it is not absolute: an event from outside the summoned
 project or from a project nested in it is ignored, as is one that comes
-after the unsubscribing.  TEXT
+after the unsubscribing.  ORIGIN alone places it; an agent or KB set
+for the buffer that reports it is not looked at.  TEXT
 says what happened, a command with its status and output say, for the
 ghost to read; keep it short, as only its first part is kept when it is
 long.  Without TEXT the event only counts as activity.  The source need
