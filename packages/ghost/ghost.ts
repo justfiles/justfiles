@@ -53,6 +53,9 @@ import {
 	dropOtherGenerations,
 	liveBytes,
 	prefixOf,
+	type Request,
+	recalledRequest,
+	rememberRequests,
 	useGeneration
 } from './rotation.ts'
 import { ghostSections } from './sections.ts'
@@ -110,6 +113,8 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 	// Calls running on the current generation, which a rotation waits for.
 	const calls = new Set<Promise<unknown>>()
 	let rotating: Promise<void> | undefined
+	// Whether the state outgrew its bound, so the pending rotation waits for the calls running now.
+	let due: Promise<boolean> | undefined
 	// Between closing the old generation and opening the new one.
 	let switching = false
 	// Why there is no generation to call: a rotation failed after closing the old one.
@@ -164,31 +169,35 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 	function check(): void {
 		// A night that ends while the first generation opens is checked once it is open.
 		if (!opened || rotating !== undefined || closed) return
-		rotating = rotate()
+		const over = liveBytes(db).then((bytes) => bytes > maxBytes)
+		due = over.catch(() => false)
+		rotating = over
+			.then((over) => (over ? rotate() : undefined))
 			.catch(() => {})
 			.finally(() => {
 				rotating = undefined
+				due = undefined
 			})
 	}
 
 	async function rotate(): Promise<void> {
-		if ((await liveBytes(db)) <= maxBytes) return
 		await Promise.allSettled(calls)
 		if (closed) return
 		// A note that fails keeps this generation, so its context is there for the next try.
-		const next = await current.retire()
+		const { requests, ...next } = await current.retire()
 		if (closed) return
+		// Before the switch, so a retry during it, and every one after, finds its outcome.
+		await rememberRequests(db, requests, REQUESTS_KEPT)
+		await switchTo(next)
+	}
+
+	async function switchTo(next: Carried): Promise<void> {
 		switching = true
 		unwatch()
 		try {
 			await current.close()
 			generation += 1
-			// Records the old generation carried still count until newer ones push them out.
-			carried = {
-				...next,
-				asked: newest(next.asked, carried.asked),
-				observed: newest(next.observed, carried.observed)
-			}
+			carried = next
 			await useGeneration(db, generation, carried)
 			current = await openGeneration()
 			unwatch = current.watch(forward)
@@ -211,28 +220,43 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		}
 	}
 
+	/**
+	 * How the request `id`, an input of `kind`, settled in a retired generation, whose state is
+	 * gone; undefined when it was never there. Rejects when it was another kind of input.
+	 */
+	async function recalled<T>(id: string, kind: string): Promise<T | undefined> {
+		const request = await recalledRequest(db, id)
+		if (request === undefined) return undefined
+		if (request.kind !== kind) throw named(id, kind)
+		return request.outcome as T
+	}
+
+	/** Whether `id` names an input of this or a retired generation. */
+	async function known(id: string): Promise<boolean> {
+		if ((await recalledRequest(db, id)) !== undefined) return true
+		try {
+			return !switching && (await current.knows(id))
+		} catch {
+			return false
+		}
+	}
+
 	return {
 		// Checked after every ask too, so a shell that never consolidates stays bounded.
 		async ask(text, opts) {
-			return call((ghost) => {
-				// Asked before the last rotation: its answer is gone from the state with the generation.
-				const { asked, observed } = carried
-				if (observed !== undefined && Object.hasOwn(observed, opts.id)) throw named(opts.id, ASK)
-				if (asked !== undefined && Object.hasOwn(asked, opts.id))
-					return Promise.resolve(asked[opts.id] as Settled)
-				return ghost.ask(text, opts)
-			}).finally(() => {
+			return call(
+				async (ghost) => (await recalled<Settled>(opts.id, ASK)) ?? ghost.ask(text, opts)
+			).finally(() => {
 				check()
 			})
 		},
 		async observe(batch, opts) {
-			return call((ghost) => {
-				const { asked, observed } = carried
-				if (asked !== undefined && Object.hasOwn(asked, opts.id)) throw named(opts.id, OBSERVE)
-				if (observed !== undefined && Object.hasOwn(observed, opts.id))
-					return Promise.resolve(observed[opts.id] as Observed)
-				return ghost.observe(batch, opts)
-			}).then((observed) => {
+			// A rotation waits for the turn running now: a new observation is turned away, not
+			// held for it, while a retry waits for its own.
+			if ((await due) && !(await known(opts.id))) return { id: opts.id, status: 'busy' }
+			return call(
+				async (ghost) => (await recalled<Observed>(opts.id, OBSERVE)) ?? ghost.observe(batch, opts)
+			).then((observed) => {
 				// Turned away, it added nothing; a rotation now would hold up the very turn it waited on.
 				if (observed.status !== 'busy') check()
 				return observed
@@ -258,22 +282,6 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 	}
 }
 
-/** The records of `newer`, then those of `older` it lacks, up to the number a rotation carries. */
-function newest<T>(
-	newer: Record<string, T> | undefined,
-	older: Record<string, T> | undefined
-): Record<string, T> {
-	// No prototype, so an id such as `__proto__` is an entry like any other.
-	const kept: Record<string, T> = Object.create(null)
-	for (const records of [newer, older]) {
-		for (const [id, record] of Object.entries(records ?? {})) {
-			if (Object.keys(kept).length >= ASKS_CARRIED) return kept
-			if (!Object.hasOwn(kept, id)) kept[id] = record
-		}
-	}
-	return kept
-}
-
 /** `db` for one generation's storage, which closes it when the database outlives it. */
 function unclosable(db: StateDatabase): StateDatabase {
 	return {
@@ -292,9 +300,11 @@ interface Generation extends Ghost {
 	/**
 	 * Take the notes this generation still owes the daily file: a reset's note left untaken,
 	 * and the active context's. Waits for idle; rejects when a note fails. Returns what the
-	 * next generation needs of it.
+	 * next generation needs of it, and how its latest inputs settled.
 	 */
-	retire(): Promise<Carried>
+	retire(): Promise<Carried & { requests: Request[] }>
+	/** Whether `id` names an input of this generation. */
+	knows(id: string): Promise<boolean>
 }
 
 interface GenerationOptions {
@@ -582,8 +592,8 @@ async function open(
 	// It starts with a reset whose note a process that died first left untaken.
 	const alive = withCancel(context)
 	let noting = noteNewestReset(alive.context).catch(() => {})
-	// Day checks run one at a time too, so two asks that open a day start one session, not two.
-	let renewing: Promise<void> = Promise.resolve()
+	// Admissions run one at a time, so two asks that open a day start one session, not two.
+	let admitting: Promise<unknown> = Promise.resolve()
 
 	/** Start a new context, with `handoff` as its first message when given, and note the old one. */
 	async function renew(handoff?: string): Promise<void> {
@@ -597,18 +607,25 @@ async function open(
 	}
 
 	/** Start a new session when the context began on an earlier day than the one now. */
-	function renewDay(): Promise<void> {
-		const next = renewing.then(async () => {
-			if (dayBoundary === false) return
-			const { messages } = await root.context(context)
-			// The oldest message, not the first: pi leads with the system message, which a
-			// compaction writes anew, later than the history it keeps.
-			const began = Math.min(...messages.map((message) => message.timestamp))
-			if (began === Number.POSITIVE_INFINITY) return
-			const day = (at: Date) => sessionDay(at, timeZone, dayBoundary)
-			if (day(new Date(began)) < day(new Date())) await renew()
-		})
-		renewing = next.catch(() => {})
+	async function renewDay(): Promise<void> {
+		if (dayBoundary === false) return
+		const { messages } = await root.context(context)
+		// The oldest message, not the first: pi leads with the system message, which a
+		// compaction writes anew, later than the history it keeps.
+		const began = Math.min(...messages.map((message) => message.timestamp))
+		if (began === Number.POSITIVE_INFINITY) return
+		const day = (at: Date) => sessionDay(at, timeZone, dayBoundary)
+		if (day(new Date(began)) < day(new Date())) await renew()
+	}
+
+	/**
+	 * Run `admission` once those before it are done. Every input is admitted this way, from its
+	 * retry check through a new day's reset to pi's admission, so no input slips between an
+	 * observation finding the ghost idle and its reset: that would end the turn it started.
+	 */
+	function exclusive<T>(admission: () => Promise<T>): Promise<T> {
+		const next = admitting.then(admission)
+		admitting = next.catch(() => {})
 		return next
 	}
 
@@ -685,36 +702,38 @@ async function open(
 
 	return {
 		async ask(input, { id, whenBusy = 'queue', cwd, context: about }) {
-			// A retry answers from its record, and a steer belongs to the run it interrupts;
-			// a new queued ask may open the day first.
-			const known = await root.commit((tx) => requested(tx, root.id, id), context)
-			if (known !== undefined && known !== ASK) throw named(id, ASK)
-			if (known === undefined && whenBusy !== 'steer') await renewDay()
-			const submission = await admit(
-				{
-					type: 'input',
-					// The context is a block of its own, so the transcript tells it from the words.
-					content:
-						about === undefined
-							? input
-							: [
-									{ type: 'text', text: input },
-									{ type: 'text', text: about }
-								],
-					// The input carries its own cwd, so overlapping asks never see each other's.
-					entry: {
-						kind: ASK,
-						data: {
-							id,
-							...(cwd === undefined ? {} : { cwd }),
-							...(about === undefined ? {} : { context: about })
-						}
+			const submission = await exclusive(async () => {
+				// A retry answers from its record, and a steer belongs to the run it interrupts;
+				// a new queued ask may open the day first.
+				const known = await root.commit((tx) => requested(tx, root.id, id), context)
+				if (known !== undefined && known !== ASK) throw named(id, ASK)
+				if (known === undefined && whenBusy !== 'steer') await renewDay()
+				return admit(
+					{
+						type: 'input',
+						// The context is a block of its own, so the transcript tells it from the words.
+						content:
+							about === undefined
+								? input
+								: [
+										{ type: 'text', text: input },
+										{ type: 'text', text: about }
+									],
+						// The input carries its own cwd, so overlapping asks never see each other's.
+						entry: {
+							kind: ASK,
+							data: {
+								id,
+								...(cwd === undefined ? {} : { cwd }),
+								...(about === undefined ? {} : { context: about })
+							}
+						},
+						requestId: id,
+						whenBusy: whenBusy === 'steer' ? 'steer' : 'followUp'
 					},
-					requestId: id,
-					whenBusy: whenBusy === 'steer' ? 'steer' : 'followUp'
-				},
-				ASK
-			)
+					ASK
+				)
+			})
 			if (submission === undefined) throw new Error(`ask ${id} was not admitted`)
 			const record = await submission.wait(context)
 			answered()
@@ -722,31 +741,36 @@ async function open(
 		},
 		async observe(batch, { id, cwd }) {
 			if (batch.trim() === '') throw new Error('an observation needs something observed')
-			// Read together, so a retry of one already admitted is never mistaken for busy.
-			const { known, busy } = await root.commit(
-				async (tx) => ({ known: await requested(tx, root.id, id), busy: await occupied(tx) }),
-				context
-			)
-			if (known !== undefined && known !== OBSERVE) throw named(id, OBSERVE)
-			if (known === undefined) {
-				// A busy ghost turns it away anyway; a new day's reset must not cut the running turn.
-				if (busy) return { id, status: 'busy' }
-				await renewDay()
-			}
-			const submission = await admit(
-				{
-					type: 'input',
-					content: observation(batch),
-					entry: { kind: OBSERVE, data: { id, ...(cwd === undefined ? {} : { cwd }) } },
-					requestId: id,
-					whenBusy: 'reject'
-				},
-				OBSERVE
-			)
+			const submission = await exclusive(async () => {
+				// Read together, so a retry of one already admitted is never mistaken for busy.
+				const { known, busy } = await root.commit(
+					async (tx) => ({ known: await requested(tx, root.id, id), busy: await occupied(tx) }),
+					context
+				)
+				if (known !== undefined && known !== OBSERVE) throw named(id, OBSERVE)
+				if (known === undefined) {
+					// A busy ghost turns it away anyway; a new day's reset must not cut the running turn.
+					if (busy) return undefined
+					await renewDay()
+				}
+				return admit(
+					{
+						type: 'input',
+						content: observation(batch),
+						entry: { kind: OBSERVE, data: { id, ...(cwd === undefined ? {} : { cwd }) } },
+						requestId: id,
+						whenBusy: 'reject'
+					},
+					OBSERVE
+				)
+			})
 			if (submission === undefined) return { id, status: 'busy' }
 			const record = await submission.wait(context)
 			answered()
 			return root.commit((tx) => observedOf(tx, id, record), context)
+		},
+		async knows(id) {
+			return (await root.commit((tx) => requested(tx, root.id, id), context)) !== undefined
 		},
 		abort: () => root.abort(context),
 		newSession: renew,
@@ -762,14 +786,15 @@ async function open(
 			const { messages } = await root.context(context)
 			await notes.append(await notes.take(messages, alive.context.abortSignal))
 			const from = await consolidationFrom(root, context)
-			const { asked, observed } = await root.commit((tx) => latestInputs(tx, root.id), context)
+			const requests = await root.commit(
+				(tx) => settledRequests(tx, root.id, opts.idsBefore),
+				context
+			)
 			// The mirror takes every entry before the generation goes; the next one's ids follow.
 			await mirror.sync()
 			const newest = (await root.entries({}, 1, undefined, context)).items[0]?.id ?? 0
 			const idsBefore = opts.idsBefore + newest
-			return from === undefined
-				? { asked, observed, idsBefore }
-				: { from, asked, observed, idsBefore }
+			return from === undefined ? { requests, idsBefore } : { from, requests, idsBefore }
 		},
 		async close() {
 			alive.cancel()
@@ -812,17 +837,19 @@ function named(id: string, kind: string): Error {
 /** The entry kinds after which entries answer something else: an input, or a reset that ends a run. */
 const BOUNDARIES = [ASK, OBSERVE, 'pi.user', 'pi.reset']
 
-/** How many of a generation's latest asks, and apart from them observations, a rotation carries over. */
-const ASKS_CARRIED = 50
+/** How many of the latest asks, and apart from them observations, the request ledger keeps. */
+const REQUESTS_KEPT = 50
 
-/** How the newest asks and observations on `conversationId` settled, by id; those still waiting left out. */
-async function latestInputs(
+/**
+ * How the newest asks and observations on `conversationId` settled, newest first, up to
+ * `REQUESTS_KEPT` of each kind; those still waiting left out. Entry ids count on from `idsBefore`.
+ */
+async function settledRequests(
 	tx: Tx,
-	conversationId: ConversationId
-): Promise<{ asked: Record<string, Settled>; observed: Record<string, Observed> }> {
-	// No prototype, so an id such as `__proto__` is an entry like any other.
-	const asked: Record<string, Settled> = Object.create(null)
-	const observed: Record<string, Observed> = Object.create(null)
+	conversationId: ConversationId,
+	idsBefore: number
+): Promise<Request[]> {
+	const requests: Request[] = []
 	// Each kind its own budget, so a run of observations never pushes out an ask.
 	const seen = { [ASK]: 0, [OBSERVE]: 0 }
 	let cursor: Cursor | undefined
@@ -831,15 +858,16 @@ async function latestInputs(
 		for (const entry of page.items) {
 			if (entry.kind !== ASK && entry.kind !== OBSERVE) continue
 			const id = (entry.data as { id?: string }).id
-			if (id === undefined || seen[entry.kind]++ >= ASKS_CARRIED) continue
+			if (id === undefined || seen[entry.kind]++ >= REQUESTS_KEPT) continue
 			const record = await tx.submissionByRequest(conversationId, id)
 			if (record?.status !== 'done' && record?.status !== 'unanswered') continue
-			if (entry.kind === ASK) asked[id] = await settledOf(tx, id, record)
-			else observed[id] = await observedOf(tx, id, record)
+			const outcome =
+				entry.kind === ASK ? await settledOf(tx, id, record) : await observedOf(tx, id, record)
+			requests.push({ id, kind: entry.kind, outcome, seq: idsBefore + entry.id })
 		}
-		cursor = seen[ASK] < ASKS_CARRIED || seen[OBSERVE] < ASKS_CARRIED ? page.next : undefined
+		cursor = seen[ASK] < REQUESTS_KEPT || seen[OBSERVE] < REQUESTS_KEPT ? page.next : undefined
 	} while (cursor !== undefined)
-	return { asked, observed }
+	return requests
 }
 
 /** What an ask that `record` settled resolves with. */

@@ -1660,7 +1660,9 @@ describe('daily consolidation', () => {
 		expect(requests).toHaveLength(1)
 		expect(stateOf(ghost)).toEqual({ from: '2026-10-20', running: false })
 		expect(await tables(state)).toEqual(expect.arrayContaining(['g1_entries', 'ghost_state']))
-		expect((await tables(state)).filter((name) => !/^(g1_|ghost_state$)/.test(name))).toEqual([])
+		expect(
+			(await tables(state)).filter((name) => !/^(g1_|ghost_state$|ghost_requests$)/.test(name))
+		).toEqual([])
 	})
 })
 
@@ -1687,7 +1689,9 @@ describe('state rotation', () => {
 		expect(snapshotOf(second).status.consolidation).toEqual({ from: today(), running: false })
 		await second.close()
 		const state = await openNodeSqliteState(path)
-		expect((await tables(state)).filter((name) => !/^(g1_|ghost_state$)/.test(name))).toEqual([])
+		expect(
+			(await tables(state)).filter((name) => !/^(g1_|ghost_state$|ghost_requests$)/.test(name))
+		).toEqual([])
 		await state.close()
 
 		// The new generation is the one a later open finds.
@@ -1850,7 +1854,9 @@ describe('state rotation', () => {
 		await ghost.ask('first', { id: '1' })
 
 		await vi.waitFor(() => expect(snapshotOf(ghost).transcript.entries).toEqual([]))
-		expect((await tables(state)).filter((name) => !/^(g1_|ghost_state$)/.test(name))).toEqual([])
+		expect(
+			(await tables(state)).filter((name) => !/^(g1_|ghost_state$|ghost_requests$)/.test(name))
+		).toEqual([])
 	})
 
 	it('drops the old generation at open when the process died before it did', async () => {
@@ -1865,7 +1871,9 @@ describe('state rotation', () => {
 		const second = await openBounded(state, volume(memStore()), Number.POSITIVE_INFINITY)
 
 		expect(snapshotOf(second).transcript.entries).toEqual([])
-		expect((await tables(state)).filter((name) => !/^(g1_|ghost_state$)/.test(name))).toEqual([])
+		expect(
+			(await tables(state)).filter((name) => !/^(g1_|ghost_state$|ghost_requests$)/.test(name))
+		).toEqual([])
 	})
 })
 
@@ -1959,6 +1967,37 @@ describe('a new session each day', () => {
 
 		expect(await ghost.observe('saved a.c', { id: 'o2' })).toMatchObject({ status: 'remark' })
 		expect(kinds(ghost)).toEqual(['reset', 'assistant'])
+	})
+
+	it("admits a steer racing an observation's new day only after the observation", async () => {
+		const ghost = await openOn(':memory:')
+		let release!: () => void
+		const noting = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		faux.setResponses([
+			fauxAssistantMessage('noted'),
+			async () => {
+				await noting
+				return fauxAssistantMessage('- The secret is 42.')
+			},
+			fauxAssistantMessage('Try x.'),
+			fauxAssistantMessage('Because.')
+		])
+		await ghost.ask('The secret is 42.', { id: '1' })
+
+		vi.setSystemTime(new Date('2026-10-20T04:00:00Z'))
+		const observed = ghost.observe('saved a.c', { id: 'o' })
+		await vi.waitFor(() => expect(faux.state.callCount).toBe(2))
+		const steered = ghost.ask('Why?', { id: '2', whenBusy: 'steer' })
+		// Held behind the observation's reset, not running under it.
+		await new Promise((resolve) => setTimeout(resolve, 50))
+		expect(snapshotOf(ghost).status.busy).toBe(false)
+		release()
+
+		expect(await observed).toMatchObject({ status: 'remark', text: 'Try x.' })
+		expect(await steered).toEqual({ id: '2', status: 'done', text: 'Because.' })
+		expect(kinds(ghost)).toEqual(['reset', 'assistant', 'user', 'assistant'])
 	})
 
 	it('keeps the session until the boundary hour', async () => {
@@ -2705,6 +2744,34 @@ describe('observations', () => {
 		})
 		release()
 		expect(await asked).toMatchObject({ status: 'done', text: 'Paris' })
+	})
+
+	it('turns a new observation away at once while a rotation waits for a turn', async () => {
+		const path = join(dir, 'state.sqlite')
+		let release!: () => void
+		const held = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		faux.setResponses([
+			fauxAssistantMessage('first'),
+			async () => {
+				await held
+				return fauxAssistantMessage('second')
+			},
+			fauxAssistantMessage('- Asked twice.')
+		])
+		const ghost = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
+		const first = ghost.ask('first', { id: 'a1' })
+		const second = ghost.ask('second', { id: 'a2' })
+		await first
+		// The first answered: a rotation is due and waits for the second.
+		const late = new Promise((resolve) => setTimeout(() => resolve('waited'), 1000))
+		expect(await Promise.race([ghost.observe('saved a.c', { id: 'o' }), late])).toEqual({
+			id: 'o',
+			status: 'busy'
+		})
+		release()
+		expect(await second).toMatchObject({ status: 'done', text: 'second' })
 	})
 
 	it('carries the latest asks over a rotation however many observations followed', async () => {

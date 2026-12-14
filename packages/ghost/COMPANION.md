@@ -56,11 +56,13 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
 - **Binding.** The selection is resolved as for `ghost ask`. The request
   carries the working directory as a Volume path and a fresh request ID.
   A retry after the daemon goes away reuses both, so an accepted batch is
-  observed once, also across a restart; a retry never reports `busy` for
-  its own batch.
+  observed once, also across a restart and a move to a fresh store; a
+  retry never reports `busy` for its own batch.
 - **Outcome.** A remark goes to stdout, exit 0. Silence prints nothing,
   exit 0. Busy prints `ghost: busy` on stderr, exit 3: nothing was
-  admitted, so keep the batch and merge it with later events. A failure
+  admitted, so keep the batch and merge it with later events. A turn
+  running or queued, or state being moved to a fresh store, is busy; the
+  observation never waits for it. A failure
   goes to stderr, exit 1. A daemon without `observe` refuses it as
   `not a request`, exit 1; it is never retried as an ask or quick.
 - **`--json`** prints exactly one line, with the same exit statuses:
@@ -73,9 +75,12 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
   entry and nothing else of the observation. While it runs, status has
   `busy: true` for scheduling and `observing: true`, so a client draws no
   spinner.
-- **Ghost.** An ask queued behind an observation that fails runs next,
-  as it would after an answer. The run may call only `stay_silent`. An ask steered into it
-  gets no tools; asks never get `stay_silent`. Notes label the batch
+- **Ghost.** Inputs are admitted one at a time, so an ask cannot slip
+  between an observation finding the ghost idle and the new day's reset
+  that observation starts. An ask queued behind an observation that
+  fails runs next, as it would after an answer. The run may call only
+  `stay_silent`. An ask steered into it gets no tools; asks never get
+  `stay_silent`. Notes label the batch
   `[Observed activity]`, not `[User]`.
 
 ## A remark or silence
