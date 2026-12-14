@@ -45,9 +45,9 @@
 ;; With `ghost-render-markdown', answers are drawn from their Markdown: the
 ;; CLI turns it into HTML, and shr draws that.
 ;;
-;; The header line of `*ghost*' shows the status, and the agent's avatar at
-;; its right when there is one; `ghost-avatar' picks a compact or a banner
-;; header line, or none.
+;; The tab and header lines share one portrait beside two rows of text.
+;; In a graphical sidebar, asks use a temporary minibuffer-only child
+;; frame under the transcript.  At full width the usual minibuffer fits.
 ;;
 ;; `ghost-define-command' defines commands that use the model as a function,
 ;; through `ghost quick': one completion outside the conversation, with the
@@ -58,6 +58,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'face-remap)
 (require 'project)
 (require 'iso8601)
 (require 'seq)
@@ -128,16 +129,32 @@ answer; use it for a system notification."
 Nil keeps the line still, with only its time counting."
   :type '(choice (string :tag "Frames") (const :tag "None" nil)))
 
-(defcustom ghost-avatar 'compact
-  "How `*ghost*' shows the agent's avatar, at the right of its header line.
-`compact' adds a small one to the status; `banner' makes a taller
-header line, with the agent's name before the status; nil shows none.
+(defcustom ghost-avatar 'portrait
+  "How `*ghost*' shows the agent's avatar.
+`portrait' shares a large image between the tab and header lines.
+`compact' and `banner' keep a single row with a small or larger
+image on the right.  Nil keeps a single row without an image.
 The avatar is `avatar.png' in the selected agent directory; a new
 one shows when the watch starts again."
-  :type '(choice (const compact) (const banner) (const :tag "None" nil))
+  :type '(choice (const portrait) (const compact) (const banner) (const :tag "None" nil))
   :set (lambda (symbol value)
          (set-default symbol value)
+	 (when (and (fboundp 'ghost--setup-header) (get-buffer "*ghost*"))
+	   (with-current-buffer "*ghost*"
+	     (when (derived-mode-p 'ghost-transcript-mode) (ghost--setup-header))))
          (force-mode-line-update t)))
+
+(defface ghost-agent-name '((t :inherit ghost-label :height 1.26))
+  "The name beside the portrait.")
+
+(defface ghost-workspace '((t :inherit font-lock-keyword-face :weight bold))
+  "The workspace in the transcript header.")
+
+(defface ghost-model '((t :inherit font-lock-doc-face))
+  "The model in the transcript header.")
+
+(defface ghost-token-count '((t :inherit font-lock-variable-name-face :weight bold))
+  "The input token count in the transcript header.")
 
 (defface ghost-time '((t :inherit shadow))
   "The time of a transcript entry.")
@@ -210,6 +227,12 @@ one shows when the watch starts again."
 (defvar ghost--last-answer nil
   "The text of the newest answer, for `ghost-copy-answer'.")
 
+(defvar-local ghost--reply-date nil
+  "Local date of the last reply in the current session.")
+
+(defvar ghost--prompting nil
+  "The frame where Ghost is reading an ask, or nil.")
+
 (defvar ghost--sending nil
   "Non-nil from an ask until the ghost takes it up or the ask ends.")
 
@@ -240,6 +263,9 @@ one shows when the watch starts again."
 (defvar ghost--avatar nil
   "The header line's avatar as (MODE . IMAGE), IMAGE nil without the file.
 Built for the `ghost-avatar' MODE, and again after the watch starts.")
+
+(defconst ghost--portrait-size 96
+  "Width and height in pixels of the two equal portrait slices together.")
 
 (defvar ghost--mark nil
   "The id of the newest entry `ghost-clear' hid; nil when none is hidden.
@@ -321,7 +347,7 @@ Read from `ghost-clear-file' when the watch starts.")
             ghost-root (file-name-as-directory (alist-get 'root selection)))
       (when-let* ((buffer (get-buffer "*ghost*")))
         (with-current-buffer buffer
-          (setq default-directory ghost-root)
+	  (setq default-directory ghost-root ghost--reply-date nil)
           (let ((inhibit-read-only t)) (erase-buffer))
           (remove-overlays)))
       (ghost--install-lighter)
@@ -473,11 +499,77 @@ HOW is `ask', `steer', or a function called with the answer."
     (ghost--ensure-watch)
     (if compose
         (ghost--compose (car region) context dir how)
-      (let ((text (read-string (ghost--prompt (car region) how)
-                               nil 'ghost-history)))
+      (let ((text (ghost--read-ask (ghost--prompt (car region) how))))
         (when (string-blank-p text) (user-error "Nothing to ask"))
         (ghost--restore selection)
         (ghost--ask text dir how context)))))
+
+(defun ghost--prompt-window ()
+  "Return the narrow transcript window above this frame's minibuffer."
+  (when-let* ((window (get-buffer-window "*ghost*" (selected-frame)))
+	      (mini (minibuffer-window)))
+    (and (display-graphic-p)
+	 (not (active-minibuffer-window))
+	 (eq (window-frame mini) (selected-frame))
+	 (< (window-pixel-width window) (window-pixel-width mini))
+	 (= (nth 3 (window-pixel-edges window)) (cadr (window-pixel-edges mini)))
+	 window)))
+
+(defun ghost--fit-prompt (child window)
+  "Cover just WINDOW's share of the echo area with CHILD."
+  (when (and (frame-live-p child) (window-live-p window))
+    (let ((mini (minibuffer-window (window-frame window)))
+	  (frame-resize-pixelwise t))
+      (set-frame-size child (window-pixel-width window) (window-pixel-height mini) t)
+      (set-frame-position child (car (window-pixel-edges window))
+			  (cadr (window-pixel-edges mini))))))
+
+(defun ghost--make-prompt-frame (parent)
+  "Create an initially hidden minibuffer-only child of PARENT."
+  (make-frame
+   `((parent-frame . ,parent) (minibuffer . only)
+     (visibility . nil) (undecorated . t)
+     (font . ,(frame-parameter parent 'font))
+     (height . 1) (internal-border-width . 0) (child-frame-border-width . 0)
+     (left-fringe . 0) (right-fringe . 0) (vertical-scroll-bars . nil))))
+
+(defun ghost--read-ask (prompt)
+  "Read PROMPT in a real minibuffer, matching the transcript when narrow."
+  (let* ((parent (selected-frame))
+	 (ghost--prompting parent)
+	 (window (ghost--prompt-window))
+	 (child nil)
+	 (resize (lambda (frame)
+		   (when (eq frame parent) (ghost--fit-prompt child window)))))
+    (force-mode-line-update t)
+    (unwind-protect
+	(progn
+	  (when window
+	    ;; Some graphical backends don't support minibuffer-only children.
+	    (condition-case nil
+		(progn
+		  (setq child (ghost--make-prompt-frame parent))
+		  (ghost--fit-prompt child window)
+		  (make-frame-visible child)
+		  (select-frame-set-input-focus child t)
+		  (add-hook 'window-size-change-functions resize))
+	      (error
+	       (when (frame-live-p child) (delete-frame child t))
+	       (setq child nil)
+	       (select-frame parent 'norecord))))
+	  (if child
+	      (let ((minibuffer-follows-selected-frame nil)
+		    (resize-mini-frames nil))
+		;; A fixed-height minibuffer must scroll horizontally.  On
+		;; NS wrapping can move point back into the prompt.
+		(minibuffer-with-setup-hook (lambda () (setq-local truncate-lines t))
+		  (read-string prompt nil 'ghost-history)))
+	    (read-string prompt nil 'ghost-history)))
+      (when child
+	(remove-hook 'window-size-change-functions resize)
+	(when (frame-live-p child) (delete-frame child t))
+	(when (frame-live-p parent) (select-frame-set-input-focus parent t)))
+      (force-mode-line-update t))))
 
 (defun ghost--prompt (label how)
   "The minibuffer prompt for an ask sent as HOW, about LABEL when non-nil."
@@ -1037,8 +1129,11 @@ The header line names LABEL, the region, when non-nil."
 (defun ghost--lighter ()
   "The mode-line lighter: idle, busy, or an unseen answer."
   (when (or ghost--selection ghost--watch ghost--unseen)
-    (let ((avatar (and ghost--selection (eq ghost-avatar 'compact) (ghost--avatar)))
+    (let ((avatar (and ghost--selection (memq ghost-avatar '(compact portrait)) (ghost--avatar)))
           (busy (alist-get 'busy ghost--status)))
+      (when (and avatar (eq ghost-avatar 'portrait))
+	(setq avatar (copy-sequence avatar))
+	(setf (image-property avatar :height) '(1.5 . em)))
       (propertize (concat " " (when avatar (propertize " " 'display avatar))
                           (ghost--name)
                           (cond (ghost--unseen "●") (busy "…")))
@@ -1067,8 +1162,10 @@ or point moves away; a line at the end says when a turn is done.
 `ghost-clear' hides what it shows so far, from this view only: the
 ghost keeps it in its context.
 \\{ghost-transcript-mode-map}"
-  ;; Redisplay interprets percent escapes in the string returned by :eval.
-  (setq-local header-line-format '(:eval (string-replace "%" "%%" (ghost--header-line))))
+  (ghost--setup-header)
+  (setq-local mode-line-format
+	      '("  " (:eval (string-replace "%" "%%" (ghost--mode-line)))
+		mode-line-format-right-align "  %p  "))
   (add-hook 'kill-buffer-hook #'ghost--killed nil t)
   (visual-line-mode 1))
 
@@ -1121,6 +1218,104 @@ The window stays through `delete-other-windows', as a sidebar does."
                                       . ((no-delete-other-windows . t)))))))
         (ghost--follow (list window))))
     (ghost--seen)))
+
+(defun ghost--mode-line ()
+  "Hints for the current transcript action, or progress while busy."
+  (cond
+   ((eq ghost--prompting (selected-frame)) "RET Send    C-g Cancel")
+   (ghost--activity
+    (let ((label (car ghost--activity)))
+      (propertize (format "%s · %s" (if (eq label 'writing) "Writing" label)
+			  (ghost--duration (cdr ghost--activity)))
+		  'face 'ghost-busy)))
+   ((< (or (window-end) (point-max)) (point-max)) "n Next    p Previous    y Copy")
+   (t "RET Ask    y Copy    TAB Toggle")))
+
+(defun ghost--setup-header ()
+  "Use the tab line above the header for the top half of the portrait."
+  ;; A nil result from :eval would still reserve a blank tab line.
+  (if (eq ghost-avatar 'portrait)
+      (progn
+	(setq-local tab-line-format '(:eval (ghost--portrait-row t))
+		    header-line-format '(:eval (ghost--portrait-row nil)))
+	(face-remap-set-base 'tab-line 'header-line))
+    (when (equal tab-line-format '(:eval (ghost--portrait-row t)))
+      (face-remap-reset-base 'tab-line)
+      (kill-local-variable 'tab-line-format))
+    (setq-local header-line-format '(:eval (string-replace "%" "%%" (ghost--header-line))))))
+
+(defun ghost--tokens (n)
+  "Show N tokens to the nearest tenth of a thousand."
+  (if (< n 1000) (number-to-string n)
+    (concat (string-remove-suffix ".0" (format "%.1f" (/ n 1000.0))) "k")))
+
+(defun ghost--input-count (&optional short)
+  "Prefer the provider's latest input to the estimated starting load."
+  (let-alist ghost--status
+    (when-let* ((tokens (or .lastInputTokens .context.injectedTokens)))
+      (propertize
+       (concat (propertize (cond ((not .lastInputTokens) "Base ~")
+				 (short "In ")
+				 (t "Last input "))
+			   'face 'shadow)
+	       (propertize (ghost--tokens tokens) 'face 'ghost-token-count)
+	       (when (and .context.windowTokens (> .context.windowTokens 0))
+		 (concat " / " (ghost--tokens .context.windowTokens))))
+       'help-echo (format "%d tokens.  C-c C-i shows the breakdown." tokens)))))
+
+(defun ghost--state ()
+  "Current availability, with the queue only when nonempty."
+  (let-alist ghost--status
+    (concat (cond ((null ghost--status) (propertize "Not watching" 'face 'shadow))
+		  (.busy (propertize "● Busy" 'face 'ghost-busy))
+		  (ghost--sending (propertize "Sending" 'face 'ghost-busy))
+		  (.consolidation.running (propertize "Updating memory" 'face 'ghost-busy))
+		  (t (propertize "● Ready" 'face 'success)))
+	    (when (and .queued (> .queued 0))
+	      (propertize (format " · %d queued" .queued) 'face 'ghost-busy)))))
+
+(defun ghost--identity (width)
+  "Show the agent, workspace and knowledge base in WIDTH columns."
+  (let-alist ghost--selection
+    (concat (propertize (ghost--name) 'face 'ghost-agent-name)
+	    (when (and .agent (> width 30))
+	      (propertize (concat " @" .agent) 'face 'shadow))
+	    (when .root
+	      (propertize (concat "   " (file-name-nondirectory (directory-file-name .root)))
+			  'face 'ghost-workspace))
+	    (when .root
+	      (propertize (concat " · " (or .kbName (and .kb (file-name-nondirectory .kb)) "no KB"))
+			  'face 'shadow)))))
+
+(defun ghost--model-and-date (width)
+  "Show the model and, when it fits in WIDTH, the last reply date."
+  (let* ((model (or (let-alist ghost--status .context.model) ""))
+	 (date (and ghost--reply-date
+		    (propertize ghost--reply-date 'face 'shadow 'help-echo "Last reply"))))
+    (if (string-empty-p model) (or date "")
+      (concat (propertize model 'face 'ghost-model)
+	      (when (and date (<= (+ (string-width model) 5 (string-width date)) width))
+		(concat (propertize "  ·  " 'face 'shadow) date))))))
+
+(defun ghost--portrait-row (top)
+  "Build the TOP or bottom row, keeping status and input visible on the right."
+  (let* ((columns (window-body-width))
+	 (size ghost--portrait-size)
+	 (half (/ size 2))
+	 (image-columns (ceiling size (frame-char-width)))
+	 (image (and (>= (- columns image-columns) 26) (ghost--avatar)))
+	 (right (if top (ghost--state) (ghost--input-count (< columns 52))))
+	 (width (max 0 (- columns 5 (string-width (or right "")) (if image image-columns 0))))
+	 (left (if top (ghost--identity width) (ghost--model-and-date width))))
+    ;; Both lines use the same image.  Only the slice differs.
+    (string-replace
+     "%" "%%"
+     (concat (when image
+	       (propertize " " 'display `((slice 0 ,(if top 0 half) ,size ,half) ,image)))
+	     "  " (when (> width 0) (truncate-string-to-width left width nil nil "…"))
+	     (when right
+	       (propertize " " 'display `(space :align-to (- right ,(+ 2 (string-width right))))))
+	     right))))
 
 (defun ghost--header-line ()
   "The header line of `*ghost*': the status, and the avatar at its right.
@@ -1225,19 +1420,22 @@ Built once per mode, and kept until the watch starts again."
                        (let-alist ghost--selection
                          (expand-file-name (concat "agents/" .agent "/avatar.png") .home))
                      (expand-file-name ".ghost/agents/main/avatar.png" ghost-root))
-                   (if (eq ghost-avatar 'banner) 3 1.5)))))
+		   (pcase ghost-avatar ('portrait nil) ('banner 3) (_ 1.5))))))
     (cdr ghost--avatar)))
 
 (defun ghost--avatar-image (file height)
-  "FILE as a square with rounded corners, HEIGHT ems tall; nil when it is missing."
+  "Render FILE at HEIGHT ems, or as a 96px portrait when HEIGHT is nil."
   (when (file-readable-p file)
-    (let* ((size 100)
-           (svg (svg-create size size))
-           (clip (svg-clip-path svg :id "ghost-avatar")))
-      (svg-rectangle clip 0 0 size size :rx (/ size 5))
-      (svg-embed svg file "image/png" nil :width size :height size
-                 :clip-path "url(#ghost-avatar)")
-      (svg-image svg :height (cons height 'em) :ascent 'center))))
+    (let* ((size ghost--portrait-size)
+	   (svg (svg-create size size)))
+      (if height
+	  (let ((clip (svg-clip-path svg :id "ghost-avatar")))
+	    (svg-rectangle clip 0 0 size size :rx (/ size 5))
+	    (svg-embed svg file "image/png" nil :width size :height size
+		       :clip-path "url(#ghost-avatar)")
+	    (svg-image svg :height (cons height 'em) :ascent 'center))
+	(svg-embed svg file "image/png" nil :width size :height size)
+	(svg-image svg :ascent 'center)))))
 
 (defun ghost--drop-avatar ()
   "Forget the avatar, and flush it from the image cache so a new one shows."
@@ -1323,7 +1521,7 @@ The entries `ghost-clear' hid are left out, under a line that says so."
      (erase-buffer)
      (clrhash ghost--calls)
      (when ghost--partial (set-marker ghost--partial nil))
-     (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
+     (setq ghost--partial nil ghost--answering nil ghost--last-answer nil ghost--reply-date nil
            ghost--last-id nil)
      (let-alist transcript
        (ghost--drop-stale-mark .entries)
@@ -1333,6 +1531,12 @@ The entries `ghost-clear' hid are left out, under a line that says so."
                  (if (ghost--hidden-p entry) (ghost--skip entry) (ghost--entry entry)))
                .entries)
        (when .partial (ghost--delta .partial))))))
+
+(defun ghost--remember-answer (text at)
+  "Keep TEXT for copying and its date AT for the header, even when hidden."
+  (setq ghost--last-answer text
+	ghost--reply-date
+	(and at (ignore-errors (format-time-string "%d %b %Y" (encode-time (iso8601-parse at)))))))
 
 (defun ghost--entry (entry)
   "Insert ENTRY where entries go: at the end, before an answer being written."
@@ -1353,12 +1557,13 @@ The entries `ghost-clear' hid are left out, under a line that says so."
        (unless (string-empty-p .text)
          (ghost--label .at (ghost--name) (not ghost--answering))
          (ghost--text .text .html)
-         (setq ghost--last-answer .text))
+	 (ghost--remember-answer .text .at))
        (when .error
          (insert (propertize (format "  %s\n" .error) 'face 'ghost-error)))
        (seq-do #'ghost--call .toolCalls))
       ("tool" (ghost--result entry))
       ("reset"
+       (setq ghost--reply-date nil)
        (ghost--rule "new session")
        (when (and .handoff (not (string-empty-p .handoff)))
          (insert (propertize (string-trim-right .handoff) 'face 'shadow) "\n"))
@@ -1585,8 +1790,8 @@ Kept, it would hide the new log's entries up to it."
     (setq ghost--last-id (max .id (or ghost--last-id .id)))
     (pcase .kind
       ("user" (setq ghost--answering (and .askId t)))
-      ("assistant" (unless (string-empty-p .text) (setq ghost--last-answer .text)))
-      ("reset" (setq ghost--answering nil)))))
+      ("assistant" (unless (string-empty-p .text) (ghost--remember-answer .text .at)))
+      ("reset" (setq ghost--answering nil ghost--reply-date nil)))))
 
 ;;;; The activity line
 
@@ -1619,6 +1824,7 @@ Kept, it would hide the new log's entries up to it."
 With FOLLOW, windows that showed the end follow it."
   (when-let* ((buffer (get-buffer "*ghost*")))
     (with-current-buffer buffer
+      (force-mode-line-update)
       (let ((text (ghost--activity-text))
             (windows (and follow (ghost--followers))))
         (cond (text

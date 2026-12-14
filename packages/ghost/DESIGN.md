@@ -40,6 +40,17 @@ A prefix argument unpins the workspace. An empty KB selection restores
 defaults. Use `ghost-open-agent`, `ghost-open-kb` or `ghost-open-workspace`
 to browse in Dired. A draft stays with its original selection until sent.
 
+The default `ghost-avatar` setting, `portrait`, uses the tab line and header
+line for two rows of text beside one portrait. The date is the last reply
+in the current session. Choose `compact`, `banner` or nil for a single row.
+The transcript has its own mode line with shortcuts and activity.
+
+In a graphical sidebar, `ghost-ask` reads in a temporary minibuffer-only
+child frame directly below the transcript. Long prompts scroll horizontally.
+When the transcript is hidden or full-width, or child frames are unavailable,
+Emacs uses its ordinary minibuffer. Use `C-u RET` in the transcript to
+compose a multiline ask.
+
 ### Existing installations
 
 To keep the old soul, avatar and skills in place, set `GHOST_HOME` to
@@ -183,11 +194,14 @@ automatically rewrite a user-authored profile or soul to make it fit.
 
 ### Monitoring the starting load
 
-Before the first ask, the Emacs transcript header shows the estimated
-starting load and its share of the model's context window, for example
-`base ~2153/272k (0.79%)`. Use `M-x ghost-context-usage` or `C-c C-i` in
-the transcript for the breakdown. The same counts appear in `ghost status`
-under `context`. If the model has no known window size, omit the ratio.
+Before the first ask, the portrait header shows the estimated starting
+load and model capacity, for example `Base ~2.2k / 272k`. When the provider
+reports input tokens, the header shows the last request instead, for
+example `Last input 68k / 272k`. The single-row layouts keep the starting
+estimate and percentage. Use `M-x ghost-context-usage` or `C-c C-i` in
+the transcript for the breakdown. In `ghost status`, `context` holds the
+starting estimate and `lastInputTokens` holds the latest input. The header
+omits the ratio when the model's window size is unknown.
 
 Ghost previews the rendered sections on open and reset and measures them
 again on each turn after applying the individual caps. The estimate adds
