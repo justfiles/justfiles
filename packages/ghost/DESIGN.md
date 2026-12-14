@@ -8,6 +8,9 @@ layout and shared consolidation.
 The goal is to keep the same agent as you move between projects, let several
 agents work from the same knowledge, and keep each conversation focused.
 
+The [companion proposal](COMPANION.md) describes opt-in observations in the
+same conversation, including when the agent can stay silent.
+
 ## Using Ghost
 
 The default agent is `main`. To add Ada, put a Markdown description in

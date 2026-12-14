@@ -1,0 +1,170 @@
+# Ghost companion
+
+**Proposal, not shipped.** Summon the selected Ghost to watch a project in
+Emacs. It can notice something worth saying without being asked. It never
+takes the keyboard. Dismiss it and continue the same conversation.
+
+For example, I'm learning C by writing a line counter by hand. I tell Sensei
+not to give me the implementation. I compile twice, fixing a typo, then run
+my counter and compare it with `wc -l`. After I pause, he says, “Try a file
+containing just the letter x.” I ask “Why?” with `ghost-ask`. He knows both
+results and what he said. We decide to count newlines. On the next build he
+knows that's deliberate. No one had to copy context between sessions.
+
+## One conversation, two kinds of input
+
+An **ask** is addressed to the agent and expects a reply. An **observation**
+is a short account of activity, not a question, instruction or permission to
+act. Either can inform the next turn. Use the [same selection](DESIGN.md)
+(home, agent, workspace and KB), root conversation, soul, model, memory and
+normal session lifetime. No fork, second agent, `ghost quick` or synthetic
+user dialogue.
+
+- **Emacs** collects activity, decides when to send it and presents replies.
+  Keep the optional companion in `ghost-companion.el` beside
+  [ghost.el](../shell/emacs/ghost.el), with public commands and source
+  registration available through Ghost. Nothing observes by default.
+- **The shell** carries one bounded batch via a proposed `ghost observe`
+  request. Pass content on stdin, not the command line. Keep the resolved
+  selection, working directory and stable request ID through retries. Reject
+  unsupported clients/daemons rather than falling back to an ordinary ask.
+- **Ghost** admits a tagged `ghost.observe` input to the same root used by
+  [ask](ghost.ts). Put the event data in model-visible content as well as
+  identifying its origin in durable metadata. A bookkeeping entry alone
+  doesn't tell the model anything. Treat source, diagnostics and terminal
+  text as untrusted data, never as the user's words.
+
+Enforce read-only observation at tool execution, not just in the prompt.
+Start with the supplied evidence. If more is needed, allow only bounded
+inspection of relevant source within the workspace. No edits, arbitrary
+commands, memory writes, or unreviewed host tools, including overrides of
+built-in names. Scope restrictions and the working directory to the turn,
+including recovery. Don't grant extra authority through steering or leak the
+restriction into the next ask. Preserve ordinary asks and tool use.
+
+## A remark or silence
+
+A **remark** is one brief, ordinary assistant answer. Prefer a small
+experiment, an overlooked detail, or specific encouragement. Let people
+finish their thought and discover mistakes. An occasional joke is welcome;
+don't demand one. In a by-hand lesson, leave the implementation to the
+learner. The personality comes from the selected soul, not a C tutor prompt
+hard-coded in the client.
+
+Silence is a successful outcome. A proposed observation-only `stay_silent`
+tool can end the run without a further model call (Pi supports a terminating
+tool round). Distinguish silence, a remark, busy rejection and failure.
+A model error is not silence. Don't put a literal silence token into chat.
+
+The durable session and the conversation people read are different views:
+
+| In the session | In chat and the companion strip |
+| --- | --- |
+| Observation input, intermediate reasoning or tools | Nothing |
+| Silent completion | Nothing, not even an unread badge |
+| Spoken remark | One answer in chat; the strip shows that same answer |
+| Normal ask and answer | Ordinary Ghost behaviour |
+
+Apply this distinction before publishing live text, tools or activity, not
+just when redrawing history. Don't flash a spinner, open chat or notify for
+background work. Preserve real busy state for scheduling. Reconnects,
+watch gaps, snapshots and the [portable mirror](mirror.ts) must agree on
+which remarks were spoken. Don't copy observation payloads or silent tool
+calls to the portable chat log. Hidden doesn't mean ephemeral: the model
+receives the batch and the local session stores it. Notes and compaction
+must distinguish witnessed output from user decisions and preferences.
+
+## What the user controls
+
+- `ghost-companion-mode` summons or dismisses the companion. Anchor it to
+  the selected conversation and local project. Follow eligible source files
+  within it, never unrelated buffers. Stop collecting on dismissal or
+  selection change. Clear unsent activity and baselines on session reset.
+  An outstanding reply always belongs to its original conversation.
+- `ghost-companion-look` invites a look now, even with only context or the
+  current source excerpt. Bypass the timers, not scope, busy checks or the
+  agent's discretion. `ghost-ask` is still how to request an answer.
+- Show the existing name and portrait and the latest remark in a small,
+  stable bottom strip. Don't steal focus, move point or open the sidebar.
+  Keep ordinary chat available through `ghost-transcript`.
+
+Proposed first trial, not a prescription for how often to speak:
+
+```elisp
+(setq ghost-companion-sources
+      '((buffer-edit          . context)
+        (compilation-finished . observe))
+      ghost-companion-observation-window 10
+      ghost-companion-quiet-period 3)
+```
+
+A **source** reports **events**. **Activity** is the pending sequence of
+events. One setting selects sources: omitted means off, `context` enriches a
+batch but can't cause a call alone, `observe` makes it eligible, not immediate.
+Built-ins and extensions use the same proposed interface:
+
+```elisp
+(ghost-companion-register-source 'terminal-command #'my-terminal-source)
+```
+
+Registration alone starts nothing. On activation, call the starter with an
+`emit` callback. It subscribes and returns an unsubscribe function. An event
+identifies its project of origin and carries bounded data, e.g. command,
+directory, status and output. Bind the source identity and selection to the
+callback. On disable or dismissal unsubscribe once and ignore late callbacks.
+The source needn't know about timers, inference or rendering.
+
+## When to send
+
+Start the window at the first pending activity. Keep collecting until an
+eligible event exists, the window has elapsed **and** the user has paused.
+The clocks overlap: activity at 0 s, a build at 7 s and typing until 9 s
+permit delivery at 12 s, not 10 or 22. Human interaction restarts only the
+quiet clock. Compiler output isn't typing. Continuous typing can postpone
+delivery indefinitely. Bound pending data even then. No periodic inference.
+
+Keep at most one observation in flight. Explicit questions go before unsent
+batches. Use idle-only admission (Pi's `whenBusy: "reject"`) so a race can't
+queue stale observations. Retain rejected activity and merge it with later
+events. Reconcile ambiguous transport failures by request ID; never replay
+an accepted batch as a fresh question.
+
+**Wait before sending, never before showing.** New activity during inference
+starts the next batch. Show a remark as it arrives, even if the user has
+resumed typing or fixed the bug. No second idle check, stale-reply filter
+or cancellation based on edits. Tune frequency before sending and let the
+agent decide whether to speak. Don't impose a speaking quota.
+
+## What to send
+
+- **Edits and saves.** Coalesce edits into a net diff per file, not a
+  keystroke log. `file-saved` is built in but off for the trial. A save
+  doesn't advance the baseline. Disabling edit events doesn't remove build
+  diffs. Take a local snapshot at summon. Label the first diff “since
+  summon”; without a baseline give a bounded, labelled excerpt. No Git
+  dependency or routine whole-file upload.
+- **Compilation.** Use Emacs compilation start and finish hooks for relevant
+  project builds. Capture saved source at start, not later buffer contents.
+  Include command, outcome and bounded diagnostics or program output,
+  including successful runs. A combined compile-and-run is one result.
+  Don't infer that the program ran after a failed build.
+- **Experiments.** Collapse transient failures, but keep repeated problems
+  and distinct inputs and results in order, tied to the right revisions.
+  An unchanged rerun needs its result, not another diff. Never attribute
+  an old binary's output to newer edits. Mark omissions and truncation.
+
+Advance each baseline only to the revision successfully conveyed, including
+on silence. Don't advance on rejection or failure, or past edits made during
+inference. Keep file snapshots local, bounded and scoped to the session.
+
+## Optional terminal source
+
+Portal can expose a generic command-finished hook. Personal Emacs config
+adapts it to a source. Neither package depends on the other. Opt in only for
+chosen project terminals and commands. Never forward arbitrary shell history.
+
+First establish whether a shell-integrated terminal can isolate one command's
+text and output without changing selection, and whether native typing resets
+Emacs idle time. Exit status and duration alone don't identify output.
+Omit unavailable data rather than guessing from prompts. The compile-only
+trial doesn't depend on terminal support.
