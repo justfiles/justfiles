@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
 	createModels,
+	type FauxResponseFactory,
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxToolCall
@@ -155,6 +156,42 @@ function capturePrompts(): string[] {
 }
 
 describe('openGhost', () => {
+	it('applies effort to asks and clears the saved level when the setting is removed', async () => {
+		const path = join(dir, 'effort.sqlite')
+		const world = volume(memStore())
+		faux = fauxProvider({ models: [{ id: 'faux-1', reasoning: true }] })
+		models.setProvider(faux.provider)
+		const levels: unknown[] = []
+		const respond: FauxResponseFactory = (_context, options) => {
+			levels.push(options?.reasoning)
+			return fauxAssistantMessage('ok')
+		}
+		faux.setResponses([respond, respond])
+		const first = await openOn(path, undefined, world, { effort: 'medium' })
+		expect(snapshotOf(first).status.context?.effort).toBe('medium')
+		await first.ask('first', { id: '1' })
+		await first.close()
+		const second = await openOn(path, undefined, world)
+		await second.ask('second', { id: '2' })
+		expect(levels).toEqual(['medium', undefined])
+	})
+
+	it('keeps the active transcript across watch window shifts and a restart', async () => {
+		const path = join(dir, 'history.sqlite')
+		const world = volume(memStore())
+		const first = await openOn(path, undefined, world)
+		faux.setResponses(Array.from({ length: 52 }, () => fauxAssistantMessage('ok')))
+		for (let i = 0; i < 52; i++) {
+			const answer = await first.ask('hello', { id: String(i) })
+			expect(answer.status).toBe('done')
+		}
+		await vi.waitFor(() => expect(snapshotOf(first).transcript.entries).toHaveLength(104))
+		const before = snapshotOf(first).transcript
+		await first.close()
+		const second = await openOn(path, undefined, world)
+		expect(snapshotOf(second).transcript).toEqual(before)
+	})
+
 	it('settles an ask with the answer and streams it to watchers', async () => {
 		const ghost = await openOn(':memory:')
 		const events = record(ghost)

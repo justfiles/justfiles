@@ -1,4 +1,10 @@
-import type { AgentEvent, EntryRecord, SnapshotEvent, UsageState } from '@earendil-works/pi-durable'
+import type {
+	ConversationView,
+	EntryRecord,
+	InboxState,
+	LiveState,
+	UsageState
+} from '@earendil-works/pi-durable'
 import type { GhostStatus, Transcript, TranscriptEntry, TranscriptEvent } from './types.ts'
 
 /**
@@ -9,125 +15,72 @@ export const ASK = 'ghost.ask'
 
 type Content = readonly { type: string; text?: string }[] | string
 
-/** One conversation's transcript and status, kept current from pi's agent events. */
-export function createTranscript(snapshot: SnapshotEvent) {
-	let records: EntryRecord[]
-	// Text of each content block of the answer being generated; undefined when none is.
-	let partial: string[] | undefined
-	// Of the partial's text, what listeners have been sent.
-	let sent: string
-	let status: GhostStatus
-	let consolidation: GhostStatus['consolidation']
-	let measuredContext: GhostStatus['context']
+// Pi publishes a sliding window of entries and the current state of the run.
+// Keep the active transcript across window shifts, emitting only changes to clients.
+export function createTranscript(initial: readonly EntryRecord[], view: ConversationView) {
+	let records = [...initial]
+	let newest = view.entries.at(-1)?.id ?? 0
+	let live = view.docs['pi.live'] as LiveState | undefined
+	let partial = streamingText(live)
+	let status: GhostStatus = { ...activity(view, live), ...lastInput(records) }
 
 	function measured(next: NonNullable<GhostStatus['context']>): TranscriptEvent[] {
-		if (JSON.stringify(next) === JSON.stringify(measuredContext)) return []
-		measuredContext = next
+		if (JSON.stringify(next) === JSON.stringify(status.context)) return []
 		status = { ...status, context: next }
 		return [{ type: 'status', status }]
 	}
 
-	function load(event: SnapshotEvent): void {
-		records = [...event.entries]
-		const message = event.generation?.message
-		partial = message === undefined ? undefined : texts(message.content)
-		sent = partial?.join('') ?? ''
-		status = {
-			busy: event.run !== undefined,
-			queued: event.inbox.length,
-			...(consolidation === undefined ? {} : { consolidation }),
-			...(measuredContext ? { context: measuredContext } : {}),
-			...lastInput(records),
-			usage: total(event.usage)
-		}
-	}
-
 	function current(): Extract<TranscriptEvent, { type: 'snapshot' }> {
 		const entries = records.map(toEntry).filter((entry) => entry !== undefined)
-		const transcript: Transcript = partial === undefined ? { entries } : { entries, partial: sent }
+		const transcript: Transcript = partial === undefined ? { entries } : { entries, partial }
 		return { type: 'snapshot', transcript, status }
 	}
 
-	/** Apply one batch and return what listeners see of it. */
-	function apply(events: readonly AgentEvent[]): TranscriptEvent[] {
+	function apply(next: ConversationView): TranscriptEvent[] {
 		const out: TranscriptEvent[] = []
 		const before = JSON.stringify(status)
 		let snapshot = false
-		// Send the answer's new text; its deltas add up to the answer entry's text.
-		const flush = (now: string) => {
-			if (now.length <= sent.length || !now.startsWith(sent)) return
-			out.push({ type: 'text', delta: now.slice(sent.length) })
-			sent = now
+		function flush(text: string) {
+			const sent = partial ?? ''
+			if (!text.startsWith(sent)) snapshot = true
+			else if (text.length > sent.length) out.push({ type: 'text', delta: text.slice(sent.length) })
 		}
-		for (const event of events) {
-			switch (event.type) {
-				case 'snapshot':
-					load(event)
-					snapshot = true
-					break
-				case 'message_start':
-					if (event.message.role !== 'assistant') break
-					partial = texts(event.message.content)
-					sent = ''
-					flush(partial.join(''))
-					break
-				case 'message_update':
-					if (partial === undefined) break
-					for (const change of event.changes) {
-						if (change.type === 'message') partial = texts(change.message.content)
-						else if (change.type === 'text_delta')
-							partial[change.contentIndex] = (partial[change.contentIndex] ?? '') + change.delta
-						else if ('block' in change)
-							partial[change.contentIndex] = change.block.type === 'text' ? change.block.text : ''
-					}
-					flush(partial.join(''))
-					break
-				case 'message_end':
-				case 'entry_appended': {
-					const record = event.entry
-					const entry = toEntry(record)
-					if (entry?.kind === 'assistant') {
-						status = { ...status, ...lastInput([record]) }
-						if (partial !== undefined) flush(entry.text)
-						partial = undefined
-						sent = ''
-					}
-					if (record.head === undefined) {
-						records.push(record)
-						if (entry !== undefined) out.push({ type: 'entry', entry })
-					} else {
-						// A head marker keeps the entries from its head on, as pi's view does.
-						const head = record.head
-						const kept = records.findIndex((entry) => entry.head === undefined && entry.id >= head)
-						records = [record, ...(kept < 0 ? [] : records.slice(kept))]
-						status = { ...status, ...lastInput(records) }
-						snapshot = true
-					}
-					break
-				}
-				case 'tool_execution_start':
-					if (event.parentToolCallId === undefined)
-						out.push({
-							type: 'tool',
-							callId: event.toolCallId,
-							name: event.toolName,
-							args: event.args
-						})
-					break
-				case 'run_start':
-					status = { ...status, busy: true }
-					break
-				case 'run_end':
-					status = { ...status, busy: false }
-					break
-				case 'inbox_update':
-					status = { ...status, queued: event.items.length }
-					break
-				case 'usage_changed':
-					status = { ...status, usage: total(event.usage) }
-					break
+		for (const record of next.entries) {
+			if (record.id <= newest) continue
+			newest = record.id
+			if (record.head !== undefined) {
+				const head = record.head
+				records = [record, ...records.filter((r) => r.head === undefined && r.id >= head)]
+				status = { ...status, ...lastInput(records) }
+				snapshot = true
+				continue
 			}
+			records.push(record)
+			const entry = toEntry(record)
+			if (entry?.kind === 'assistant') {
+				flush(entry.text)
+				partial = undefined
+				status = { ...status, ...lastInput([record]) }
+			}
+			if (entry) out.push({ type: 'entry', entry })
 		}
+		const previous = live
+		live = next.docs['pi.live'] as LiveState | undefined
+		const text = streamingText(live)
+		if (text !== undefined) flush(text)
+		partial = text
+		for (const slot of live?.tools ?? []) {
+			if (
+				slot.status !== 'running' ||
+				previous?.tools?.some((t) => t.callId === slot.callId && t.status === 'running')
+			)
+				continue
+			const answer = records.findLast((r) => r.kind === 'pi.assistant')
+			const entry = answer && toEntry(answer)
+			const call = entry?.kind === 'assistant' && entry.toolCalls.find((c) => c.id === slot.callId)
+			if (call) out.push({ type: 'tool', callId: call.id, name: call.name, args: call.args })
+		}
+		status = { ...status, ...activity(next, live) }
 		if (snapshot) return [current()]
 		if (JSON.stringify(status) !== before) out.push({ type: 'status', status })
 		return out
@@ -135,14 +88,29 @@ export function createTranscript(snapshot: SnapshotEvent) {
 
 	/** Set the consolidation's state, which pi's events do not carry; returns what listeners see of it. */
 	function consolidating(next: GhostStatus['consolidation']): TranscriptEvent[] {
+		const { consolidation } = status
 		if (next?.from === consolidation?.from && next?.running === consolidation?.running) return []
-		consolidation = next
+
 		status = { ...status, consolidation: next }
 		return [{ type: 'status', status }]
 	}
 
-	load(snapshot)
 	return { current, apply, consolidating, measured }
+}
+
+function streamingText(live?: LiveState) {
+	const message = live?.generation?.message
+	return message && text(message.content)
+}
+
+function activity(view: ConversationView, live?: LiveState) {
+	const inbox = view.docs['pi.inbox'] as InboxState | undefined
+	const usage = view.docs['pi.usage'] as UsageState | undefined
+	return {
+		busy: live?.run !== undefined,
+		queued: inbox?.items.length ?? 0,
+		usage: total(usage ?? { models: {}, tools: {} })
+	}
 }
 
 /** Our record of one pi entry; undefined for bookkeeping the transcript does not show. */

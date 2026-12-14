@@ -1,5 +1,4 @@
 import { BACKGROUND_CONTEXT, type Context, withCancel } from '@earendil-works/chord/context'
-import type { TSchema } from '@earendil-works/pi-ai'
 import {
 	CompactionTask,
 	type ConversationId,
@@ -12,8 +11,7 @@ import {
 	hook,
 	type SubmissionRecord,
 	type ToolRegistration,
-	type Tx,
-	watchEvents
+	type Tx
 } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
@@ -229,6 +227,7 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 function unclosable(db: StateDatabase): StateDatabase {
 	return {
 		exec: (sql) => db.exec(sql),
+		runCounted: (sql, ...params) => db.runCounted(sql, ...params),
 		run: (sql, ...params) => db.run(sql, ...params),
 		get: (sql, ...params) => db.get(sql, ...params),
 		all: (sql, ...params) => db.all(sql, ...params),
@@ -367,6 +366,7 @@ async function open(
 			const injectedTokens = Object.values(sections).reduce((a, b) => a + b, toolTokens)
 			report({
 				model: model?.modelId,
+				effort: deps.settings?.effort,
 				sections,
 				toolTokens,
 				injectedTokens,
@@ -414,7 +414,8 @@ async function open(
 		context
 	)
 	const root = await harness.root(context)
-	if (model !== undefined) await root.configure({ model }, context)
+	if (model !== undefined)
+		await root.configure({ model, thinkingLevel: deps.settings?.effort ?? 'off' }, context)
 
 	// The mirror reads pi's entries, not the stream, so it also has those a reset or compaction
 	// hides; the stream only says when to look.
@@ -449,8 +450,9 @@ async function open(
 	await record()
 
 	// One pi stream feeds every watcher; each starts from the transcript's current snapshot.
-	const stream = await watchEvents(harness, root.id, context)
-	const transcript = createTranscript(stream.snapshot)
+	// Before resume, seed the whole active context. The watch only holds a recent window.
+	const stream = await root.watch(context)
+	const transcript = createTranscript((await root.context(context)).entries, stream.value)
 	const listeners = new Set<(event: TranscriptEvent) => void>()
 	let busy = transcript.current().status.busy
 	const emit = (events: TranscriptEvent[]) => {
@@ -466,8 +468,9 @@ async function open(
 	}
 	report = (usage) => emit(transcript.measured(usage))
 	await prompt.preview()
-	stream.start(async (events) => {
-		const changes = transcript.apply(events)
+	stream.start(async (call) => {
+		if (call.kind !== 'value') return
+		const changes = transcript.apply(call.value)
 		for (const event of changes) {
 			if (event.type === 'entry' || event.type === 'snapshot') void mirror.sync()
 			const status = event.type === 'status' || event.type === 'snapshot' ? event.status : undefined
@@ -708,7 +711,7 @@ function toPiTool(tool: Tool) {
 	return defineTool({
 		name: tool.name,
 		description: tool.description,
-		parameters: tool.parameters as TSchema,
+		parameters: tool.parameters,
 		async execute(params, api, context) {
 			const signal = context.abortSignal ?? new AbortController().signal
 			const cwd = await api.commit((tx) => askedCwd(tx, api.conversationId), context)

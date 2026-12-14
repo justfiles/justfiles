@@ -20,10 +20,20 @@ An example `~/.ghost/settings.json` connects two repositories to one KB.
 ```json
 {
 	"agent": "ada",
+	"model": "gpt-6.3-astra",
+	"effort": "medium",
 	"kbs": { "work": "~/work", "personal": "~/personal" },
 	"workspaces": { "~/src/justfiles": "work", "~/src/app-notes": "work" }
 }
 ```
+
+The daemon reads `model` and `effort` at startup. Home settings override the
+shell settings. Use `ghost status` to check the running daemon's `context`.
+For chats and quick commands, `effort` accepts `minimal`, `low`, `medium`,
+`high`, `xhigh` or `max`, subject to model support. Omit it to use the
+provider default. A quick command can override either setting with
+`--model` or `--effort`. In Emacs, a command's `:effort` overrides
+`ghost-quick-effort`, which in turn overrides the daemon setting.
 
 Run `ghost context` to inspect the resolved selection without starting a daemon.
 Use `ghost --agent ada --workspace ~/src/justfiles --kb work ask "What did we decide?"`

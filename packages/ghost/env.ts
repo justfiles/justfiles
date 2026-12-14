@@ -1,4 +1,4 @@
-import type { Context } from '@earendil-works/chord'
+import type { Context } from '@earendil-works/chord/context'
 import {
 	type BinaryReader,
 	type DirReader,
@@ -107,6 +107,11 @@ export function volumeEnv(
 					if ((await fs.stat(at)).isDirectory)
 						throw new FileError('is_directory', 'Is a directory', at)
 				}),
+			flushDir: (path, context) =>
+				attempt(context, resolve(path), async (at) => {
+					if (!(await fs.stat(at)).isDirectory)
+						throw new FileError('not_directory', 'Not a directory', at)
+				}),
 			renameFile: (source, destination, context) =>
 				attempt(context, resolve(source), (at) => fs.mv(at, resolve(destination))),
 			fileInfo: (path, context) => attempt(context, resolve(path), lstatInfo),
@@ -128,14 +133,14 @@ export function volumeEnv(
 					const stops = await Promise.all(
 						targets.map((target) => {
 							const at = resolve(target.path)
-							return volume.watch(at, () => !closed && onChange({ paths: [at] }), {
+							return volume.watch(at, () => !closed && onChange({ kind: 'paths', paths: [at] }), {
 								recursive: target.recursive
 							})
 						})
 					)
 					const watcher: FileWatcher = {
 						mode: 'native',
-						async close() {
+						async stop() {
 							if (closed) return
 							closed = true
 							for (const stop of stops) stop()

@@ -38,6 +38,15 @@ describe('createQuick', () => {
 		expect(options?.reasoning).toBeUndefined()
 	})
 
+	it('inherits the configured effort unless a quick command overrides it', async () => {
+		const configured = createQuick(models, 'faux', 'faux-1', 'medium')
+		const signal = new AbortController().signal
+		faux.setResponses([record, record])
+		await configured({ type: 'quick', text: 'apple' }, signal)
+		await configured({ type: 'quick', text: 'apple', effort: 'low' }, signal)
+		expect(seen.slice(-2).map(([, options]) => options?.reasoning)).toEqual(['medium', 'low'])
+	})
+
 	it('takes the model and effort the request names', async () => {
 		faux.setResponses([record])
 		await quick(

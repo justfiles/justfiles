@@ -5,6 +5,19 @@ import { describe, expect, it } from 'vitest'
 import { readSettings, volumeRoot } from './settings.ts'
 
 describe('readSettings', () => {
+	it('accepts a quick command thinking level and rejects unknown effort values', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'ghost-effort-'))
+		try {
+			const file = join(dir, 'settings.json')
+			await writeFile(file, '{"effort":"medium"}')
+			expect(readSettings(dir).effort).toBe('medium')
+			await writeFile(file, '{"effort":"normal"}')
+			expect(() => readSettings(dir)).toThrow(/settings.json: effort must be one of .*medium/)
+		} finally {
+			await rm(dir, { recursive: true })
+		}
+	})
+
 	it('is empty without a settings.json, and the file when there is one', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'ghost-settings-'))
 		try {

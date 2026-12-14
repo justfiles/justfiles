@@ -64,7 +64,7 @@ export function decoder(
 	}
 }
 
-/** The thinking levels a `quick` may name, pi-ai's. */
+/** The thinking levels settings.json and quick commands accept. */
 export const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	'minimal',
 	'low',

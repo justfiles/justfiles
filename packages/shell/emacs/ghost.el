@@ -102,9 +102,9 @@ A command's `:model' takes precedence; see `ghost-define-command'."
   :type '(choice (const :tag "The ghost's model" nil) string))
 
 (defcustom ghost-quick-effort nil
-  "The reasoning effort of quick commands; nil for the model's default.
+  "The reasoning effort of quick commands; nil for the ghost's setting.
 A command's `:effort' takes precedence; see `ghost-define-command'."
-  :type '(choice (const :tag "The model's default" nil)
+  :type '(choice (const :tag "The ghost's setting" nil)
                  (const "minimal") (const "low") (const "medium")
                  (const "high") (const "xhigh") (const "max")))
 

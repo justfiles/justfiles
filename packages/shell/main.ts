@@ -53,6 +53,7 @@ export async function main({
 		const settings = { ...readSettings(base), ...readSettings(home) }
 		const {
 			model: modelId = DEFAULT_MODEL,
+			effort,
 			consolidate,
 			timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 			dayBoundary
@@ -104,7 +105,7 @@ export async function main({
 				[bashTool({ root, denied: privateRoot }), emacsTool(root), openTool(root)],
 				await loadCustomTools(join(base, 'tools'), { root, kb, agent, home })
 			),
-			settings: { model: { provider, modelId }, consolidate, timeZone, dayBoundary }
+			settings: { model: { provider, modelId }, effort, consolidate, timeZone, dayBoundary }
 		})
 		const login: Login = async (device, notify, signal) => {
 			await models.login(
@@ -121,7 +122,7 @@ export async function main({
 		await serve(ghost, socketPath(dir), {
 			signal: stop.signal,
 			login,
-			quick: createQuick(models, provider, modelId)
+			quick: createQuick(models, provider, modelId, effort)
 		})
 	} finally {
 		release()

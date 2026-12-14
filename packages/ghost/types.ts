@@ -1,8 +1,8 @@
-import type { Models } from '@earendil-works/pi-ai'
+import type { Models, ThinkingLevel } from '@earendil-works/pi-ai'
 import type { Volume } from '@justfiles/fs'
 
-// The contract of `@justfiles/ghost`. Every type a caller sees is defined here; pi-ai's
-// `Models` is the one external type, and no pi-durable type crosses this boundary.
+// The contract of `@justfiles/ghost`. Every type a caller sees is defined here; only pi-ai types
+// cross this boundary, never pi-durable types.
 
 // The portable files need ordinary file operations only. A shell can serve these
 // directly from a directory without indexing it or opening a sync store.
@@ -56,6 +56,8 @@ export interface ShellRecord {
 export interface GhostSettings {
 	/** Without one, every ask fails. */
 	model?: { provider: string; modelId: string }
+	/** Default reasoning effort for conversation turns. */
+	effort?: ThinkingLevel
 	/** Names the day of the daily notes and the time in the prompt. Default `UTC`. */
 	timeZone?: string
 	/**
@@ -77,9 +79,10 @@ export interface GhostSettings {
 
 export type SqlValue = null | number | bigint | string | Uint8Array
 
-/** Six asynchronous methods; node:sqlite, a Durable Object's SQL, or ":memory:" all fit. */
+/** Asynchronous methods; node:sqlite, a Durable Object's SQL, or ":memory:" all fit. */
 export interface StateDatabase {
 	exec(sql: string): Promise<void>
+	runCounted(sql: string, ...params: SqlValue[]): Promise<number>
 	run(sql: string, ...params: SqlValue[]): Promise<void>
 	get<T extends object>(sql: string, ...params: SqlValue[]): Promise<T | undefined>
 	all<T extends object>(sql: string, ...params: SqlValue[]): Promise<T[]>
@@ -180,6 +183,7 @@ export interface GhostStatus {
 	/** Estimated starting load, independent of the conversation's cumulative usage. */
 	context?: {
 		model?: string
+		effort?: ThinkingLevel
 		windowTokens?: number
 		injectedTokens: number
 		percent?: number
