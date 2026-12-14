@@ -2643,6 +2643,24 @@ describe('observations', () => {
 		expect(JSON.stringify(observed[0].model)).toContain('saved a.c')
 	})
 
+	it('refuses to retry an ask as an observation or the other way, also an ask from before a rotation', async () => {
+		const path = join(dir, 'state.sqlite')
+		faux.setResponses([fauxAssistantMessage('Paris'), silence()])
+		const first = await openOn(path)
+		await first.ask('Capital of France?', { id: 'a' })
+		await first.observe('saved a.c', { id: 'o' })
+
+		await expect(first.observe('saved a.c', { id: 'a' })).rejects.toThrow(/request a/)
+		await expect(first.ask('Why?', { id: 'o' })).rejects.toThrow(/request o/)
+		await first.close()
+
+		faux.setResponses([fauxAssistantMessage('- Asked about France.')])
+		const rotated = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
+		await vi.waitFor(() => expect(snapshotOf(rotated).transcript.entries).toEqual([]))
+		await expect(rotated.observe('saved a.c', { id: 'a' })).rejects.toThrow(/request a/)
+		expect(faux.state.callCount).toBe(3)
+	})
+
 	it('refuses an empty batch and a shell tool named stay_silent', async () => {
 		const ghost = await openOn(':memory:')
 		await expect(ghost.observe('  \n', { id: 'o' })).rejects.toThrow(/something observed/)

@@ -125,7 +125,11 @@ async function run(argv: string[]): Promise<number> {
 			}
 		}
 		case 'observe': {
-			if (positionals.length > 0 || process.stdin.isTTY) break
+			// Only the selection and --json apply; another option must not be silently dropped.
+			const options = Object.keys(values).filter(
+				(key) => !['agent', 'workspace', 'kb', 'json'].includes(key)
+			)
+			if (options.length > 0 || positionals.length > 0 || process.stdin.isTTY) break
 			const text = await stdin(OBSERVATION_LIMIT)
 			if (text.trim() === '') {
 				console.error('ghost: observe reads a batch of activity on stdin')

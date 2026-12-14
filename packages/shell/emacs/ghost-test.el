@@ -189,6 +189,25 @@
      (ghost--event (ghost-test--snapshot))
      (should-not (ghost-test--activity)))))
 
+(ert-deftest ghost-test-shows-no-activity-for-an-observation ()
+  (ghost-test--with-transcript
+   (let ((ghost-spinner nil))
+     (ghost--event (ghost-test--snapshot))
+     (ghost--event '((type . "status") (status (busy . t) (observing . t) (queued . 0))))
+     (should-not (ghost-test--activity))
+     (should-not (alist-get 'busy ghost--status))
+     (should-not ghost--turn)
+     (ghost--event `((type . "snapshot") (transcript (entries . []))
+                     (status (busy . t) (observing . t) (queued . 0))))
+     (should-not (ghost-test--activity))
+     ;; Its remark arrives as an ordinary answer; the end shows nothing either.
+     (ghost--event `((type . "entry")
+                     (entry . ,(ghost-test--entry :id 1 :kind "assistant"
+                                                  :text "Try x." :toolCalls []))))
+     (ghost--event '((type . "status") (status (busy) (queued . 0))))
+     (should-not (ghost-test--activity))
+     (should (string-suffix-p "Try x.\n" (ghost-test--text))))))
+
 (ert-deftest ghost-test-keeps-the-end-in-view-unless-moved-away ()
   ;; Batch Emacs sees no position as visible, so only the selected window
   ;; follows here, by its point.

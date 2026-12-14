@@ -1498,13 +1498,20 @@ Built once per mode, and kept until the watch starts again."
   (when (cdr ghost--avatar) (image-flush (cdr ghost--avatar) t))
   (setq ghost--avatar nil))
 
+(defun ghost--shown-status (status)
+  "STATUS as Emacs shows it: an observation is background work, not busy.
+The daemon keeps the real busy flag for its own scheduling."
+  (if (alist-get 'observing status)
+      (cons '(busy) (assq-delete-all 'busy (copy-alist status)))
+    status))
+
 (defun ghost--event (event)
   "Apply one watch EVENT to `*ghost*' and the status."
   (let-alist event
     (pcase .type
       ("snapshot"
-       (setq ghost--status .status ghost--running nil
-             ghost--turn (and .status.busy (list (current-time))))
+       (setq ghost--status (ghost--shown-status .status) ghost--running nil
+             ghost--turn (and (alist-get 'busy ghost--status) (list (current-time))))
        (ghost--render-snapshot .transcript))
       ("entry"
        (when (equal .entry.kind "tool")
@@ -1514,8 +1521,8 @@ Built once per mode, and kept until the watch starts again."
       ("text" (ghost--write (lambda () (ghost--delta .delta))))
       ("tool" (push (cons .callId .name) ghost--running))
       ("status"
-       (ghost--set-status .status)
-       (unless (alist-get 'busy .status) (setq ghost--running nil))
+       (ghost--set-status (ghost--shown-status .status))
+       (unless (alist-get 'busy ghost--status) (setq ghost--running nil))
        (unless (ghost--visible-p) (ghost--arm-idle)))
       ("error" (message "ghost: %s" .message)))
     (when (alist-get 'busy ghost--status) (setq ghost--sending nil)))

@@ -202,7 +202,8 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		async ask(text, opts) {
 			return call((ghost) => {
 				// Asked before the last rotation: its answer is gone from the state with the generation.
-				const { asked } = carried
+				const { asked, observed } = carried
+				if (observed !== undefined && Object.hasOwn(observed, opts.id)) throw named(opts.id, ASK)
 				if (asked !== undefined && Object.hasOwn(asked, opts.id))
 					return Promise.resolve(asked[opts.id] as Settled)
 				return ghost.ask(text, opts)
@@ -212,7 +213,8 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		},
 		async observe(batch, opts) {
 			return call((ghost) => {
-				const { observed } = carried
+				const { asked, observed } = carried
+				if (asked !== undefined && Object.hasOwn(asked, opts.id)) throw named(opts.id, OBSERVE)
 				if (observed !== undefined && Object.hasOwn(observed, opts.id))
 					return Promise.resolve(observed[opts.id] as Observed)
 				return ghost.observe(batch, opts)
@@ -617,7 +619,8 @@ async function open(
 		async ask(input, { id, whenBusy = 'queue', cwd, context: about }) {
 			// A retry answers from its record, and a steer belongs to the run it interrupts;
 			// a new queued ask may open the day first.
-			const known = await root.commit((tx) => tx.submissionByRequest(root.id, id), context)
+			const known = await root.commit((tx) => requested(tx, root.id, id), context)
+			if (known !== undefined && known !== ASK) throw named(id, ASK)
 			if (known === undefined && whenBusy !== 'steer') await renewDay()
 			const submission = await root.submit(
 				{
@@ -650,7 +653,8 @@ async function open(
 		},
 		async observe(batch, { id, cwd }) {
 			if (batch.trim() === '') throw new Error('an observation needs something observed')
-			const known = await root.commit((tx) => tx.submissionByRequest(root.id, id), context)
+			const known = await root.commit((tx) => requested(tx, root.id, id), context)
+			if (known !== undefined && known !== OBSERVE) throw named(id, OBSERVE)
 			if (known === undefined) {
 				// A busy ghost turns it away anyway; a new day's reset must not cut the running turn.
 				if ((await harness.snapshot(LiveDoc, root.id, context))?.run !== undefined)
@@ -715,6 +719,28 @@ async function open(
 			await env.close()
 		}
 	}
+}
+
+/**
+ * The entry kind of the input `id` already names on `conversationId`, undefined when none.
+ * Only an ask is ever queued before its entry is placed.
+ */
+async function requested(
+	tx: Tx,
+	conversationId: ConversationId,
+	id: string
+): Promise<string | undefined> {
+	const record = await tx.submissionByRequest(conversationId, id)
+	if (record === undefined) return undefined
+	if (record.type !== 'input') return record.type
+	return record.entry === undefined ? ASK : (await tx.entry(record.entry))?.kind
+}
+
+/** Why `id` cannot be retried as an input of `kind`: it already names another. */
+function named(id: string, kind: string): Error {
+	return new Error(
+		`request ${id} already names another input than ${kind === ASK ? 'an ask' : 'an observation'}`
+	)
 }
 
 /** The entry kinds after which entries answer something else: an input, or a reset that ends a run. */
