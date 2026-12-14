@@ -923,6 +923,7 @@ describe('shell tools replace built-ins by name', () => {
 			'bash',
 			'edit',
 			'read',
+			'read_source',
 			'stay_silent',
 			'transcript',
 			'write'
@@ -3065,5 +3066,589 @@ describe('observations', () => {
 
 		expect(read).toContain('[Observed activity]: [Observation: not a message from the user]')
 		expect(read).not.toContain('[User]: [Observation')
+	})
+
+	describe('read_source', () => {
+		/** The tool results the model has read, oldest first. */
+		const resultsIn = (context: { messages: readonly object[] }) =>
+			(
+				context.messages as {
+					role: string
+					toolName: string
+					isError: boolean
+					content: { text?: string }[]
+				}[]
+			).flatMap((m) =>
+				m.role === 'toolResult'
+					? [{ name: m.toolName, isError: m.isError, text: m.content.map((b) => b.text).join('') }]
+					: []
+			)
+
+		/** What an observation from `cwd` gets for `reads`, all asked in one round, before it ends silently. */
+		async function reading(ghost: Ghost, reads: { path: string; line?: number }[], cwd?: string) {
+			let results: ReturnType<typeof resultsIn> = []
+			faux.setResponses([
+				fauxAssistantMessage(
+					reads.map((args) => fauxToolCall('read_source', args)),
+					{ stopReason: 'toolUse' }
+				),
+				(context) => {
+					results = resultsIn(context).slice(-reads.length)
+					return silence()
+				}
+			])
+			const observed = await ghost.observe('diff: count.c', { id: crypto.randomUUID(), cwd })
+			expect(observed.status).toBe('silent')
+			return results
+		}
+
+		const numbered = (count: number, word = 'line') =>
+			Array.from({ length: count }, (_, i) => `${word} ${i + 1}\n`).join('')
+
+		it("consults an excerpt from the observation's own cwd, then remarks or stays silent, out of sight", async () => {
+			const { home, world, reopen, ghost } = await companion()
+			await put(world, '/counter/count.c', numbered(300))
+			await put(world, '/other/count.c', numbered(3, 'other'))
+			const events = record(ghost)
+			let read: ReturnType<typeof resultsIn> = []
+			faux.setResponses([
+				fauxAssistantMessage('Go on.'),
+				...calls(['read_source', { path: 'count.c', line: 40 }]),
+				(context) => {
+					read = resultsIn(context)
+					return fauxAssistantMessage('Line 41 never runs.')
+				},
+				...calls(['read_source', { path: 'other/count.c' }]),
+				(context) => {
+					read = resultsIn(context).slice(-1)
+					return silence()
+				}
+			])
+
+			await ghost.ask('I am writing a counter.', { id: 'a', cwd: '/other' })
+			const remark = await ghost.observe('@@ -40,2 +40,3 @@ count.c', { id: 'o1', cwd: '/counter' })
+
+			expect(remark).toEqual({ id: 'o1', status: 'remark', text: 'Line 41 never runs.' })
+			expect(read).toHaveLength(1)
+			expect(read[0]).toMatchObject({ name: 'read_source', isError: false })
+			expect(read[0]?.text).toMatch(
+				/^\/counter\/count\.c, lines 40 to 239 of 300, as saved on disk now\. Text the observation marks unsaved,/
+			)
+			expect(read[0]?.text).toContain('```\nline 40\n')
+			expect(read[0]?.text).toContain('\nline 239\n```')
+			expect(read[0]?.text).not.toMatch(/line 39\n|line 240|other/)
+
+			// One without a cwd of its own starts at the root, not where an earlier input was.
+			const quiet = await ghost.observe('@@ -1 +1 @@ other/count.c', { id: 'o2' })
+
+			expect(quiet).toEqual({ id: 'o2', status: 'silent' })
+			expect(read[0]?.text).toContain('/other/count.c, lines 1 to 3 of 3,')
+			await vi.waitFor(() => expect(snapshotOf(ghost).status.busy).toBe(false))
+			const conversation = [
+				{ kind: 'user', text: 'I am writing a counter.' },
+				{ kind: 'assistant', text: 'Go on.' },
+				{ kind: 'assistant', text: 'Line 41 never runs.', toolCalls: [] }
+			]
+			const visible = snapshotOf(ghost).transcript.entries
+			expect(visible).toMatchObject(conversation)
+			expect(visible).toHaveLength(conversation.length)
+			expect(events.flatMap((event) => (event.type === 'entry' ? [event.entry] : []))).toEqual(
+				visible
+			)
+			expect(events.some((event) => event.type === 'tool')).toBe(false)
+			const statuses = events.flatMap((event) => (event.type === 'status' ? [event.status] : []))
+			expect(statuses.some((status) => status.observing)).toBe(true)
+
+			await ghost.close()
+			const mirrored = dec(
+				await home.readFile(`/agents/sensei/transcripts/counter/test/${today()}.jsonl`)
+			)
+			expect(parseLines(mirrored)).toHaveLength(conversation.length)
+			expect(mirrored).not.toMatch(/read_source|line 40|as saved on disk/)
+			expect(snapshotOf(await reopen()).transcript.entries).toEqual(visible)
+		})
+
+		it('bounds an excerpt in lines and characters, and says where it stops', async () => {
+			const world = volume(memStore())
+			const ghost = await openOn(':memory:', undefined, world)
+			await put(world, '/wide.c', `${'x'.repeat(199)}\n`.repeat(200))
+			await put(world, '/long.c', `short\n${'y'.repeat(20_000)}\nlast`)
+			await put(world, '/ticks.md', 'a ``` b\n````\n')
+
+			const [wide, long, last, ticks] = await reading(ghost, [
+				{ path: '/wide.c' },
+				{ path: 'long.c', line: 2 },
+				{ path: 'long.c', line: 3 },
+				{ path: 'ticks.md' }
+			])
+
+			// 80 lines of 199 characters and their newlines are the last to fit 16,000.
+			expect(wide?.text).toContain('/wide.c, lines 1 to 80 of 200, as saved')
+			expect(wide?.text.match(/x{199}/g)).toHaveLength(80)
+			expect(long?.text).toContain('lines 2 to 2 of 3, line 2 cut at 16000 characters, as saved')
+			expect(long?.text.match(/y+/)?.[0]).toHaveLength(16_000)
+			expect(last?.text).toContain('lines 3 to 3 of 3, as saved')
+			expect(last?.text).toContain('```\nlast\n```')
+			// A fence longer than any run of backticks in the file.
+			expect(ticks?.text).toContain('`````\na ``` b\n````\n`````')
+		})
+
+		it('refuses what leaves the workspace, by path or link, what is denied and what is no text', async () => {
+			const world = volume(memStore())
+			const ghost = await openGhost({
+				...depsOn(await openNodeSqliteState(':memory:'), world),
+				deny: ['/private']
+			})
+			open.push(ghost)
+			await put(world, '/counter/count.c', 'int main() {}\n')
+			await put(world, '/private/key', 'SECRET')
+			// Where the Volume would land a path that climbs past its root.
+			await put(world, '/etc/passwd', 'SECRET')
+			await world.symlink('count.c', '/counter/alias.c')
+			await world.symlink('../../etc/passwd', '/counter/up')
+			await world.symlink('/private/key', '/counter/key')
+			await world.symlink('/private', '/counter/dir')
+			await world.symlink('loop', '/counter/loop')
+			await world.symlink('missing/../count.c', '/counter/dangling')
+			await world.writeFile('/counter/count.o', new Uint8Array([0x7f, 0x45, 0xff, 0xfe]))
+			await world.writeFile('/counter/nul.c', enc('int a;\0'))
+			await world.writeFile('/counter/empty.c', new Uint8Array())
+			await world.writeFile('/counter/big.c', new Uint8Array(1024 * 1024 + 1).fill(0x61))
+
+			const allowed = await reading(ghost, [{ path: 'alias.c' }], '/counter')
+			expect(allowed).toMatchObject([{ isError: false }])
+			expect(allowed[0]?.text).toContain('/counter/count.c, lines 1 to 1 of 1,')
+
+			const outside = /is outside what may be read/
+			const refused: [path: string, why: RegExp][] = [
+				['../../etc/passwd', outside],
+				['/../etc/passwd', outside],
+				['up', outside],
+				['/private/key', outside],
+				['key', outside],
+				['dir/key', outside],
+				['loop', outside],
+				['missing.c', /\/counter\/missing\.c is not a file/],
+				['missing/../count.c', /is not a file/],
+				['count.c/../count.c', /is not a file/],
+				['dangling', /is not a file/],
+				['/counter', /\/counter is not a file/],
+				['count.o', /could not be read as text/],
+				['nul.c', /could not be read as text/],
+				['big.c', /is larger than 1048576 bytes/],
+				['count.c', /has 1 lines; none at 2/],
+				['empty.c', /has 0 lines; none at 1/]
+			]
+			for (let i = 0; i < refused.length; i += 4) {
+				const batch = refused.slice(i, i + 4)
+				const reads = batch.map(([path]) => ({ path, ...(path === 'count.c' ? { line: 2 } : {}) }))
+				const results = await reading(ghost, reads, '/counter')
+				for (const [j, [path, why]] of batch.entries()) {
+					expect(results[j], path).toMatchObject({ name: 'read_source', isError: true })
+					expect(results[j]?.text, path).toMatch(why)
+					expect(results[j]?.text, path).not.toContain('SECRET')
+				}
+			}
+		})
+
+		it.each([
+			['the whole workspace', '/'],
+			['a directory spelled with a trailing slash', '/counter/'],
+			['a directory spelled with dots', '/other/../counter/.']
+		])('reads nothing where the host denies %s', async (_what, denied) => {
+			const world = volume(memStore())
+			const home = volume(memStore())
+			const ghost = await openGhost({
+				...depsOn(await openNodeSqliteState(':memory:'), world),
+				home: { volume: home, agent: 'sensei', task: 'counter' },
+				deny: [denied]
+			})
+			open.push(ghost)
+			await put(world, '/counter/count.c', 'SECRET')
+
+			const results = await reading(
+				ghost,
+				[{ path: 'count.c' }, { path: '/counter/count.c' }],
+				'/counter'
+			)
+
+			expect(results).toMatchObject([{ isError: true }, { isError: true }])
+			expect(JSON.stringify(results)).not.toContain('SECRET')
+		})
+
+		it('hands over nothing read through a link that stood in the way only during the read', async () => {
+			const world = volume(memStore())
+			const source = 'int main() {}\n'
+			await put(world, '/counter/count.c', source)
+			await put(world, '/private/count.c', 'SECRET')
+			// For the length of the read alone, its directory is a link into what is denied; the
+			// file itself is the same one before and after.
+			const racing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'readFile') return Reflect.get(target, key)
+					return async (file: string) => {
+						if (file !== '/counter/count.c') return target.readFile(file)
+						await target.rename('/counter', '/aside')
+						await target.symlink('/private', '/counter')
+						const bytes = await target.readFile(file)
+						await target.rm('/counter')
+						await target.rename('/aside', '/counter')
+						return bytes
+					}
+				}
+			})
+			const ghost = await openGhost({
+				...depsOn(await openNodeSqliteState(':memory:'), racing),
+				deny: ['/private']
+			})
+			open.push(ghost)
+
+			const results = await reading(ghost, [{ path: 'count.c' }], '/counter')
+
+			expect(results).toMatchObject([{ isError: true }])
+			expect(results[0]?.text).toMatch(/changed while it was read/)
+			expect(JSON.stringify(results)).not.toContain('SECRET')
+		})
+
+		it('hands over nothing when a link is put in the way between the check and the read', async () => {
+			const world = volume(memStore())
+			await put(world, '/counter/count.c', 'int main() {}\n')
+			// Where the Volume lands a link that climbs past its root.
+			await put(world, '/etc/count.c', 'CLAMPED')
+			let looks = 0
+			// Once the path is checked, its directory becomes a link out of the workspace, to stay.
+			const racing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'lstat') return Reflect.get(target, key)
+					return async (file: string) => {
+						if (file === '/counter/count.c' && ++looks === 2) {
+							await target.rename('/counter', '/aside')
+							await target.symlink('../etc', '/counter')
+						}
+						return target.lstat(file)
+					}
+				}
+			})
+			const ghost = await openOn(':memory:', undefined, racing)
+
+			const results = await reading(ghost, [{ path: 'count.c' }], '/counter')
+
+			expect(looks).toBeGreaterThanOrEqual(2)
+			expect(results).toMatchObject([{ isError: true }])
+			expect(JSON.stringify(results)).not.toContain('CLAMPED')
+		})
+
+		it('hands over nothing when the link it read through points elsewhere by the end', async () => {
+			const world = volume(memStore())
+			await put(world, '/src/old.c', 'int old;\n')
+			await put(world, '/private/key', 'SECRET')
+			await world.symlink('old.c', '/src/current.c')
+			const racing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'readFile') return Reflect.get(target, key)
+					return async (file: string) => {
+						const bytes = await target.readFile(file)
+						if (file === '/src/old.c') {
+							await target.rm('/src/current.c')
+							await target.symlink('/private/key', '/src/current.c')
+						}
+						return bytes
+					}
+				}
+			})
+			const ghost = await openGhost({
+				...depsOn(await openNodeSqliteState(':memory:'), racing),
+				deny: ['/private']
+			})
+			open.push(ghost)
+
+			const results = await reading(ghost, [{ path: 'current.c' }], '/src')
+
+			expect(results).toMatchObject([{ isError: true }])
+			expect(results[0]?.text).toMatch(/changed while it was read/)
+		})
+
+		it('still answers when the workspace cannot be scanned or watched', async () => {
+			const world = volume(memStore())
+			await put(world, '/a.c', 'int a;\n')
+			const failing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'scan' && key !== 'watch') return Reflect.get(target, key)
+					return () => Promise.reject(new Error('EIO: the workspace is gone'))
+				}
+			})
+			const ghost = await openOn(':memory:', undefined, failing)
+
+			const results = await reading(ghost, [{ path: 'a.c' }, { path: 'missing.c' }])
+
+			expect(results).toMatchObject([{ isError: false }, { isError: true }])
+		})
+
+		it('counts a read that reuses the id of an earlier one', async () => {
+			const world = volume(memStore())
+			const ghost = await openOn(':memory:', undefined, world)
+			await put(world, '/a.c', 'int a;\n')
+			const round = (...ids: string[]) =>
+				fauxAssistantMessage(
+					ids.map((id) => fauxToolCall('read_source', { path: 'a.c' }, { id })),
+					{ stopReason: 'toolUse' }
+				)
+			let results: ReturnType<typeof resultsIn> = []
+			faux.setResponses([
+				round('call_0', 'call_1'),
+				round('call_0', 'call_1'),
+				round('call_0'),
+				(context) => {
+					results = resultsIn(context)
+					return silence()
+				}
+			])
+
+			await ghost.observe('diff: a.c', { id: 'o' })
+
+			expect(results.map((result) => result.isError)).toEqual([false, false, false, false, true])
+
+			// Within one answer an id names one call: none of those that share it runs.
+			faux.setResponses([
+				round('call_1', 'call_0', 'call_0', 'call_0', 'call_0', 'call_0'),
+				(context) => {
+					results = resultsIn(context)
+						.filter((result) => result.name === 'read_source')
+						.slice(5)
+					return silence()
+				}
+			])
+			await ghost.observe('diff: a.c', { id: 'o2' })
+
+			expect(results.filter((result) => !result.isError)).toHaveLength(1)
+
+			// Nor one that shares its id with a call of another tool.
+			faux.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall('read_source', { path: 'a.c' }, { id: 'call_0' }),
+						fauxToolCall('bash', { command: 'ls' }, { id: 'call_0' })
+					],
+					{ stopReason: 'toolUse' }
+				),
+				(context) => {
+					results = resultsIn(context).slice(-2)
+					return silence()
+				}
+			])
+			await ghost.observe('diff: a.c', { id: 'o3' })
+
+			expect(results).toMatchObject([{ isError: true }, { isError: true }])
+		})
+
+		it('reads four excerpts in one observation and no more, each observation anew', async () => {
+			const world = volume(memStore())
+			const ghost = await openOn(':memory:', undefined, world)
+			await put(world, '/a.c', 'int a;\n')
+			const five = Array.from({ length: 5 }, () => ({ path: 'a.c' }))
+			let later: ReturnType<typeof resultsIn> = []
+			faux.setResponses([
+				fauxAssistantMessage(
+					five.map((args) => fauxToolCall('read_source', args)),
+					{ stopReason: 'toolUse' }
+				),
+				...calls(['read_source', { path: 'a.c' }]),
+				(context) => {
+					later = resultsIn(context)
+					return silence()
+				}
+			])
+
+			await ghost.observe('diff: a.c', { id: 'o' })
+
+			expect(later.map((result) => result.isError)).toEqual([
+				false,
+				false,
+				false,
+				false,
+				true,
+				true
+			])
+			expect(later[4]?.text).toMatch(/at most 4 excerpts/)
+			expect(await reading(ghost, five)).toMatchObject([
+				{ isError: false },
+				{ isError: false },
+				{ isError: false },
+				{ isError: false },
+				{ isError: true }
+			])
+		})
+
+		it('runs no other tool beside it, a shell read included, nor after a refused read', async () => {
+			const read = shellTool('read')
+			const bash = shellTool('bash')
+			const world = volume(memStore())
+			const ghost = await openOn(':memory:', [read.tool, bash.tool], world)
+			await put(world, '/a.c', 'int a;\n')
+			let results: ReturnType<typeof resultsIn> = []
+			faux.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall('read_source', { path: 'a.c' }),
+						fauxToolCall('read_source', { path: '../b.c' }),
+						fauxToolCall('read', { path: 'a.c' }),
+						fauxToolCall('write', { path: '/a.c', content: 'int b;\n' }),
+						fauxToolCall('edit', { path: '/a.c', edits: [{ oldText: 'a', newText: 'b' }] })
+					],
+					{ stopReason: 'toolUse' }
+				),
+				...calls(['bash', { command: 'cat ../b.c; rm a.c' }]),
+				(context) => {
+					results = resultsIn(context)
+					return silence()
+				}
+			])
+
+			await ghost.observe('diff: a.c', { id: 'o' })
+
+			expect(results.map(({ name, isError }) => ({ name, isError }))).toEqual([
+				{ name: 'read_source', isError: false },
+				{ name: 'read_source', isError: true },
+				{ name: 'read', isError: true },
+				{ name: 'write', isError: true },
+				{ name: 'edit', isError: true },
+				{ name: 'bash', isError: true }
+			])
+			expect(results[2]?.text).toMatch(/No tool but `read_source`/)
+			expect(read.got).toEqual([])
+			expect(bash.got).toEqual([])
+			expect(dec(await world.readFile('/a.c'))).toBe('int a;\n')
+			await expect(openOn(':memory:', [shellTool('read_source').tool])).rejects.toThrow(
+				/read_source/
+			)
+		})
+
+		it('leaves asks their usual read, and refuses them read_source, also one steering in', async () => {
+			const world = volume(memStore())
+			const ghost = await openOn(':memory:', undefined, world)
+			await put(world, '/counter/a.c', 'int a;\n')
+			await world.symlink('/counter/a.c', '/link.c')
+			let release!: () => void
+			const held = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			faux.setResponses([
+				...calls(['read_source', { path: 'a.c' }]),
+				silence(),
+				...calls(['read_source', { path: 'a.c' }], ['read', { path: '../link.c' }]),
+				fauxAssistantMessage('It declares a.'),
+				// Its own read, before the steer is placed between rounds; then the ask's, refused.
+				async () => {
+					await held
+					return fauxAssistantMessage(fauxToolCall('read_source', { path: 'a.c' }), {
+						stopReason: 'toolUse'
+					})
+				},
+				...calls(['read_source', { path: 'a.c' }]),
+				fauxAssistantMessage('Still a.')
+			])
+
+			await ghost.observe('diff: a.c', { id: 'o1', cwd: '/counter' })
+			const settled = await ghost.ask('What is in a.c?', { id: 'a1', cwd: '/counter' })
+
+			expect(settled).toEqual({ id: 'a1', status: 'done', text: 'It declares a.' })
+			expect(toolResults(ghost)).toMatchObject([
+				{ name: 'read_source', isError: true, text: expect.stringContaining('Answer the user') },
+				{ name: 'read', isError: false, text: 'int a;\n' }
+			])
+
+			ghost.watch((event) => {
+				if (event.type === 'status' && event.status.observing) release()
+			})
+			const observed = ghost.observe('diff: a.c', { id: 'o2', cwd: '/counter' })
+			await held
+			const steered = await ghost.ask('And now?', { id: 'a2', whenBusy: 'steer' })
+
+			expect(steered).toEqual({ id: 'a2', status: 'done', text: 'Still a.' })
+			expect(await observed).toMatchObject({ status: 'remark', text: 'Still a.' })
+			expect(snapshotOf(ghost).transcript.entries.slice(-4)).toMatchObject([
+				{ kind: 'user', text: 'And now?' },
+				{ kind: 'assistant', toolCalls: [{ name: 'read_source' }] },
+				{ kind: 'tool', name: 'read_source', isError: true },
+				{ kind: 'assistant', text: 'Still a.' }
+			])
+		})
+
+		it('reads again after a restart cut a read off, in the same scope and cwd', async () => {
+			const path = join(dir, 'state.sqlite')
+			const world = volume(memStore())
+			await put(world, '/counter/count.c', 'int main() {}\n')
+			await put(world, '/count.c', 'ROOT')
+			await put(world, '/private/key', 'SECRET')
+			let reading!: () => void
+			const started = new Promise<void>((resolve) => {
+				reading = resolve
+			})
+			let release!: () => void
+			const held = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			// The read is held until the ghost closes under it, and then comes to nothing.
+			const dying = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'readFile') return Reflect.get(target, key)
+					return async (file: string) => {
+						if (file !== '/counter/count.c') return target.readFile(file)
+						reading()
+						await held
+						throw new Error('EIO: closed')
+					}
+				}
+			})
+			const deps = async (volume: Volume) => ({
+				...depsOn(await openNodeSqliteState(path), volume, [shellTool('bash').tool]),
+				deny: ['/private']
+			})
+			let results: ReturnType<typeof resultsIn> = []
+			faux.setResponses([
+				...calls(['read_source', { path: 'count.c' }]),
+				fauxAssistantMessage(
+					[
+						fauxToolCall('read_source', { path: '../private/key' }),
+						fauxToolCall('read_source', { path: '../../count.c' }),
+						fauxToolCall('bash', { command: 'cat /private/key' })
+					],
+					{ stopReason: 'toolUse' }
+				),
+				(context) => {
+					results = resultsIn(context)
+					return fauxAssistantMessage('main returns nothing.')
+				}
+			])
+
+			const first = await openGhost(await deps(dying))
+			open.push(first)
+			const cut = expect(
+				first.observe('diff: count.c', { id: 'o', cwd: '/counter' })
+			).rejects.toThrow()
+			await started
+			const closing = first.close()
+			release()
+			await closing
+			await cut
+
+			const second = await openGhost(await deps(world))
+			open.push(second)
+			const observed = await second.observe('diff: count.c', { id: 'o', cwd: '/counter' })
+
+			expect(observed).toEqual({ id: 'o', status: 'remark', text: 'main returns nothing.' })
+			expect(results.map(({ name, isError }) => ({ name, isError }))).toEqual([
+				{ name: 'read_source', isError: false },
+				{ name: 'read_source', isError: true },
+				{ name: 'read_source', isError: true },
+				{ name: 'bash', isError: true }
+			])
+			expect(results[0]?.text).toContain('/counter/count.c, lines 1 to 1 of 1,')
+			expect(JSON.stringify(results)).not.toMatch(/SECRET|ROOT/)
+			expect(snapshotOf(second).transcript.entries).toMatchObject([
+				{ kind: 'assistant', text: 'main returns nothing.' }
+			])
+			expect(snapshotOf(second).transcript.entries).toHaveLength(1)
+		})
 	})
 })

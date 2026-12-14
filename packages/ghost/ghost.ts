@@ -42,6 +42,8 @@ import {
 	observation,
 	observationPolicy,
 	observedOf,
+	READ_SOURCE,
+	readSource,
 	STAY_SILENT,
 	silentRound,
 	staySilent
@@ -132,7 +134,7 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		const named = new Set<string>()
 		for (const { name } of deps.tools ?? []) {
 			if (named.has(name)) throw new Error(`two shell tools are named \`${name}\``)
-			if (name === STAY_SILENT)
+			if (name === STAY_SILENT || name === READ_SOURCE)
 				throw new Error(`\`${name}\` is the ghost's own; no shell tool replaces it`)
 			named.add(name)
 		}
@@ -363,11 +365,13 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions): Promise<Generat
 	// A watch, status or memory-only conversation must not scan a checkout or
 	// create a filesystem index. Open the workspace on its first file tool.
 	let workspace: ReturnType<typeof volumeEnv> | undefined
+	const opened = () => {
+		workspace ??= volumeEnv(deps.volume, deps.deny)
+		return workspace
+	}
 	const env: ReturnType<typeof volumeEnv> = {
-		at(cwd) {
-			workspace ??= volumeEnv(deps.volume, deps.deny)
-			return workspace.at(cwd)
-		},
+		at: (cwd) => opened().at(cwd),
+		read: (path, maxBytes) => opened().read(path, maxBytes),
 		async close() {
 			await workspace?.close()
 		}
@@ -443,7 +447,9 @@ async function open(
 	const tools = [
 		...volumeTools.map((tool) => inAskedCwd(tool, env.at)),
 		...[...ownTools, ...shellTools].map(toPiTool),
-		staySilent
+		staySilent,
+		// Its own reader, so a shell tool in place of `read` is no part of an observation.
+		readSource(env.read, askedCwd)
 	]
 	// Providers serialize tools differently. Count just the declarations, including
 	// shell overrides, without tokenizing their implementations or any results.
