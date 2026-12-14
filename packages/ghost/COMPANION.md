@@ -186,7 +186,9 @@ from the directory of ghost.el on `load-path`:
 ```
 
 - `ghost-companion-mode` summons from a buffer of the project: it resolves
-  the selection, as `ghost-ask` does, and calls no model. A remote buffer
+  the selection, as `ghost-ask` does, and calls no model. While summoned
+  it keeps the watch running, hidden or not, which keeps the daemon up:
+  a reset of the session is seen when it happens. A remote buffer
   can't summon, even with a local workspace pinned. Switching agent, workspace or KB dismisses the companion,
   as does a command that follows another project.
 - `ghost-companion-look` sends the region, else the 20 lines either side of
@@ -286,7 +288,9 @@ nothing else is listed, so nothing is sent without a look.
   Every omission is marked.
 - **A reset.** When the watch shows the session was reset since summon,
   the unsent activity and the baselines are dropped: the first diff after
-  it is “since the session was reset”.
+  it is “since the session was reset”. The watch runs for as long as the
+  ghost is summoned, so this comes before the next batch, unless the two
+  cross.
 
 Proposed first trial, not a prescription for how often to speak;
 `compilation-finished` is not there yet:

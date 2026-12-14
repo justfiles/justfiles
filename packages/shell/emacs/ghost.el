@@ -85,7 +85,8 @@
 (defcustom ghost-watch-idle-time 300
   "Seconds `*ghost*' stays hidden and quiet before Emacs ends its watch.
 The watch is a client and keeps the daemon up; once it ends, the daemon
-exits after its own idle period, and the next ask starts both again."
+exits after its own idle period, and the next ask starts both again.
+`ghost-keep-watch-functions' may keep it for longer."
   :type 'number)
 
 (defcustom ghost-window-side 'right
@@ -289,6 +290,9 @@ Read from `ghost-clear-file' when the watch starts.")
   "Run when `*ghost*' switches to another selection, `ghost--selection'.
 It runs before the new watch starts, which may fail.")
 (defvar ghost--selection-key nil)
+(defvar ghost-keep-watch-functions nil
+  "Called without arguments when a hidden, quiet `*ghost*' would end its watch.
+The watch stays while one of them returns non-nil.")
 (defvar ghost-snapshot-functions nil
   "Run with the transcript of each snapshot the watch brings, once drawn.
 One comes as a watch connects, and after a reset or a compaction.")
@@ -1162,7 +1166,8 @@ The header line names LABEL, the region, when non-nil."
   "End the watch unless `*ghost*' shows or something is going on."
   (setq ghost--idle-timer nil)
   (cond ((ghost--visible-p))
-        ((or (> ghost--asks 0) (alist-get 'busy ghost--status))
+        ((or (> ghost--asks 0) (alist-get 'busy ghost--status)
+             (run-hook-with-args-until-success 'ghost-keep-watch-functions))
          (ghost--arm-idle))
         (t (ghost--stop-watch))))
 

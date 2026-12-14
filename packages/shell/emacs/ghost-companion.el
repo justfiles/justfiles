@@ -12,7 +12,8 @@
 ;;
 ;;   `ghost-companion-mode'  summon the companion to the project of this
 ;;                           buffer, in the selected conversation; again
-;;                           to dismiss it.  Summoning calls no model.
+;;                           to dismiss it.  Summoning calls no model, and
+;;                           keeps a watch of the conversation running.
 ;;   `ghost-companion-look'  invite it to look now at the region, else at
 ;;                           the lines around point, unsaved text and all,
 ;;                           with the activity not sent yet.
@@ -200,12 +201,16 @@ KB; switching to another dismisses it.  Summoning calls no model:
              (signal (car err) (cdr err))))))
 
 (defun ghost-companion--begin ()
-  "Follow the project of `ghost--selection', and start its sources."
+  "Follow the project of `ghost--selection', and start its sources.
+The watch runs for as long, hidden or not: it tells of a reset of the
+session when it happens, before a batch of what came before it goes."
   (setq ghost-companion--session (list ghost--selection))
   (ghost-companion--forget "summon")
   (add-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
   (add-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
+  (add-hook 'ghost-keep-watch-functions #'ghost-companion--summoned-p)
   (add-hook 'before-change-functions #'ghost-companion--before-change)
+  (ghost--ensure-watch)
   (ghost-companion--sync-sources))
 
 (defun ghost-companion--end ()
@@ -213,6 +218,7 @@ KB; switching to another dismisses it.  Summoning calls no model:
 A batch in flight stays with the conversation it was sent to."
   (remove-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
   (remove-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
+  (remove-hook 'ghost-keep-watch-functions #'ghost-companion--summoned-p)
   (remove-hook 'before-change-functions #'ghost-companion--before-change)
   (setq ghost-companion--session nil ghost-companion--process nil)
   (ghost-companion--sync-sources)
@@ -229,6 +235,10 @@ A batch in flight stays with the conversation it was sent to."
         ghost-companion--files (make-hash-table :test #'equal)
         ghost-companion--since since
         ghost-companion--began (current-time)))
+
+(defun ghost-companion--summoned-p ()
+  "Non-nil while the companion is summoned."
+  ghost-companion--session)
 
 (defun ghost-companion--selection-changed ()
   "Dismiss the companion when `*ghost*' shows another selection than its own."
