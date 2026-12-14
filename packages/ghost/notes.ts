@@ -1,4 +1,5 @@
 import type { Message, Models } from '@earendil-works/pi-ai'
+import { OBSERVATION_HEADER } from './observe.ts'
 import type { Layout } from './paths.ts'
 import { NOTE_TAKING_PROMPT } from './prompts.ts'
 import { readText } from './sections.ts'
@@ -77,7 +78,15 @@ function serialize(messages: readonly Message[]): string {
 	for (const message of messages) {
 		if (message.role !== 'user' && message.role !== 'assistant') continue
 		const said = text(message.content).trim()
-		if (said !== '') parts.push(`[${message.role === 'user' ? 'User' : 'Assistant'}]: ${said}`)
+		if (said === '') continue
+		// What Ghost saw the user do is evidence, not something they said.
+		const who =
+			message.role === 'assistant'
+				? 'Assistant'
+				: said.startsWith(OBSERVATION_HEADER)
+					? 'Observed activity'
+					: 'User'
+		parts.push(`[${who}]: ${said}`)
 	}
 	return parts.join('\n\n')
 }

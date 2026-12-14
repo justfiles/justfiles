@@ -1,4 +1,4 @@
-import type { Settled, StateDatabase } from './types.ts'
+import type { Observed, Settled, StateDatabase } from './types.ts'
 
 // The state database holds one generation of pi's tables at a time, each under its own
 // prefix; generation 0 is pi's unprefixed tables, as the first ghosts wrote them. Rotating
@@ -14,12 +14,14 @@ export function prefixOf(generation: number): string | undefined {
 
 /**
  * What a generation hands the next: the day its consolidation was to start the next night at;
- * how its latest asks settled, so a retry of one is answered instead of asked again; and the
+ * how its latest asks and observations settled, so a retry of one is answered instead of
+ * asked again; and the
  * entry ids used so far, so the transcript mirror's ids keep rising.
  */
 export interface Carried {
 	from?: string
 	asked?: Record<string, Settled>
+	observed?: Record<string, Observed>
 	idsBefore?: number
 }
 

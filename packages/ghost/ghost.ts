@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context, withCancel } from '@earendil-works/chord/context'
 import {
 	CompactionTask,
+	ConversationBusy,
 	type ConversationId,
 	type Cursor,
 	createRegistry,
@@ -9,8 +10,10 @@ import {
 	type EntryId,
 	Harness,
 	hook,
+	LiveDoc,
 	type SubmissionRecord,
 	type ToolRegistration,
+	ToolTask,
 	type Tx
 } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
@@ -33,6 +36,7 @@ import { classifyFailure } from './failure.ts'
 import { memoryTools } from './memory-tools.ts'
 import { createMirror, writeShellRecord } from './mirror.ts'
 import { createNotes } from './notes.ts'
+import { observation, observationPolicy, observedOf, STAY_SILENT, staySilent } from './observe.ts'
 import { layout } from './paths.ts'
 import {
 	type Carried,
@@ -44,13 +48,14 @@ import {
 } from './rotation.ts'
 import { ghostSections } from './sections.ts'
 import { DEFAULT_TIMEZONE, sessionDay } from './timezone.ts'
-import { ASK, createTranscript, text } from './transcript.ts'
+import { ASK, createTranscript, type Loaded, OBSERVE, text } from './transcript.ts'
 import { transcriptTool } from './transcript-tool.ts'
 import type {
 	Ghost,
 	GhostDeps,
 	GhostSettings,
 	GhostStatus,
+	Observed,
 	Settled,
 	StateDatabase,
 	Tool,
@@ -113,6 +118,8 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		const named = new Set<string>()
 		for (const { name } of deps.tools ?? []) {
 			if (named.has(name)) throw new Error(`two shell tools are named \`${name}\``)
+			if (name === STAY_SILENT)
+				throw new Error(`\`${name}\` is the ghost's own; no shell tool replaces it`)
 			named.add(name)
 		}
 		const boundary = deps.settings?.dayBoundary
@@ -199,6 +206,16 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 				if (asked !== undefined && Object.hasOwn(asked, opts.id))
 					return Promise.resolve(asked[opts.id] as Settled)
 				return ghost.ask(text, opts)
+			}).finally(() => {
+				check()
+			})
+		},
+		async observe(batch, opts) {
+			return call((ghost) => {
+				const { observed } = carried
+				if (observed !== undefined && Object.hasOwn(observed, opts.id))
+					return Promise.resolve(observed[opts.id] as Observed)
+				return ghost.observe(batch, opts)
 			}).finally(() => {
 				check()
 			})
@@ -340,7 +357,8 @@ async function open(
 	const capabilities = [...volumeTools, ...ownTools, ...shellTools].map((tool) => tool.name)
 	const tools = [
 		...volumeTools.map((tool) => inAskedCwd(tool, env.at)),
-		...[...ownTools, ...shellTools].map(toPiTool)
+		...[...ownTools, ...shellTools].map(toPiTool),
+		staySilent
 	]
 	// Providers serialize tools differently. Count just the declarations, including
 	// shell overrides, without tokenizing their implementations or any results.
@@ -382,6 +400,8 @@ async function open(
 			tools,
 			sections: prompt.sections,
 			hooks: [
+				// Every call, the shell's and nested ones too, passes the observation policy first.
+				hook(ToolTask, { beforeTool: observationPolicy }),
 				hook(CompactionTask, {
 					// Notes on the entries about to be summarized, then pi's own summary goes ahead.
 					async beforeCompact({ messages }, api, context) {
@@ -417,6 +437,20 @@ async function open(
 	if (model !== undefined)
 		await root.configure({ model, thinkingLevel: deps.settings?.effort ?? 'off' }, context)
 
+	/** Whether the entries after `id` answer an observation: the newest input up to it is one. */
+	async function observingThrough(id: EntryId): Promise<boolean> {
+		if (id < 1) return false
+		let cursor: Cursor | undefined
+		do {
+			const query = { maxEntryId: id, order: 'descending' as const }
+			const page = await root.entries(query, 50, cursor, context)
+			for (const entry of page.items)
+				if (BOUNDARIES.includes(entry.kind)) return entry.kind === OBSERVE
+			cursor = page.next
+		} while (cursor !== undefined)
+		return false
+	}
+
 	// The mirror reads pi's entries, not the stream, so it also has those a reset or compaction
 	// hides; the stream only says when to look.
 	const mirror = createMirror({
@@ -437,7 +471,12 @@ async function open(
 						yield { ...entry, id: (entry.id + idsBefore) as EntryId }
 				cursor = page.next
 			} while (cursor !== undefined)
-		}
+		},
+		// An earlier generation's entries end where its run did.
+		observingAfter: (after) =>
+			after === undefined || after <= opts.idsBefore
+				? Promise.resolve(false)
+				: observingThrough((after - opts.idsBefore) as EntryId)
 	})
 	// The shell record is written at open and at each turn's start and end, one write at a time.
 	let recording = Promise.resolve()
@@ -452,7 +491,12 @@ async function open(
 	// One pi stream feeds every watcher; each starts from the transcript's current snapshot.
 	// Before resume, seed the whole active context. The watch only holds a recent window.
 	const stream = await root.watch(context)
-	const loadAt = async (at?: EntryId) => (await root.context(context, { at })).entries
+	const loadAt = async (at?: EntryId): Promise<Loaded> => {
+		const records = (await root.context(context, { at })).entries
+		const first = records.find((record) => record.head === undefined)?.id
+		const observing = first !== undefined && (await observingThrough((first - 1) as EntryId))
+		return { records, observing }
+	}
 	const transcript = createTranscript(await loadAt(), stream.value, loadAt)
 	const listeners = new Set<(event: TranscriptEvent) => void>()
 	let busy = transcript.current().status.busy
@@ -558,6 +602,17 @@ async function open(
 		await root.submit({ type: 'write', entry: { kind: NOTED, data: { reset } } }, context)
 	}
 
+	/** Once nothing more is queued, consolidation may run without holding up an answer. */
+	function answered(): void {
+		void root.waitForIdle(alive.context).then(
+			() => {
+				for (const done of idleWaiters) done()
+				idleWaiters.clear()
+			},
+			() => {}
+		)
+	}
+
 	return {
 		async ask(input, { id, whenBusy = 'queue', cwd, context: about }) {
 			// A retry answers from its record, and a steer belongs to the run it interrupts;
@@ -590,15 +645,38 @@ async function open(
 				context
 			)
 			const record = await submission.wait(context)
-			// Once nothing more is queued, consolidation may run without holding up an answer.
-			void root.waitForIdle(alive.context).then(
-				() => {
-					for (const done of idleWaiters) done()
-					idleWaiters.clear()
-				},
-				() => {}
-			)
+			answered()
 			return root.commit((tx) => settledOf(tx, id, record), context)
+		},
+		async observe(batch, { id, cwd }) {
+			if (batch.trim() === '') throw new Error('an observation needs something observed')
+			const known = await root.commit((tx) => tx.submissionByRequest(root.id, id), context)
+			if (known === undefined) {
+				// A busy ghost turns it away anyway; a new day's reset must not cut the running turn.
+				if ((await harness.snapshot(LiveDoc, root.id, context))?.run !== undefined)
+					return { id, status: 'busy' }
+				await renewDay()
+			}
+			let submission: Awaited<ReturnType<typeof root.submit>>
+			try {
+				submission = await root.submit(
+					{
+						type: 'input',
+						content: observation(batch),
+						entry: { kind: OBSERVE, data: { id, ...(cwd === undefined ? {} : { cwd }) } },
+						requestId: id,
+						// Never queued: a stale batch must not run after the turn it waited for.
+						whenBusy: 'reject'
+					},
+					context
+				)
+			} catch (error) {
+				if (error instanceof ConversationBusy) return { id, status: 'busy' }
+				throw error
+			}
+			const record = await submission.wait(context)
+			answered()
+			return root.commit((tx) => observedOf(tx, id, record), context)
 		},
 		abort: () => root.abort(context),
 		newSession: renew,
@@ -614,12 +692,14 @@ async function open(
 			const { messages } = await root.context(context)
 			await notes.append(await notes.take(messages, alive.context.abortSignal))
 			const from = await consolidationFrom(root, context)
-			const asked = await root.commit((tx) => latestAsks(tx, root.id), context)
+			const { asked, observed } = await root.commit((tx) => latestInputs(tx, root.id), context)
 			// The mirror takes every entry before the generation goes; the next one's ids follow.
 			await mirror.sync()
 			const newest = (await root.entries({}, 1, undefined, context)).items[0]?.id ?? 0
 			const idsBefore = opts.idsBefore + newest
-			return from === undefined ? { asked, idsBefore } : { from, asked, idsBefore }
+			return from === undefined
+				? { asked, observed, idsBefore }
+				: { from, asked, observed, idsBefore }
 		},
 		async close() {
 			alive.cancel()
@@ -637,30 +717,36 @@ async function open(
 	}
 }
 
-/** How many of a generation's latest asks a rotation carries over. */
+/** The entry kinds after which entries answer something else: an input, or a reset that ends a run. */
+const BOUNDARIES = [ASK, OBSERVE, 'pi.user', 'pi.reset']
+
+/** How many of a generation's latest asks and observations a rotation carries over. */
 const ASKS_CARRIED = 50
 
-/** How the newest asks on `conversationId` settled, by id; those still waiting left out. */
-async function latestAsks(
+/** How the newest asks and observations on `conversationId` settled, by id; those still waiting left out. */
+async function latestInputs(
 	tx: Tx,
 	conversationId: ConversationId
-): Promise<Record<string, Settled>> {
+): Promise<{ asked: Record<string, Settled>; observed: Record<string, Observed> }> {
 	// No prototype, so an id such as `__proto__` is an entry like any other.
 	const asked: Record<string, Settled> = Object.create(null)
+	const observed: Record<string, Observed> = Object.create(null)
 	let seen = 0
 	let cursor: Cursor | undefined
 	do {
 		const page = await tx.scanEntries({ conversationId }, 50, cursor)
 		for (const entry of page.items) {
-			const id = entry.kind === ASK ? (entry.data as { id?: string }).id : undefined
+			const input = entry.kind === ASK || entry.kind === OBSERVE
+			const id = input ? (entry.data as { id?: string }).id : undefined
 			if (id === undefined || seen++ >= ASKS_CARRIED) continue
 			const record = await tx.submissionByRequest(conversationId, id)
-			if (record?.status === 'done' || record?.status === 'unanswered')
-				asked[id] = await settledOf(tx, id, record)
+			if (record?.status !== 'done' && record?.status !== 'unanswered') continue
+			if (entry.kind === ASK) asked[id] = await settledOf(tx, id, record)
+			else observed[id] = await observedOf(tx, id, record)
 		}
 		cursor = seen < ASKS_CARRIED ? page.next : undefined
 	} while (cursor !== undefined)
-	return asked
+	return { asked, observed }
 }
 
 /** What an ask that `record` settled resolves with. */
@@ -682,14 +768,14 @@ function compactionPolicy(setting: GhostSettings['compaction']) {
 }
 
 /**
- * The cwd of the input being answered: the newest ask, since a follow-up is placed only once
- * the run before it ends and a steer only between tool rounds.
+ * The cwd of the input being answered: the newest ask or observation, since a follow-up is
+ * placed only once the run before it ends and a steer only between tool rounds.
  */
 async function askedCwd(tx: Tx, conversationId: ConversationId): Promise<string> {
 	let cursor: Cursor | undefined
 	do {
 		const page = await tx.scanEntries({ conversationId }, 50, cursor)
-		const ask = page.items.find((entry) => entry.kind === ASK)
+		const ask = page.items.find((entry) => entry.kind === ASK || entry.kind === OBSERVE)
 		if (ask !== undefined) return (ask.data as { cwd?: string }).cwd ?? '/'
 		cursor = page.next
 	} while (cursor !== undefined)

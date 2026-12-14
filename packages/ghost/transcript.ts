@@ -14,20 +14,78 @@ import type { GhostStatus, Transcript, TranscriptEntry, TranscriptEvent } from '
  */
 export const ASK = 'ghost.ask'
 
+/**
+ * The entry kind of an observation: a user message holding the batch, whose data holds the
+ * observing client's id and cwd. People never see it, nor the work that answers it but a remark.
+ */
+export const OBSERVE = 'ghost.observe'
+
 type Content = readonly { type: string; text?: string }[] | string
+
+/**
+ * Entries in id order, and whether the entries before the first answer an observation:
+ * the context can begin after the observation it is still answering.
+ */
+export interface Loaded {
+	records: readonly EntryRecord[]
+	observing: boolean
+}
+
+/**
+ * Whether the entries from `record` on answer an observation, given whether those before it
+ * did, and what people see of `record`. An observation starts one; an ask, which may steer
+ * into it, or a reset ends it. Meanwhile people see only a remark: an answer with words and
+ * no tool call.
+ */
+export function step(
+	record: EntryRecord,
+	observing: boolean
+): { observing: boolean; entry: TranscriptEntry | undefined } {
+	if (record.kind === OBSERVE) return { observing: true, entry: undefined }
+	if (record.kind === ASK || record.kind === 'pi.user' || record.kind === 'pi.reset')
+		observing = false
+	const entry = toEntry(record)
+	if (!observing || entry === undefined) return { observing, entry }
+	const remark =
+		entry.kind === 'assistant' &&
+		entry.toolCalls.length === 0 &&
+		entry.error === undefined &&
+		entry.text.trim() !== ''
+	return { observing, entry: remark || entry.kind === 'compaction' ? entry : undefined }
+}
+
+/** What people see of `records`, and whether the newest answers an observation. */
+function fold(records: readonly EntryRecord[], observing: boolean) {
+	const entries: TranscriptEntry[] = []
+	for (const record of records) {
+		const next = step(record, observing)
+		observing = next.observing
+		if (next.entry !== undefined) entries.push(next.entry)
+	}
+	return { entries, observing }
+}
 
 // Pi publishes a sliding window of entries and the current state of the run.
 // Keep the active transcript across window shifts, emitting only changes to clients.
 export function createTranscript(
-	initial: readonly EntryRecord[],
+	initial: Loaded,
 	view: ConversationView,
-	loadAt: (at: EntryId) => Promise<readonly EntryRecord[]>
+	loadAt: (at: EntryId) => Promise<Loaded>
 ) {
-	let records = [...initial]
+	let records = [...initial.records]
+	// Whether the entries before the first record answer an observation, and whether the newest does.
+	let seed = initial.observing
+	let observing = fold(records, seed).observing
 	let newest = view.entries.at(-1)?.id ?? view.before ?? 0
 	let live = view.docs['pi.live'] as LiveState | undefined
-	let partial = streamingText(live)
-	let status: GhostStatus = { ...activity(view, live), ...lastInput(records) }
+	let partial = observing ? undefined : streamingText(live)
+	let status: GhostStatus = observed({ ...activity(view, live), ...lastInput(records) })
+
+	/** `next` saying whether the input it is busy with is an observation. */
+	function observed(next: GhostStatus): GhostStatus {
+		const { observing: _, ...rest } = next
+		return next.busy && observing ? { ...rest, observing: true } : rest
+	}
 
 	function measured(next: NonNullable<GhostStatus['context']>): TranscriptEvent[] {
 		if (JSON.stringify(next) === JSON.stringify(status.context)) return []
@@ -36,7 +94,7 @@ export function createTranscript(
 	}
 
 	function current(): Extract<TranscriptEvent, { type: 'snapshot' }> {
-		const entries = records.map(toEntry).filter((entry) => entry !== undefined)
+		const { entries } = fold(records, seed)
 		const transcript: Transcript = partial === undefined ? { entries } : { entries, partial }
 		return { type: 'snapshot', transcript, status }
 	}
@@ -46,11 +104,14 @@ export function createTranscript(
 		// context at this revision so a later commit cannot appear twice.
 		if (next.before !== undefined && next.before > newest) {
 			const at = next.entries.at(-1)?.id ?? next.before
-			records = [...(await loadAt(at))]
+			const loaded = await loadAt(at)
+			records = [...loaded.records]
+			seed = loaded.observing
+			observing = fold(records, seed).observing
 			newest = at
 			live = next.docs['pi.live'] as LiveState | undefined
-			partial = streamingText(live)
-			status = { ...status, ...activity(next, live), ...lastInput(records) }
+			partial = observing ? undefined : streamingText(live)
+			status = observed({ ...status, ...activity(next, live), ...lastInput(records) })
 			return [current()]
 		}
 		const out: TranscriptEvent[] = []
@@ -64,17 +125,24 @@ export function createTranscript(
 		for (const record of next.entries) {
 			if (record.id <= newest) continue
 			newest = record.id
+			const shown = step(record, observing)
+			observing = shown.observing
 			if (record.head !== undefined) {
 				const head = record.head
+				// What the entries the new context keeps answer, from those it drops.
+				seed = fold(
+					records.filter((r) => r.head === undefined && r.id < head),
+					seed
+				).observing
 				records = [record, ...records.filter((r) => r.head === undefined && r.id >= head)]
 				status = { ...status, ...lastInput(records) }
 				snapshot = true
 				continue
 			}
 			records.push(record)
-			const entry = toEntry(record)
-			if (entry?.kind === 'assistant') {
-				flush(entry.text)
+			const entry = shown.entry
+			if (record.kind === 'pi.assistant') {
+				if (entry?.kind === 'assistant') flush(entry.text)
 				partial = undefined
 				status = { ...status, ...lastInput([record]) }
 			}
@@ -82,10 +150,11 @@ export function createTranscript(
 		}
 		const previous = live
 		live = next.docs['pi.live'] as LiveState | undefined
-		const text = streamingText(live)
+		// An observation's words show only once they are a remark.
+		const text = observing ? undefined : streamingText(live)
 		if (text !== undefined) flush(text)
 		partial = text
-		for (const slot of live?.tools ?? []) {
+		for (const slot of observing ? [] : (live?.tools ?? [])) {
 			if (
 				slot.status !== 'running' ||
 				previous?.tools?.some((t) => t.callId === slot.callId && t.status === 'running')
@@ -96,7 +165,7 @@ export function createTranscript(
 			const call = entry?.kind === 'assistant' && entry.toolCalls.find((c) => c.id === slot.callId)
 			if (call) out.push({ type: 'tool', callId: call.id, name: call.name, args: call.args })
 		}
-		status = { ...status, ...activity(next, live) }
+		status = observed({ ...status, ...activity(next, live) })
 		if (snapshot) return [current()]
 		if (JSON.stringify(status) !== before) out.push({ type: 'status', status })
 		return out

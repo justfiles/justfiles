@@ -7,6 +7,7 @@ export type {
 	GhostSettings,
 	GhostStatus,
 	JsonSchema,
+	Observed,
 	Settled,
 	ShellRecord,
 	SqlValue,
