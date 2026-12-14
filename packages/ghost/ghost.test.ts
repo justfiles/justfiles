@@ -3217,7 +3217,7 @@ describe('observations', () => {
 			expect(allowed).toMatchObject([{ isError: false }])
 			expect(allowed[0]?.text).toContain('/counter/count.c, lines 1 to 1 of 1,')
 
-			const outside = /is outside what an observation may read/
+			const outside = /is outside what may be read/
 			const refused: [path: string, why: RegExp][] = [
 				['../../etc/passwd', outside],
 				['/../etc/passwd', outside],
@@ -3226,11 +3226,11 @@ describe('observations', () => {
 				['key', outside],
 				['dir/key', outside],
 				['loop', outside],
-				['missing.c', /is not a file in the workspace/],
-				['/counter', /is not a file in the workspace/],
+				['missing.c', /\/counter\/missing\.c is not a file/],
+				['/counter', /\/counter is not a file/],
 				['count.o', /could not be read as text/],
 				['nul.c', /could not be read as text/],
-				['big.c', /is too large/],
+				['big.c', /is larger than 1048576 bytes/],
 				['count.c', /has 1 lines; none at 2/]
 			]
 			for (let i = 0; i < refused.length; i += 4) {
@@ -3243,6 +3243,82 @@ describe('observations', () => {
 					expect(results[j]?.text, path).not.toContain('SECRET')
 				}
 			}
+		})
+
+		it('reads nothing where the host denies the whole workspace', async () => {
+			const world = volume(memStore())
+			const home = volume(memStore())
+			const ghost = await openGhost({
+				...depsOn(await openNodeSqliteState(':memory:'), world),
+				home: { volume: home, agent: 'sensei', task: 'counter' },
+				deny: ['/']
+			})
+			open.push(ghost)
+			await put(world, '/counter/count.c', 'SECRET')
+
+			const results = await reading(
+				ghost,
+				[{ path: 'count.c' }, { path: '/counter/count.c' }],
+				'/counter'
+			)
+
+			expect(results).toMatchObject([{ isError: true }, { isError: true }])
+			expect(JSON.stringify(results)).not.toContain('SECRET')
+		})
+
+		it('hands over nothing read through a link put in the way after the check', async () => {
+			const world = volume(memStore())
+			await put(world, '/counter/count.c', 'int main() {}\n')
+			await put(world, '/private/key', 'SECRET')
+			// Between the check and the read, the file becomes a link into what is denied.
+			const racing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'readFile') return Reflect.get(target, key)
+					return async (file: string) => {
+						if (file === '/counter/count.c') {
+							await target.rm(file)
+							await target.symlink('/private/key', file)
+						}
+						return target.readFile(file)
+					}
+				}
+			})
+			const ghost = await openGhost({
+				...depsOn(await openNodeSqliteState(':memory:'), racing),
+				deny: ['/private']
+			})
+			open.push(ghost)
+
+			const results = await reading(ghost, [{ path: 'count.c' }], '/counter')
+
+			expect(results).toMatchObject([{ isError: true }])
+			expect(results[0]?.text).toMatch(/changed while it was read/)
+			expect(JSON.stringify(results)).not.toContain('SECRET')
+		})
+
+		it('counts a read that reuses the id of an earlier one', async () => {
+			const world = volume(memStore())
+			const ghost = await openOn(':memory:', undefined, world)
+			await put(world, '/a.c', 'int a;\n')
+			const round = (...ids: string[]) =>
+				fauxAssistantMessage(
+					ids.map((id) => fauxToolCall('read_source', { path: 'a.c' }, { id })),
+					{ stopReason: 'toolUse' }
+				)
+			let results: ReturnType<typeof resultsIn> = []
+			faux.setResponses([
+				round('call_0', 'call_1'),
+				round('call_0', 'call_1'),
+				round('call_0'),
+				(context) => {
+					results = resultsIn(context)
+					return silence()
+				}
+			])
+
+			await ghost.observe('diff: a.c', { id: 'o' })
+
+			expect(results.map((result) => result.isError)).toEqual([false, false, false, false, true])
 		})
 
 		it('reads four excerpts in one observation and no more, each observation anew', async () => {

@@ -365,11 +365,13 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions): Promise<Generat
 	// A watch, status or memory-only conversation must not scan a checkout or
 	// create a filesystem index. Open the workspace on its first file tool.
 	let workspace: ReturnType<typeof volumeEnv> | undefined
+	const opened = () => {
+		workspace ??= volumeEnv(deps.volume, deps.deny)
+		return workspace
+	}
 	const env: ReturnType<typeof volumeEnv> = {
-		at(cwd) {
-			workspace ??= volumeEnv(deps.volume, deps.deny)
-			return workspace.at(cwd)
-		},
+		at: (cwd) => opened().at(cwd),
+		read: (path, maxBytes) => opened().read(path, maxBytes),
 		async close() {
 			await workspace?.close()
 		}
@@ -447,7 +449,7 @@ async function open(
 		...[...ownTools, ...shellTools].map(toPiTool),
 		staySilent,
 		// Its own reader, so a shell tool in place of `read` is no part of an observation.
-		readSource(deps.volume, deps.deny ?? [], askedCwd)
+		readSource(env.read, askedCwd)
 	]
 	// Providers serialize tools differently. Count just the declarations, including
 	// shell overrides, without tokenizing their implementations or any results.

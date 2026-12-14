@@ -155,7 +155,7 @@ export function volumeFs(
 
 /** Whether `deny` names `p` or a directory above it. */
 function covers(deny: readonly string[], p: string): boolean {
-	return deny.some((d) => p === d || p.startsWith(`${d}/`))
+	return deny.some((d) => d === '/' || p === d || p.startsWith(`${d}/`))
 }
 
 /**

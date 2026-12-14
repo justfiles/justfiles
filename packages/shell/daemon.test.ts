@@ -12,7 +12,7 @@ import { fsStore } from '@justfiles/fs/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { openGhost } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connect, exchange, Lost } from './client.ts'
 import { idle, serve } from './daemon.ts'
 import { socketPath } from './paths.ts'
@@ -197,8 +197,8 @@ describe('serve', () => {
 		expect(results[0]?.text).toContain('/src/count.c, lines 1 to 1 of 1, as saved on disk now.')
 		expect(results[0]?.text).toContain('workspace a')
 		// A link that climbs out is refused; an absolute target is a Volume path, with nothing there.
-		expect(results[1]?.text).toMatch(/up is outside what an observation may read/)
-		expect(results[2]?.text).toMatch(/outside\.txt is not a file in the workspace/)
+		expect(results[1]?.text).toMatch(/up is outside what may be read/)
+		expect(results[2]?.text).toMatch(/outside\.txt is not a file/)
 		expect(JSON.stringify(results)).not.toMatch(/SECRET|workspace b/)
 		// Watchers see the remark and nothing of the reading.
 		await new Promise((resolve) => setTimeout(resolve, 50))
@@ -241,6 +241,44 @@ describe('serve', () => {
 		)
 		b.abort()
 		await second
+	})
+
+	it('shows an observation what was saved since the one before, with no ask in between', async () => {
+		await mkdir(join(dir, 'w'))
+		await writeFile(join(dir, 'w', 'count.c'), 'first\n')
+		const workspace = volume(fsStore(join(dir, 'w')))
+		const read: string[] = []
+		/** The model reads each of `paths`, then stays silent; `read` is what it got. */
+		const reads = (...paths: string[]) => [
+			fauxAssistantMessage(
+				paths.map((path) => fauxToolCall('read_source', { path })),
+				{ stopReason: 'toolUse' }
+			),
+			(context: { messages: readonly object[] }) => {
+				read.push(JSON.stringify(context.messages.slice(-paths.length)))
+				return fauxAssistantMessage(fauxToolCall('stay_silent', {}), { stopReason: 'toolUse' })
+			}
+		]
+		faux.setResponses([...reads('count.c'), ...reads('count.c', 'new.c')])
+		const stop = new AbortController()
+		const served = serve(await ghost(':memory:', workspace), socketPath(dir), {
+			signal: stop.signal
+		})
+		const observe = (id: string): Request => ({ type: 'observe', id, text: 'saved', cwd: '/' })
+
+		expect(await one(dir, observe('o1'), 'observed')).toMatchObject({ status: 'silent' })
+		expect(read[0]).toContain('first')
+		// Saved by an editor, not through the ghost: the daemon learns of it from the disk.
+		await writeFile(join(dir, 'w', 'count.c'), 'second\n')
+		await writeFile(join(dir, 'w', 'new.c'), 'added\n')
+		await vi.waitFor(async () => expect(await workspace.exists('/new.c')).toBe(true), 4000)
+		expect(await one(dir, observe('o2'), 'observed')).toMatchObject({ status: 'silent' })
+
+		expect(read[1]).toContain('second')
+		expect(read[1]).toContain('added')
+		expect(read[1]).not.toContain('first')
+		stop.abort()
+		await served
 	})
 
 	it('turns an observation away while an ask is answered, and refuses a malformed one', async () => {

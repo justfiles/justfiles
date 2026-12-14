@@ -10,10 +10,7 @@ import {
 	type ToolHookCall,
 	type Tx
 } from '@earendil-works/pi-durable'
-import type { Volume } from '@justfiles/fs'
-import { FileType } from '@justfiles/fs/types'
 import { classifyFailure } from './failure.ts'
-import { confined } from './justbash/volume-fs.ts'
 import { ASK, OBSERVE, text } from './transcript.ts'
 import type { Observed } from './types.ts'
 
@@ -49,13 +46,12 @@ export const staySilent = defineTool({
 })
 
 /**
- * Reads one bounded excerpt of a workspace file for an observation: text as saved in `volume`,
- * from a path taken from the observation's own cwd, which `cwd` finds. It reads nothing
- * outside the Volume or under `deny`, follows no link that leads there, and changes nothing.
+ * Reads one bounded excerpt of a workspace file for an observation and changes nothing: text
+ * as saved, which `read` fetches and keeps inside the workspace, from a path taken from the
+ * observation's own cwd, which `cwd` finds.
  */
 export function readSource(
-	volume: Volume,
-	deny: readonly string[],
+	read: Read,
 	cwd: (tx: Tx, conversationId: ConversationId) => Promise<string>
 ) {
 	return defineTool({
@@ -79,7 +75,7 @@ export function readSource(
 			const { path, line } = args as { path: string; line?: number }
 			const dir = await api.commit((tx) => cwd(tx, api.conversationId), context)
 			try {
-				const text = await excerpt(volume, deny, dir, path, line)
+				const text = await excerpt(read, dir, path, line)
 				return { output: [{ type: 'text', text }] }
 			} catch (error) {
 				const reason = error instanceof Error ? error.message : String(error)
@@ -89,26 +85,16 @@ export function readSource(
 	})
 }
 
+/** The bytes of the file at a Volume path, at most `maxBytes`, and where it really is. */
+type Read = (path: string, maxBytes: number) => Promise<{ at: string; bytes: Uint8Array }>
+
 /** Up to `MAX_LINES` lines of the file `path` names from `cwd`, from `line` on, labelled and fenced. */
-async function excerpt(
-	volume: Volume,
-	deny: readonly string[],
-	cwd: string,
-	path: string,
-	line = 1
-): Promise<string> {
-	const at = await confined(volume, deny, path.startsWith('/') ? path : `${cwd}/${path}`).catch(
-		() => {
-			throw new Error(`${path} is outside what an observation may read.`)
-		}
-	)
-	const stat = await volume.stat(at).catch(() => undefined)
-	if (stat?.type !== FileType.Regular) throw new Error(`${at} is not a file in the workspace.`)
-	if (stat.size > MAX_FILE) throw new Error(`${at} is too large to take an excerpt from.`)
-	const text = await volume
-		.readFile(at)
-		.then((bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-		.catch(() => undefined)
+async function excerpt(read: Read, cwd: string, path: string, line = 1): Promise<string> {
+	const { at, bytes } = await read(path.startsWith('/') ? path : `${cwd}/${path}`, MAX_FILE)
+	let text: string | undefined
+	try {
+		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+	} catch {}
 	if (text === undefined || text.includes('\0')) throw new Error(`${at} could not be read as text.`)
 	const lines = text.split('\n')
 	if (lines.at(-1) === '') lines.pop()
@@ -170,8 +156,9 @@ export async function observationPolicy(
 	if (call.name === READ_SOURCE) {
 		if (!onlyObserved(inputs))
 			return { block: '`read_source` only serves an observation. Answer the user.' }
-		const nth = reads.indexOf(call.id)
-		return nth >= 0 && nth < MAX_READS
+		// Counted by place, not by id: a model may give a call an id it has used before.
+		const [round = [], ...earlier] = reads
+		return round.includes(call.id) && earlier.flat().length + round.indexOf(call.id) < MAX_READS
 			? undefined
 			: {
 					block: `An observation reads at most ${MAX_READS} excerpts. Reply with one brief remark, or call \`stay_silent\`.`
@@ -208,17 +195,18 @@ function onlyObserved(inputs: Set<string>): boolean {
 }
 
 /**
- * The current run: the kinds of its inputs, and the ids of the `read_source` calls the model
- * made in it, oldest first. A run without a recorded start begins at the newest input.
+ * The current run: the kinds of its inputs, and the ids of the `read_source` calls in each of
+ * the model's answers in it, the newest answer first. A run without a recorded start begins
+ * at the newest input.
  */
 async function currentRun(
 	api: HookApi,
 	context: Context
-): Promise<{ inputs: Set<string>; reads: string[] }> {
+): Promise<{ inputs: Set<string>; reads: string[][] }> {
 	const live = await api.snapshot(LiveDoc, api.conversationId, context)
 	const first = live?.run?.first
 	const inputs = new Set<string>()
-	const reads: string[] = []
+	const reads: string[][] = []
 	let cursor: Cursor | undefined
 	do {
 		const query = { minEntryId: first, order: 'descending' as const }
@@ -226,8 +214,8 @@ async function currentRun(
 		for (const entry of page.items) {
 			const message = entry.model?.[0]
 			if (message?.role === 'assistant')
-				reads.unshift(
-					...message.content.flatMap((block) =>
+				reads.push(
+					message.content.flatMap((block) =>
 						block.type === 'toolCall' && block.name === READ_SOURCE ? [block.id] : []
 					)
 				)

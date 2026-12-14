@@ -104,8 +104,13 @@ the run may call `read_source` with a `path` and an optional first `line`.
   link whose target does; a link inside the workspace is followed. An
   absolute link target is a Volume path, as everywhere in the Volume, so one
   written for the device's disk finds nothing. The host's `deny` paths are
-  refused as named and as reached. Home and KB aren't in the Volume.
-- **Budget.** Four calls in one observation; the next is refused.
+  refused as named and as reached. Home and KB aren't in the Volume. The
+  Volume reads by path, so the path is checked again after the read: when it
+  no longer leads to the same file, the bytes are dropped. The first read
+  opens the workspace as any file tool does, so later ones see what was
+  saved on disk since.
+- **Budget.** Four calls in one observation, counted by place, not by call
+  id; the next is refused.
 - **Nothing else.** It is the ghost's own tool, not `read`, which a shell
   tool may stand in for: a shell tool named `read_source` makes the ghost
   refuse to open. Every other tool stays refused in an observation, also

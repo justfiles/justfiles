@@ -17,8 +17,9 @@ import {
 	type TextLine
 } from '@earendil-works/pi-durable/env'
 import type { Volume } from '@justfiles/fs'
+import { FileType } from '@justfiles/fs/types'
 import { Bash, type CommandName, type FsStat, getCommandNames } from 'just-bash'
-import { volumeFs } from './justbash/volume-fs.ts'
+import { confined, volumeFs } from './justbash/volume-fs.ts'
 
 /**
  * just-bash's commands, less `sqlite3`: it runs in a worker started from a file beside
@@ -32,12 +33,17 @@ const COMMANDS = getCommandNames().filter((name) => name !== 'sqlite3') as Comma
  * gives an environment per working directory. They share one file system id, so pi orders
  * `edit` and `write` calls on one file across them. `deny` names Volume paths no file tool
  * or command may read or write, the host's call. `close` stops watching the Volume.
+ *
+ * `read` is for a reader that only looks: the bytes of the regular file at `path`, at most
+ * `maxBytes` of them, and where the file is once its symlinks are resolved. It rejects a
+ * path that is denied or climbs above the root, itself or through a link (`confined`).
  */
 export function volumeEnv(
 	volume: Volume,
 	deny: readonly string[] = []
 ): {
 	at(cwd: string): ExecutionEnv
+	read(path: string, maxBytes: number): Promise<{ at: string; bytes: Uint8Array }>
 	close(): Promise<void>
 } {
 	// Both halves go through this one adapter, so a denied path is denied to both alike.
@@ -257,7 +263,23 @@ export function volumeEnv(
 		}
 		return env
 	}
-	return { at, close: () => fs.close() }
+	const read = async (path: string, maxBytes: number) => {
+		const at = await confined(volume, deny, path).catch(() => {
+			throw new Error(`${path} is outside what may be read.`)
+		})
+		const found = await volume.lstat(at).catch(() => undefined)
+		if (found?.type !== FileType.Regular) throw new Error(`${at} is not a file.`)
+		if (found.size > maxBytes) throw new Error(`${at} is larger than ${maxBytes} bytes.`)
+		const bytes = await fs.readFileBuffer(at)
+		// The Volume reads by path, so a link put in the way since the check would have been
+		// followed. Hand the bytes over only when the path still leads to the file checked.
+		const still = await confined(volume, deny, at).catch(() => undefined)
+		const now = await volume.lstat(at).catch(() => undefined)
+		if (still !== at || now?.ino !== found.ino || bytes.length > maxBytes)
+			throw new Error(`${at} changed while it was read.`)
+		return { at, bytes }
+	}
+	return { at, read, close: () => fs.close() }
 }
 
 /** Whether `output` is past either spill threshold, counting a last unterminated line. */
