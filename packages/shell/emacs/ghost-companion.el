@@ -14,7 +14,8 @@
 ;;                           buffer, in the selected conversation; again
 ;;                           to dismiss it.  Summoning calls no model.
 ;;   `ghost-companion-look'  invite it to look now at the region, else at
-;;                           the lines around point, unsaved text and all.
+;;                           the lines around point, unsaved text and all,
+;;                           with the activity not sent yet.
 ;;
 ;; A look is a `ghost observe' of the excerpt: activity, not a question.
 ;; The ghost may make a remark, which `*ghost*' shows as an ordinary answer
@@ -24,36 +25,164 @@
 ;; conversation, is looked at.  A switch of agent, workspace or KB dismisses the
 ;; companion; a look already sent stays with the conversation it was sent
 ;; to.  See packages/ghost/COMPANION.md.
+;;
+;; While it is summoned, the sources in `ghost-companion-sources' report
+;; activity in the project, which goes to the ghost in batches: what the
+;; sources said, and the net change to each file edited since the ghost
+;; last saw it.  A source listed as `observe' may cause a batch; one listed
+;; as `context' only adds to it.  Out of the box none may cause one, so
+;; nothing is sent without a look.  A batch waits
+;; `ghost-companion-observation-window' seconds from its first activity,
+;; and for `ghost-companion-quiet-period' seconds without input.
+;;
+;; A source of your own is a function that takes a callback, subscribes
+;; to something, and returns a function that unsubscribes.  This one
+;; reports each command that ends in Eshell, with its exit status:
+;;
+;;   (defun my-eshell-source (emit)
+;;     (let* ((command nil)
+;;            (keep (lambda ()
+;;                    (setq command (string-trim
+;;                                   (buffer-substring-no-properties
+;;                                    eshell-last-input-start
+;;                                    eshell-last-input-end)))))
+;;            (report (lambda ()
+;;                      (when command
+;;                        (funcall emit default-directory
+;;                                 (format "$ %s\nexit status %d"
+;;                                         command eshell-last-command-status))
+;;                        (setq command nil)))))
+;;       (add-hook 'eshell-pre-command-hook keep)
+;;       (add-hook 'eshell-post-command-hook report)
+;;       (lambda ()
+;;         (remove-hook 'eshell-pre-command-hook keep)
+;;         (remove-hook 'eshell-post-command-hook report))))
+;;
+;;   (ghost-companion-register-source 'eshell-command #'my-eshell-source)
+;;   (setf (alist-get 'eshell-command ghost-companion-sources) 'observe)
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'ghost)
+
+(defcustom ghost-companion-sources '((buffer-edit . context))
+  "The sources that report activity while the ghost is summoned.
+An alist of (NAME . MODE).  With MODE `observe', what the source reports
+may be sent: the pending activity goes as one batch once
+`ghost-companion-observation-window' and `ghost-companion-quiet-period'
+allow.  With MODE `context', it starts the window and adds to a batch,
+and never causes one.  A source left out is off: it is not started, and
+what it reports is ignored.
+
+Built in are `buffer-edit', edits to the files of the project, and
+`file-saved', saves of them; `ghost-companion-register-source' adds
+others.  Neither says anything itself: every batch has the net change to
+the files edited, whichever source caused it.  A source added here
+starts at the next summon."
+  :type '(alist :key-type symbol
+                :value-type (choice (const context) (const observe)))
+  :group 'ghost)
+
+(defcustom ghost-companion-observation-window 10
+  "Seconds a batch collects activity, from the first, before it may be sent."
+  :type 'number
+  :group 'ghost)
+
+(defcustom ghost-companion-quiet-period 3
+  "Seconds without input in Emacs before a batch may be sent.
+It runs beside `ghost-companion-observation-window', not after it."
+  :type 'number
+  :group 'ghost)
 
 (defconst ghost-companion--around 20
   "Lines before and after point a look takes without a region.")
 
 (defconst ghost-companion--limit 16000
-  "Characters of the excerpt a look sends at most; the rest is omitted.")
+  "Characters of a batch each of its parts holds at most.
+The parts are the excerpt of a look, the events and the changes; what
+is over is omitted, and said to be.")
+
+(defconst ghost-companion--event-limit 4000
+  "Characters of one event that are kept; the rest is omitted.")
+
+(defconst ghost-companion--event-count 20
+  "Pending events that are kept; older ones are omitted.")
+
+(defconst ghost-companion--baseline-limit 200000
+  "Characters of a file a baseline holds at most; a longer file has none.")
+
+(defconst ghost-companion--retry-delay 5
+  "Seconds before a batch that may or may not have arrived is sent again.")
+
+(defvar ghost-companion--starters nil
+  "The registered sources, as (NAME . STARTER).")
+
+(defvar ghost-companion--running nil
+  "The started sources, as (NAME . STOP), STOP the function its starter returned.")
 
 (defvar ghost-companion--session nil
   "The summoned companion as (SELECTION), or nil when dismissed.
-Each summon makes a new list.  A look keeps the list it was sent from,
-and its outcome is dropped when this is no longer that list.")
+Each summon makes a new list, which the callback of a source keeps:
+what it reports after another summon is dropped.")
+
+(defvar ghost-companion--files nil
+  "The files of the session, a hash table from file name to its entry.
+The entry is a `ghost-companion--file', or `other' for a file that is
+not followed.  A reset of the session makes a new table.  A batch keeps
+the table it was made from, and its outcome is dropped when this is no
+longer that table.")
+
+(defvar ghost-companion--since nil
+  "What the first diff of a file is since: \"summon\", or a reset.")
+
+(defvar ghost-companion--began nil
+  "When the companion was summoned, or the session last seen to be reset.")
+
+(defvar ghost-companion--origin nil
+  "The origin of the last event found to be in the project.")
+
+(defvar ghost-companion--events nil
+  "The pending events that say something, newest first.
+Each is (NAME ORIGIN TEXT COUNT), COUNT how often it came in a row.")
+
+(defvar ghost-companion--omitted 0
+  "How many pending events were dropped to keep within the bounds.")
+
+(defvar ghost-companion--start nil
+  "When the first pending activity came, or nil without any.")
+
+(defvar ghost-companion--eligible nil
+  "Non-nil when a source listed as `observe' reported pending activity.")
+
+(defvar ghost-companion--timer nil
+  "The timer that sends the pending activity when it may go, or nil.")
 
 (defvar ghost-companion--process nil
-  "The `ghost observe' process of the look in flight, or nil.")
+  "The `ghost observe' process of the batch in flight, or nil.")
+
+(defvar ghost-companion--retry nil
+  "The timer that sends a batch again, or nil.")
+
+(cl-defstruct (ghost-companion--file (:constructor ghost-companion--file-create)
+                                     (:copier nil))
+  "A followed file.
+TEXT is its baseline, the text the ghost last saw, or the text before
+the first change; nil for a file too long to keep.  SINCE says which.
+CHANGED is where it last changed since the baseline, in BUFFER, or nil."
+  text since buffer changed)
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
   "Summon the ghost to the project of the current buffer, or dismiss it.
 It stays with the selection `*ghost*' shows, its agent, workspace and
 KB; switching to another dismisses it.  Summoning calls no model:
-`ghost-companion-look' invites a look."
+`ghost-companion-look' invites a look, and the sources listed as
+`observe' in `ghost-companion-sources' send what they report."
   :global t
   :group 'ghost
   :lighter " Companion"
-  (remove-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
-  (setq ghost-companion--session nil ghost-companion--process nil)
+  (ghost-companion--end)
   (when ghost-companion-mode
     (condition-case err
         (progn
@@ -61,11 +190,43 @@ KB; switching to another dismisses it.  Summoning calls no model:
           (when (file-remote-p default-directory)
             (user-error "Summon the ghost from a local buffer"))
           (ghost--select)
-          (setq ghost-companion--session (list ghost--selection))
-          (add-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
+          (ghost-companion--begin)
           (message "Ghost companion: %s" (ghost--selection-label)))
       (error (setq ghost-companion-mode nil)
+             (ghost-companion--end)
              (signal (car err) (cdr err))))))
+
+(defun ghost-companion--begin ()
+  "Follow the project of `ghost--selection', and start its sources."
+  (setq ghost-companion--session (list ghost--selection))
+  (ghost-companion--forget "summon")
+  (add-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
+  (add-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
+  (add-hook 'before-change-functions #'ghost-companion--before-change)
+  (ghost-companion--sync-sources))
+
+(defun ghost-companion--end ()
+  "Stop the sources, and drop what the companion collected.
+A batch in flight stays with the conversation it was sent to."
+  (remove-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
+  (remove-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
+  (remove-hook 'before-change-functions #'ghost-companion--before-change)
+  (setq ghost-companion--session nil ghost-companion--process nil)
+  (ghost-companion--sync-sources)
+  (ghost-companion--forget nil)
+  (setq ghost-companion--files nil))
+
+(defun ghost-companion--forget (since)
+  "Drop the unsent activity and every baseline; first diffs are since SINCE."
+  (dolist (timer (list ghost-companion--timer ghost-companion--retry))
+    (when timer (cancel-timer timer)))
+  (setq ghost-companion--timer nil ghost-companion--retry nil
+        ghost-companion--events nil ghost-companion--omitted 0
+        ghost-companion--start nil ghost-companion--eligible nil
+        ghost-companion--origin nil
+        ghost-companion--files (make-hash-table :test #'equal)
+        ghost-companion--since since
+        ghost-companion--began (current-time)))
 
 (defun ghost-companion--selection-changed ()
   "Dismiss the companion when `*ghost*' shows another selection than its own."
@@ -74,32 +235,130 @@ KB; switching to another dismisses it.  Summoning calls no model:
     (message "Ghost companion dismissed: Ghost switched to %s"
              (ghost--selection-label))))
 
-;;;###autoload
-(defun ghost-companion-look ()
-  "Invite the summoned ghost to look at the region, else around point.
-The excerpt goes as an observation, not a question: the ghost may
-remark on it in `*ghost*', or stay silent."
-  (interactive)
-  (unless ghost-companion-mode
-    (user-error "Summon the ghost first with `ghost-companion-mode'"))
-  (unless (ghost-companion--source-p)
-    (user-error "Not a file of the summoned project, %s"
-                (alist-get 'root (car ghost-companion--session))))
-  ;; Where `ghost-ask' from here would go, so "Why?" can follow a remark:
-  ;; a nested project, or an agent or KB set since, names another.
-  (unless (equal (ghost--resolve) (car ghost-companion--session))
-    (user-error "Ghost answers this buffer in another conversation; summon it here"))
-  (when (process-live-p ghost-companion--process)
-    (user-error "The ghost is still looking"))
-  (if (ghost-companion--busy-p)
-      (ghost-companion--busy)
-    (let ((session ghost-companion--session)
-          (text (ghost-companion--batch))
-          (dir (ghost--local-dir (file-name-directory (buffer-file-name)))))
-      (deactivate-mark)
-      (ghost-companion--send session text dir))))
+(defun ghost-companion--snapshot (transcript)
+  "Forget what the ghost saw when TRANSCRIPT has a reset of its session since.
+The new session knows of no earlier batch."
+  (when (seq-some (lambda (entry)
+                    (let-alist entry
+                      (and (equal .kind "reset") .at
+                           (ignore-errors
+                             (time-less-p ghost-companion--began
+                                          (encode-time (iso8601-parse .at t)))))))
+                  (alist-get 'entries transcript))
+    (ghost-companion--forget "the session was reset")))
 
-(defun ghost-companion--source-p ()
+;;;; Sources
+
+(defun ghost-companion-register-source (name starter)
+  "Register STARTER as the source NAME, a symbol.
+Registering starts nothing: list NAME in `ghost-companion-sources' and
+summon the ghost.  STARTER is then called with one argument, EMIT, and
+subscribes to what it reports.  It returns a function that unsubscribes,
+called once without arguments when the ghost is dismissed or NAME is no
+longer listed.
+
+Call (EMIT ORIGIN) or (EMIT ORIGIN TEXT) for each event.  ORIGIN is the
+file or directory where it happened: an event from outside the summoned
+project is ignored, as is one that comes after the unsubscribing.  TEXT
+says what happened, a command with its status and output say, for the
+ghost to read; keep it short, as only its first part is kept when it is
+long.  Without TEXT the event only counts as activity.  The source need
+not know when a batch is sent, nor to whom."
+  (setf (alist-get name ghost-companion--starters) starter))
+
+(defun ghost-companion--sync-sources ()
+  "Start the sources `ghost-companion-sources' lists, and stop the others.
+Without a summoned companion, stop them all."
+  (let ((session ghost-companion--session) running stopped)
+    (pcase-dolist (`(,name . ,stop) ghost-companion--running)
+      (if (and session (alist-get name ghost-companion-sources))
+          (push (cons name stop) running)
+        (push stop stopped)))
+    ;; Before any is called, so that none is called twice.
+    (setq ghost-companion--running running)
+    (dolist (stop stopped)
+      (when (functionp stop)
+        (with-demoted-errors "ghost: %S" (funcall stop))))
+    (when session
+      (pcase-dolist (`(,name . ,mode) ghost-companion-sources)
+        (when-let* ((starter (and mode
+                                  (not (assq name ghost-companion--running))
+                                  (alist-get name ghost-companion--starters))))
+          (with-demoted-errors "ghost: %S"
+            (push (cons name
+                        (funcall starter
+                                 (lambda (origin &optional text)
+                                   (ghost-companion--emit session name origin text))))
+                  ghost-companion--running)))))))
+
+(defun ghost-companion--emit (session name origin text)
+  "Take an event of the source NAME, started in SESSION: TEXT, at ORIGIN."
+  (when (eq session ghost-companion--session)
+    (let ((mode (alist-get name ghost-companion-sources)))
+      (cond
+       ((not mode) (ghost-companion--sync-sources))
+       ((ghost-companion--within-p origin)
+        (when (and (stringp text) (not (string-blank-p text)))
+          (let ((text (ghost-companion--cut (string-trim text)
+                                            ghost-companion--event-limit))
+                (last (car ghost-companion--events)))
+            (if (equal (take 3 last) (list name origin text))
+                (cl-incf (nth 3 last))
+              (push (list name origin text 1) ghost-companion--events)
+              (ghost-companion--bound))))
+        (unless ghost-companion--start
+          (setq ghost-companion--start (ghost-companion--now)))
+        (when (eq mode 'observe) (setq ghost-companion--eligible t))
+        ;; A timer already set is not too late: more activity never
+        ;; brings a batch forward.
+        (unless ghost-companion--timer (ghost-companion--schedule)))))))
+
+(defun ghost-companion--within-p (origin)
+  "Non-nil when ORIGIN, a file or directory, is local and in the summoned project."
+  (and (stringp origin)
+       ;; Edits come from one file, keystroke after keystroke.
+       (or (equal origin ghost-companion--origin)
+           (and (not (file-remote-p origin))
+                (file-in-directory-p origin
+                                     (alist-get 'root (car ghost-companion--session)))
+                (setq ghost-companion--origin origin)))))
+
+(defun ghost-companion--bound ()
+  "Drop the oldest pending events beyond the bounds, and count them."
+  (let ((size 0) (count 0) kept)
+    (while (and ghost-companion--events
+                (<= (cl-incf count) ghost-companion--event-count)
+                (<= (cl-incf size (length (nth 2 (car ghost-companion--events))))
+                    ghost-companion--limit))
+      (push (pop ghost-companion--events) kept))
+    (dolist (event ghost-companion--events)
+      (cl-incf ghost-companion--omitted (nth 3 event)))
+    (setq ghost-companion--events (nreverse kept))))
+
+(defun ghost-companion--buffer-edit (emit)
+  "Report the edits to followed files to EMIT: the source `buffer-edit'."
+  (let ((report (lambda (&rest _)
+                  ;; An error in a change hook empties the hook.
+                  (ignore-errors
+                    (when (ghost-companion--entry)
+                      (funcall emit buffer-file-name))))))
+    (add-hook 'after-change-functions report)
+    (lambda () (remove-hook 'after-change-functions report))))
+
+(defun ghost-companion--file-saved (emit)
+  "Report the saves of followed files to EMIT: the source `file-saved'."
+  (let ((report (lambda ()
+                  (when (ghost-companion--entry)
+                    (funcall emit buffer-file-name)))))
+    (add-hook 'after-save-hook report)
+    (lambda () (remove-hook 'after-save-hook report))))
+
+(ghost-companion-register-source 'buffer-edit #'ghost-companion--buffer-edit)
+(ghost-companion-register-source 'file-saved #'ghost-companion--file-saved)
+
+;;;; Files and their changes
+
+(defun ghost-companion--project-file-p ()
   "Non-nil when the current buffer visits a local file of the summoned project."
   (let ((file (buffer-file-name))
         (root (alist-get 'root (car ghost-companion--session))))
@@ -107,12 +366,224 @@ remark on it in `*ghost*', or stay silent."
          (not (file-remote-p file))
          (file-in-directory-p file root))))
 
-(defun ghost-companion--batch ()
-  "Where the look was invited, and the region or the lines around point.
+(defun ghost-companion--here-p ()
+  "Non-nil when `ghost-ask' from this buffer would reach the summoned conversation.
+A nested project, or an agent or KB set since, names another."
+  ;; Resolving keeps the key of what it found, which is not selected here.
+  (let ((ghost--selection-key ghost--selection-key))
+    (equal (ghost--resolve) (car ghost-companion--session))))
+
+(defun ghost-companion--entry ()
+  "The entry of the file this buffer visits, or nil when it is not followed.
+The first call makes it, with the text of the buffer as its baseline:
+`ghost-companion--before-change' calls this before the first change."
+  (when-let* ((file buffer-file-name)
+              (files ghost-companion--files))
+    (let ((entry (or (gethash file files)
+                     (puthash file
+                              (if (and (ghost-companion--project-file-p)
+                                       (ignore-errors (ghost-companion--here-p)))
+                                  (ghost-companion--file-create
+                                   :text (and (<= (buffer-size) ghost-companion--baseline-limit)
+                                              (ghost-companion--text))
+                                   :since ghost-companion--since)
+                                'other)
+                              files))))
+      (and (ghost-companion--file-p entry) entry))))
+
+(defun ghost-companion--text ()
+  "The whole text of the current buffer."
+  (save-restriction
+    (widen)
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(defun ghost-companion--before-change (beg _end)
+  "Note that the followed file of this buffer changes at BEG."
+  ;; An error in a change hook empties the hook.
+  (ignore-errors
+    (when-let* ((entry (ghost-companion--entry)))
+      (setf (ghost-companion--file-buffer entry) (current-buffer)
+            (ghost-companion--file-changed entry) beg))))
+
+(defun ghost-companion--changes ()
+  "The net changes to the followed files, as (TEXT . REVISIONS).
+TEXT, nil without a change, says how each changed file differs from its
+baseline, in `ghost-companion--limit' characters.  REVISIONS has an
+\(ENTRY NEW TICK) for each file in TEXT: NEW is its text, the baseline
+once the ghost saw TEXT, and TICK tells whether it changed since."
+  (let ((left ghost-companion--limit) (later 0) changed parts revisions)
+    (maphash (lambda (file entry)
+               (when (and (ghost-companion--file-p entry)
+                          (ghost-companion--file-changed entry)
+                          (buffer-live-p (ghost-companion--file-buffer entry)))
+                 (push (cons file entry) changed)))
+             ghost-companion--files)
+    (pcase-dolist (`(,file . ,entry) (sort changed (lambda (a b) (string< (car a) (car b)))))
+      (with-current-buffer (ghost-companion--file-buffer entry)
+        (let* ((old (ghost-companion--file-text entry))
+               (new (and old (ghost-companion--text))))
+          (cond
+           ;; Undone, or typed back.
+           ((and old (string= old new))
+            (setf (ghost-companion--file-changed entry) nil))
+           ((<= left 0) (cl-incf later))
+           (t (let ((part (ghost-companion--change file entry new left)))
+                (setq left (- left (length part)))
+                (push part parts)
+                (push (list entry new (buffer-chars-modified-tick)) revisions)))))))
+    (when (> later 0)
+      (push (format "[Omitted: the changes to %d more files.]\n" later) parts))
+    (cons (and parts (string-join (nreverse parts) "\n")) revisions)))
+
+(defun ghost-companion--change (file entry new limit)
+  "How FILE, of ENTRY and this buffer, changed, in about LIMIT characters.
+A diff from its baseline to NEW, its text; else the lines around the
+latest change."
+  (let* ((where (ghost--where file))
+         (unsaved (if (buffer-modified-p) ", with changes not yet saved" ""))
+         (diff (and new (ghost-companion--diff (ghost-companion--file-text entry) new))))
+    (if diff
+        (format "%s changed since %s%s:\n\n%s"
+                where (ghost-companion--file-since entry) unsaved
+                (ghost-companion--block (ghost-companion--cut diff limit) "diff"))
+      (format "%s changed%s.  No diff, as %s: the text around the latest change.\n\n%s"
+              where unsaved
+              (if new "`diff' did not run" "the file is too long to keep a copy of")
+              (save-excursion
+                (save-restriction
+                  (widen)
+                  (goto-char (min (ghost-companion--file-changed entry) (point-max)))
+                  (ghost-companion--lines nil)))))))
+
+(defun ghost-companion--diff (old new)
+  "The unified diff from the text OLD to NEW, without its header.
+Nil when `diff' cannot make one."
+  (let ((default-directory temporary-file-directory)
+        (coding-system-for-read 'utf-8-emacs-unix)
+        (coding-system-for-write 'utf-8-emacs-unix)
+        (from (make-temp-file "ghost-old"))
+        (to (make-temp-file "ghost-new")))
+    (unwind-protect
+        (with-temp-buffer
+          (write-region old nil from nil 'silent)
+          (write-region new nil to nil 'silent)
+          (when (eql 1 (ignore-errors (call-process "diff" nil t nil "-U3" from to)))
+            (goto-char (point-min))
+            ;; Two lines that name the temporary files.
+            (forward-line 2)
+            (buffer-substring (point) (point-max))))
+      (delete-file from)
+      (delete-file to))))
+
+(defun ghost-companion--cut (text limit)
+  "TEXT, or its first LIMIT characters to the end of a line, and what is left out."
+  (if (<= (length text) limit)
+      text
+    (let* ((newline (cl-position ?\n text :end limit :from-end t))
+           (end (if newline (1+ newline) limit)))
+      (format "%s%s[Omitted: %d more characters.]"
+              (substring text 0 end) (if newline "" "\n") (- (length text) end)))))
+
+(defun ghost-companion--block (text &optional lang)
+  "TEXT in a code fence that nothing in it closes, as LANG."
+  (let ((fence (ghost--fence text)))
+    (format "%s%s\n%s\n%s\n" fence (or lang "") (string-trim-right text "\n") fence)))
+
+(defun ghost-companion--advance (revisions)
+  "Make REVISIONS, which the ghost saw, the baselines of their files."
+  (pcase-dolist (`(,entry ,text ,tick) revisions)
+    (when text
+      (setf (ghost-companion--file-text entry) text
+            (ghost-companion--file-since entry) "the last observation"))
+    (let ((buffer (ghost-companion--file-buffer entry)))
+      (when (and (buffer-live-p buffer)
+                 (eql tick (buffer-chars-modified-tick buffer)))
+        (setf (ghost-companion--file-changed entry) nil)))))
+
+;;;; When to send
+
+(defun ghost-companion--now ()
+  "The time, in seconds."
+  (float-time))
+
+(defun ghost-companion--idle ()
+  "Seconds since the user's last input in Emacs."
+  (float-time (or (current-idle-time) 0)))
+
+(defun ghost-companion--busy-p ()
+  "Non-nil while an ask from Emacs is out or the ghost is busy."
+  (or (> ghost--asks 0) (alist-get 'busy ghost--status)))
+
+(defun ghost-companion--out-p ()
+  "Non-nil while a batch is in flight, or waits to be sent again."
+  (or (process-live-p ghost-companion--process) ghost-companion--retry))
+
+(defun ghost-companion--wait ()
+  "Seconds until the pending activity may be sent; 0 when it may go now.
+The window and the quiet period run side by side.  An ask goes first:
+while the ghost is busy, look again a quiet period later."
+  (max 0
+       (- (+ (or ghost-companion--start 0) ghost-companion-observation-window)
+          (ghost-companion--now))
+       (- ghost-companion-quiet-period (ghost-companion--idle))
+       (if (ghost-companion--busy-p) (max 1 ghost-companion-quiet-period) 0)))
+
+(defun ghost-companion--schedule ()
+  "Set the timer for when the pending activity may be sent, if it may be.
+Not while a batch is out: its end sets the timer for the next."
+  (when ghost-companion--timer (cancel-timer ghost-companion--timer))
+  (setq ghost-companion--timer
+        (and ghost-companion--eligible
+             (not (ghost-companion--out-p))
+             (run-at-time (ghost-companion--wait) nil #'ghost-companion--tick))))
+
+(defun ghost-companion--tick ()
+  "Send the pending activity when it may go now, else wait on."
+  (setq ghost-companion--timer nil)
+  (if (and ghost-companion--eligible
+           (not (ghost-companion--out-p))
+           (<= (ghost-companion--wait) 0))
+      (ghost-companion--flush)
+    (ghost-companion--schedule)))
+
+;;;; Sending
+
+;;;###autoload
+(defun ghost-companion-look ()
+  "Invite the summoned ghost to look at the region, else around point.
+The excerpt goes now as an observation, not a question, with the
+activity not sent yet: the ghost may remark on it in `*ghost*', or stay
+silent."
+  (interactive)
+  (unless ghost-companion-mode
+    (user-error "Summon the ghost first with `ghost-companion-mode'"))
+  (unless (ghost-companion--project-file-p)
+    (user-error "Not a file of the summoned project, %s"
+                (alist-get 'root (car ghost-companion--session))))
+  ;; So that "Why?" can follow a remark.
+  (unless (ghost-companion--here-p)
+    (user-error "Ghost answers this buffer in another conversation; summon it here"))
+  (when (ghost-companion--out-p)
+    (user-error "The ghost is still looking"))
+  (if (ghost-companion--busy-p)
+      (ghost-companion--busy)
+    (let ((look (ghost-companion--excerpt))
+          (dir (ghost--local-dir (file-name-directory (buffer-file-name)))))
+      (deactivate-mark)
+      (ghost-companion--flush look dir))))
+
+(defun ghost-companion--excerpt ()
+  "Where the look was invited, and the region or the lines around point."
+  (concat "The user invited a look in Emacs.  " (ghost-context) "\n\n"
+          (when (buffer-modified-p)
+            "The excerpt is the buffer's text, with changes not yet saved.\n\n")
+          (ghost-companion--lines (use-region-p))))
+
+(defun ghost-companion--lines (region)
+  "The region when REGION, else the lines around point, under their file.
 At most `ghost-companion--limit' characters of them, with a note of
 what is left out: the end of a region, or what lies farthest from point."
-  (let* ((region (use-region-p))
-         (beg (if region
+  (let* ((beg (if region
                   (region-beginning)
                 (save-excursion (forward-line (- ghost-companion--around)) (point))))
          (end (if region
@@ -137,10 +608,7 @@ what is left out: the end of a region, or what lies farthest from point."
                 end (save-excursion
                       (goto-char to)
                       (if (or (eolp) (< (pos-eol 0) eol)) to (pos-eol 0)))))))
-    (concat "The user invited a look in Emacs.  " (ghost-context) "\n\n"
-            (when (buffer-modified-p)
-              "The excerpt is the buffer's text, with changes not yet saved.\n\n")
-            (cdr (ghost--region-context beg end))
+    (concat (cdr (ghost--region-context beg end))
             (when cut
               (if region
                   (format "\n[Omitted: the rest of the region, after line %d.]\n"
@@ -148,34 +616,73 @@ what is left out: the end of a region, or what lies farthest from point."
                 (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
                         ghost-companion--limit))))))
 
-(defun ghost-companion--busy-p ()
-  "Non-nil while an ask from Emacs is out or the ghost is busy."
-  (or (> ghost--asks 0) (alist-get 'busy ghost--status)))
+(defun ghost-companion--activity ()
+  "The pending events, oldest first, or nil without one."
+  (when ghost-companion--events
+    (concat "Activity in Emacs, oldest first:\n\n"
+            (when (> ghost-companion--omitted 0)
+              (format "[Omitted: %d earlier events.]\n\n" ghost-companion--omitted))
+            (mapconcat (pcase-lambda (`(,name ,origin ,text ,count))
+                         (format "%s, at %s%s:\n\n%s"
+                                 name (ghost--where origin)
+                                 (if (> count 1) (format ", %d times alike" count) "")
+                                 (ghost-companion--block text)))
+                       (reverse ghost-companion--events)
+                       "\n"))))
 
-(defun ghost-companion--send (session text dir)
-  "Send TEXT from DIR in SESSION, with a watch to bring the remark.
+(defun ghost-companion--flush (&optional look dir)
+  "Send the pending activity and the net changes as one batch, from DIR.
+LOOK, the excerpt of an invited look, comes first.  Without anything to
+say, as after edits that were undone, nothing is sent.  The batch takes
+the pending activity with it: what comes now is of the next."
+  (unless ghost-companion--session
+    (user-error "The ghost companion was dismissed; nothing was sent"))
+  (when ghost-companion--timer (cancel-timer ghost-companion--timer))
+  (let* ((changes (ghost-companion--changes))
+         (parts (delq nil (list look (ghost-companion--activity) (car changes))))
+         (batch (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
+                      :text (string-join parts "\n")
+                      :dir (or dir (alist-get 'root (car ghost-companion--session)))
+                      :selection (car ghost-companion--session)
+                      :files ghost-companion--files
+                      :look (and look t)
+                      :events ghost-companion--events
+                      :omitted ghost-companion--omitted
+                      :eligible ghost-companion--eligible
+                      :revisions (cdr changes)
+                      :retried nil)))
+    (setq ghost-companion--timer nil
+          ghost-companion--events nil ghost-companion--omitted 0
+          ghost-companion--start nil ghost-companion--eligible nil)
+    (when parts (ghost-companion--send batch))))
+
+(defun ghost-companion--send (batch)
+  "Send BATCH, with a watch to bring the remark.
 The remark is an ordinary answer: one the watch brings live while
 `*ghost*' is hidden is marked unseen; one already written when a watch
 it started connects is in its snapshot, unmarked, as any answer there."
-  (condition-case err
-      (ghost--ensure-watch)
-    (file-error (ghost-companion--unavailable err) (setq session nil)))
-  ;; Hooks ran since the look was checked, of `ghost-context', the mark
-  ;; and a new `*ghost*'; one may have dismissed the companion or
-  ;; switched the selection.
-  (cond ((null session))
-        ((not (eq session ghost-companion--session))
-         (user-error "The ghost companion was dismissed; nothing was sent"))
-        (t (ghost-companion--observe session text dir))))
+  (when (condition-case err
+            (progn (ghost--ensure-watch) t)
+          (file-error (ghost-companion--unavailable err) nil))
+    ;; Hooks ran since the batch was made, of `ghost-context', the mark
+    ;; and a new `*ghost*'; one may have dismissed the companion or
+    ;; switched the selection.
+    (if (eq (plist-get batch :files) ghost-companion--files)
+        (ghost-companion--observe batch)
+      (when (plist-get batch :look)
+        (user-error "The ghost companion was dismissed; nothing was sent")))))
 
-(defun ghost-companion--observe (session text dir)
-  "Send TEXT with `ghost observe' from DIR in the selection of SESSION."
-  (let* ((default-directory dir)
-         (process-environment (ghost--environment (car session)))
+(defun ghost-companion--observe (batch)
+  "Send BATCH with `ghost observe', under its ID, in its selection.
+Sent again under that ID, the ghost still observes it once.  Return the
+process, or nil when the CLI could not run."
+  (let* ((default-directory (plist-get batch :dir))
+         (process-environment (ghost--environment (plist-get batch :selection)))
          (proc (condition-case err
                    (make-process
                     :name "ghost-observe"
-                    :command (list ghost-program "observe" "--json")
+                    :command (list ghost-program "observe" "--json"
+                                   "--id" (plist-get batch :id))
                     :connection-type 'pipe
                     :coding 'utf-8
                     :noquery t
@@ -185,13 +692,14 @@ it started connects is in its snapshot, unmarked, as any answer there."
                     :sentinel #'ghost-companion--ended)
                  (file-error (ghost-companion--unavailable err) nil))))
     (when proc
-      (process-put proc 'ghost-companion session)
+      (process-put proc 'ghost-companion batch)
       (setq ghost-companion--process proc)
-      (process-send-string proc text)
+      (process-send-string proc (plist-get batch :text))
       (process-send-eof proc)
       ;; Keep a hidden watch for the remark until the ghost says it is
       ;; busy, which keeps it from then on.
-      (ghost--arm-idle))))
+      (ghost--arm-idle))
+    proc))
 
 (defun ghost-companion--unavailable (err)
   "Say the ghost CLI could not run, as ERR says."
@@ -205,30 +713,63 @@ it started connects is in its snapshot, unmarked, as any answer there."
     (process-put proc 'ghost-stderr (string-remove-prefix "ghost: " line))))
 
 (defun ghost-companion--ended (proc _event)
-  "Report how the look PROC ended, unless its companion was dismissed since."
+  "Take the outcome of the batch PROC sent, unless it was forgotten since.
+Then the activity that came meanwhile may go."
   (unless (process-live-p proc)
     (when (eq proc ghost-companion--process)
       (setq ghost-companion--process nil))
-    (when (eq (process-get proc 'ghost-companion) ghost-companion--session)
-      (ghost-companion--report proc))))
+    (let ((batch (process-get proc 'ghost-companion)))
+      (when (eq (plist-get batch :files) ghost-companion--files)
+        (ghost-companion--settle batch proc)))
+    (when ghost-companion--session (ghost-companion--schedule))))
 
-(defun ghost-companion--report (proc)
-  "Say how the look PROC ended: silence, busy, a failure or an old CLI.
-A remark says nothing here: `*ghost*' shows it from the watch."
-  (let-alist (process-get proc 'ghost-reply)
-    (pcase .type
-      ("observed"
-       (pcase .status
-         ("remark")
-         ("silent" (message "ghost: looked, nothing to say"))
-         ("busy" (ghost-companion--busy))
-         (_ (message "ghost: the look failed: %s: %s" .failure.kind .failure.message))))
-      ("error" (message "ghost: the look failed: %s" .message))
-      (_ (message "ghost: %s"
-                  (if (eql (process-exit-status proc) 2)
-                      (format "%s cannot observe; upgrade the ghost CLI" ghost-program)
-                    (format "the look failed: %s"
-                            (or (process-get proc 'ghost-stderr) "no answer"))))))))
+(defun ghost-companion--settle (batch proc)
+  "Take how BATCH ended, sent by PROC: seen, turned away, failed or unknown.
+The ghost saw one it remarked on or met with silence: only then are its
+revisions the baselines.  A remark says nothing here: `*ghost*' shows
+it from the watch.  Only a look says silence or busy."
+  (let ((look (plist-get batch :look))
+        (exit (process-exit-status proc)))
+    (let-alist (process-get proc 'ghost-reply)
+      (pcase (and (equal .type "observed") .status)
+        ((or "remark" "silent")
+         (ghost-companion--advance (plist-get batch :revisions))
+         (when (and look (equal .status "silent"))
+           (message "ghost: looked, nothing to say")))
+        ("busy"
+         (ghost-companion--keep batch)
+         (when look (ghost-companion--busy)))
+        ("failed"
+         (message "ghost: the look failed: %s: %s" .failure.kind .failure.message))
+        ;; The CLI refused it, and sent nothing.
+        ((guard (eql exit 2))
+         (message "ghost: %s"
+                  (if .message
+                      (format "the look failed: %s" .message)
+                    (format "%s cannot observe; upgrade the ghost CLI" ghost-program))))
+        ;; It may have arrived: under its ID, the ghost tells.
+        ((guard (not (plist-get batch :retried)))
+         (setq ghost-companion--retry
+               (run-at-time ghost-companion--retry-delay nil #'ghost-companion--resend
+                            (plist-put batch :retried t))))
+        (_ (message "ghost: the look failed: %s"
+                    (or .message (process-get proc 'ghost-stderr) "no answer")))))))
+
+(defun ghost-companion--resend (batch)
+  "Send BATCH once more."
+  (setq ghost-companion--retry nil)
+  (unless (ghost-companion--observe batch)
+    (ghost-companion--schedule)))
+
+(defun ghost-companion--keep (batch)
+  "Keep the events of BATCH, which the ghost turned away, for the next.
+Its window starts again, so the ghost is not asked more often than that."
+  (setq ghost-companion--events (append ghost-companion--events (plist-get batch :events))
+        ghost-companion--omitted (+ ghost-companion--omitted (plist-get batch :omitted))
+        ghost-companion--eligible (or ghost-companion--eligible (plist-get batch :eligible)))
+  (when (or ghost-companion--events ghost-companion--eligible)
+    (setq ghost-companion--start (ghost-companion--now)))
+  (ghost-companion--bound))
 
 (defun ghost-companion--busy ()
   "Say the ghost was busy, so nothing was sent."

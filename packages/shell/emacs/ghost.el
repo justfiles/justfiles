@@ -289,6 +289,9 @@ Read from `ghost-clear-file' when the watch starts.")
   "Run when `*ghost*' switches to another selection, `ghost--selection'.
 It runs before the new watch starts, which may fail.")
 (defvar ghost--selection-key nil)
+(defvar ghost-snapshot-functions nil
+  "Run with the transcript of each snapshot the watch brings, once drawn.
+One comes as a watch connects, and after a reset or a compaction.")
 (defvar-local ghost--draft-selection nil)
 
 (defun ghost--workspace ()
@@ -1520,7 +1523,8 @@ nothing to show until its remark."
       ("snapshot"
        (setq ghost--status .status ghost--running nil
              ghost--turn (and (ghost--working-p) (list (current-time))))
-       (ghost--render-snapshot .transcript))
+       (ghost--render-snapshot .transcript)
+       (run-hook-with-args 'ghost-snapshot-functions .transcript))
       ("entry"
        (when (equal .entry.kind "tool")
          (setf (alist-get .entry.callId ghost--running nil t #'equal) nil))
