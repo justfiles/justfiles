@@ -1860,6 +1860,13 @@ for it."
             (funcall again (lambda () (compile "echo unseen"))))
           (funcall again (lambda () (with-current-buffer build (recompile))))
           (should (= (length ghost-companion--events) 2)))
+        (funcall again (lambda () (compile "echo apart")))
+        (funcall again (lambda () (with-current-buffer build (recompile))))
+        (should (= (length ghost-companion--events) 2))
+        ;; Another command given in the buffer of the build is no build
+        ;; run again: it is of the conversation of that buffer.
+        (funcall again (lambda () (with-current-buffer build (compile "echo fresh"))))
+        (should (= (length ghost-companion--events) 3))
         (kill-local-variable 'ghost-agent)
         ;; Nor is one told that is started where another home is set.
         (let ((home (file-name-as-directory (make-temp-file "ghost-home" t))))
@@ -1868,7 +1875,7 @@ for it."
                      (ghost-companion-test--build "echo away"))
             (kill-local-variable 'ghost-home)
             (delete-directory home t)))
-        (should (= (length ghost-companion--events) 2))
+        (should (= (length ghost-companion--events) 3))
         (funcall again (lambda () (compile "echo back")))
         (funcall again (lambda () (with-current-buffer build (recompile)))))
       ;; Nor is one started in Comint, where what is typed is in the
@@ -1877,6 +1884,7 @@ for it."
       (should (equal (mapcar (lambda (event) (take 3 event)) ghost-companion--events)
                      `((compilation-finished ,root "$ echo back\nfinished\nback\n")
                        (compilation-finished ,root "$ echo back\nfinished\nback\n")
+                       (compilation-finished ,root "$ echo fresh\nfinished\nfresh\n")
                        (compilation-finished ,root "$ echo apart\nfinished\napart\n")
                        (compilation-finished ,(expand-file-name "src/" root)
                                              "$ echo here\nfinished\nhere\n"))))
@@ -1997,6 +2005,42 @@ for it."
                        (concat "Activity in Emacs, oldest first:\n\n"
                                "compilation-finished, at /:\n\n"
                                "```\n$ echo seventh\nfinished\nseventh\n```\n")))))))
+
+(ert-deftest ghost-companion-test-two-diffs-share-the-room ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      ;; A long change is saved and built, and a short one follows: the
+      ;; first has more than half the room, which the second leaves.
+      (ghost-companion-test--type
+       0 (mapconcat (lambda (n) (format "long line %04d of the change\n" n))
+                    (number-sequence 1 400)))
+      (save-buffer 0)
+      (ghost-companion-test--build "true")
+      (ghost-companion-test--type 1 "more ")
+      (let ((batch (ghost-companion-test--deliver 12 :reply ghost-companion-test--silent)))
+        (should (string-search "As it was saved when the last compilation above started"
+                               batch))
+        (should (string-search "+long line 0400 of the change\n" batch))
+        (should (string-search "+more " batch))
+        (should-not (string-search "[Omitted" batch)))
+      ;; Two long ones have half each.
+      (ghost-companion-test--type
+       20 (mapconcat (lambda (n) (format "first line %04d of the change\n" n))
+                     (number-sequence 1 400)))
+      (save-buffer 0)
+      (ghost-companion-test--build "true")
+      (ghost-companion-test--type
+       21 (mapconcat (lambda (n) (format "second line %04d of the change\n" n))
+                     (number-sequence 1 400)))
+      (let ((batch (ghost-companion-test--deliver 32 :reply ghost-companion-test--silent))
+            (start 0)
+            (count 0))
+        (while (string-match "\\[Omitted: [0-9]+ more characters\\.\\]" batch start)
+          (setq start (match-end 0) count (1+ count)))
+        (should (= count 2))
+        (should (string-search "+first line 0200 of the change\n" batch))
+        (should (string-search "+second line 0200 of the change\n" batch))))))
 
 (ert-deftest ghost-companion-test-tells-apart-builds-that-overlap ()
   (ghost-companion-test--with

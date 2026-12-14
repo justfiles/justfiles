@@ -353,7 +353,9 @@ listed as `observe` as it comes.
   ends while that buffer is there, and only a build of the summoned
   conversation is told. Run again from its own buffer with `g`, a build
   stays of the conversation it was of, whoever is summoned by then:
-  after selecting another agent, start it once from a file. A buffer of
+  after selecting another agent, start it once from a file. Another
+  command given in that buffer is a build started there, not one run
+  again. A buffer of
   builds in which one started that the ghost did not see, as while
   dismissed, has forgotten whose its build was, and is then a buffer as
   any other to start one in. One that started before the summon, or
@@ -379,8 +381,10 @@ listed as `observe` as it comes.
   found. Where the last build of a batch found a file otherwise than it is
   now, as after an edit while it ran or with changes not saved, the file
   has two diffs: `As it was saved when the last compilation above
-  started`, then `As it is now, against that`. So has a file that is as
-  the ghost last saw it, when that build found it otherwise. For that the text is kept
+  started`, then `As it is now, against that`. The two share the room
+  one diff has: each half, and what the other leaves of its half. So has
+  a file that is as the ghost last saw it, when that build found it
+  otherwise. For that the text is kept
   too, one copy for each file, of the build that started last, within the
   4,000,000 characters of all copies. Any build that found a file
   otherwise than the batch shows it says so beneath its event, of the

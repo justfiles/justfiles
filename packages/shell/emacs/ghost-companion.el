@@ -530,11 +530,14 @@ It is of the conversation `ghost-ask' reaches from FROM, the buffer it
 is started in, with all that is set there: such a build may be of the
 file of that buffer alone.  Run again from its own buffer it stays of
 the conversation it was of, and FROM is nil.  That is forgotten when a
-build started here since that was not seen, as while dismissed: then
-this buffer is one as any other to start a build in."
+build started here since that was not seen, as while dismissed, and
+does not go for another command given here: then this buffer is one as
+any other to start a build in."
   (pcase-let* ((`(,from . ,last) ghost-companion--from)
                (`(,seen . ,kept) ghost-companion--started)
-               (again (and seen (eq from (current-buffer)) (eq last seen)))
+               ;; The same command, not another one given in this buffer.
+               (again (and seen (eq from (current-buffer)) (eq last seen)
+                           (equal compilation-arguments seen)))
                (from (cond (again nil)
                            ((buffer-live-p from) from)
                            (t (current-buffer))))
@@ -887,23 +890,27 @@ A diff from its baseline to NEW, its text; else the lines around the
 latest change.  THEN is its text as saved when the last build of the
 batch started: where that is neither, BUILT is non-nil and TEXT has two
 diffs, to what that build found and from there to NEW.  They are cut to
-`ghost-companion--limit' characters together.  Nil when there is
+`ghost-companion--limit' characters together: each has half of them, and
+what the other leaves of its half.  Nil when there is
 nothing to say: it is as the ghost last saw it, and so was THEN, or
 `diff' did not run."
   (let* ((where (ghost--where file))
          (unsaved (if (buffer-modified-p) ", with changes not yet saved" ""))
          (old (ghost-companion--file-text entry))
          (then (and old new then (not (string= then old)) (not (string= then new)) then))
-         (limit (if then (/ ghost-companion--limit 2) ghost-companion--limit))
          (diff (and old new (ghost-companion--diff old (or then new))))
          (since (and then diff (ghost-companion--diff then new)))
-         (block (lambda (diff)
-                  (ghost-companion--block (ghost-companion--cut diff limit) "diff"))))
+         (block (lambda (diff &optional other)
+                  (ghost-companion--block
+                   (ghost-companion--cut
+                    diff (max (/ ghost-companion--limit 2)
+                              (- ghost-companion--limit (length other))))
+                   "diff"))))
     (cond
      (since
       (cons (format "%s changed since %s.  As it was saved when the last compilation above started:\n\n%s\nAs it is now%s, against that:\n\n%s"
                     where (ghost-companion--file-since entry)
-                    (funcall block diff) unsaved (funcall block since))
+                    (funcall block diff since) unsaved (funcall block since diff))
             t))
      ((and diff (not then))
       (list (format "%s changed since %s%s:\n\n%s"
