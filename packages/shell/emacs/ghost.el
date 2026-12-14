@@ -49,6 +49,9 @@
 ;; In a graphical sidebar, asks use a temporary minibuffer-only child
 ;; frame under the transcript.  At full width the usual minibuffer fits.
 ;;
+;; ghost-companion.el, beside this file, summons the ghost to a project
+;; and invites it to look; see its commentary.
+;;
 ;; `ghost-define-command' defines commands that use the model as a function,
 ;; through `ghost quick': one completion outside the conversation, with the
 ;; command's prompt as the system prompt.  The answer is echoed, and kept in
@@ -282,6 +285,8 @@ Read from `ghost-clear-file' when the watch starts.")
 
 (defvar ghost--pinned nil)
 (defvar ghost--selection nil "Context of the current transcript.")
+(defvar ghost-selection-change-hook nil
+  "Run after `*ghost*' switched to another selection, `ghost--selection'.")
 (defvar ghost--selection-key nil)
 (defvar-local ghost--draft-selection nil)
 
@@ -344,7 +349,8 @@ Read from `ghost-clear-file' when the watch starts.")
           (remove-overlays)))
       (ghost--install-lighter)
       (when visible (ghost--ensure-watch))
-      (force-mode-line-update t))))
+      (force-mode-line-update t)
+      (run-hooks 'ghost-selection-change-hook))))
 
 (defun ghost--restore (selection)
   "Return to a draft's original SELECTION without changing the user's defaults."
@@ -647,10 +653,11 @@ Every ask carries it beside its text.  A method for a mode says more:
   (or (ghost--volume-path file)
       (format "%s (on this machine, outside the Volume)" (expand-file-name file))))
 
-(defun ghost--region-context ()
-  "The active region as (LABEL . TEXT): a header line and a fenced block."
-  (let* ((beg (region-beginning))
-         (end (region-end))
+(defun ghost--region-context (&optional beg end)
+  "The text from BEG to END, by default the region, as (LABEL . TEXT).
+TEXT is a header line and a fenced block."
+  (let* ((beg (or beg (region-beginning)))
+         (end (or end (region-end)))
          (file (buffer-file-name))
          (path (and file (ghost--volume-path file)))
          (name (cond (path path)

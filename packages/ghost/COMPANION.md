@@ -1,7 +1,8 @@
 # Ghost companion
 
 **Proposal, partly shipped:** [`ghost observe`](#ghost-observe) and the
-observation it makes; the Emacs companion is still proposed. Summon the selected Ghost to watch a project in
+observation it makes, and in Emacs [summoning and a manual look](#summon-and-look);
+sources and the timers that send without asking are still proposed. Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
 
@@ -131,6 +132,32 @@ must distinguish witnessed output from user decisions and preferences.
 - Use only the existing `*ghost*` sidebar. A remark appears there just like
   an answer to `ghost-ask`. Don't take focus or open a hidden sidebar on
   arrival; the remark is there when the user reopens `ghost-transcript`.
+
+### Summon and look
+
+Shipped in [ghost-companion.el](../shell/emacs/ghost-companion.el). Load it
+from the directory of ghost.el on `load-path`:
+
+```elisp
+(require 'ghost-companion)
+```
+
+- `ghost-companion-mode` summons from a buffer of the project: it resolves
+  the selection, as `ghost-ask` does, and calls no model. A remote buffer
+  can't summon. Switching agent, workspace or KB dismisses the companion,
+  as does a command that follows another project.
+- `ghost-companion-look` sends the region, else the 20 lines either side of
+  point, from a file of the summoned project only, as one `ghost observe
+  --json` batch: where it was invited and a fenced, labelled excerpt of at
+  most 16,000 characters, with unsaved text said to be unsaved and a cut
+  said to be cut. No question is added. One look is in flight at a time;
+  an ask outstanding from Emacs or a busy ghost turns it away unsent.
+- A remark comes through the watch as an ordinary answer, the only copy:
+  the watch starts hidden if it isn't running, and the remark sets the
+  unseen mark as any answer would. The echo area says silence, busy, a
+  failure, or a CLI that can't observe. A look outlives the companion it
+  was sent from: dismissed or summoned again, its outcome isn't reported,
+  and its remark stays with the conversation it was sent to.
 
 Proposed first trial, not a prescription for how often to speak:
 

@@ -1,0 +1,357 @@
+;;; ghost-companion-test.el --- Tests for ghost-companion.el -*- lexical-binding: t; -*-
+
+;; Run from this directory, with ghost.el's tests too:
+;;   emacs -Q --batch -L . -l ghost-companion-test.el -f ert-run-tests-batch-and-exit
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'ert)
+(require 'ghost-companion)
+(require 'ghost-test)
+
+(defvar ghost-companion-test--messages nil
+  "What the code under test echoed, newest first.")
+
+(defun ghost-companion-test--program (dir)
+  "A fake `ghost' in DIR.  `observe' logs its cwd, environment and stdin in DIR.
+It waits for the file GHOST_TEST_WAIT names when set, then prints
+GHOST_TEST_REPLY and GHOST_TEST_STDERR, and exits with GHOST_TEST_EXIT.
+`watch' sleeps."
+  (let ((program (expand-file-name "ghost" dir)))
+    (with-temp-file program
+      (insert "#!/bin/sh\n"
+              "dir=$(dirname \"$0\")\n"
+              "[ \"$1\" = watch ] && exec sleep 30\n"
+              "[ \"$1\" = observe ] || exit 0\n"
+              "printf '%s\\n' \"$@\" > \"$dir/observe.args\"\n"
+              "pwd -P > \"$dir/observe.cwd\"\n"
+              "env | grep '^GHOST_AGENT=' > \"$dir/observe.env\"\n"
+              "cat > \"$dir/observe.in\"\n"
+              "if [ -n \"$GHOST_TEST_WAIT\" ]; then\n"
+              "  while [ ! -e \"$GHOST_TEST_WAIT\" ]; do sleep 0.05; done\n"
+              "fi\n"
+              "[ -n \"$GHOST_TEST_REPLY\" ] && printf '%s\\n' \"$GHOST_TEST_REPLY\"\n"
+              "[ -n \"$GHOST_TEST_STDERR\" ] && printf '%s\\n' \"$GHOST_TEST_STDERR\" >&2\n"
+              "exit ${GHOST_TEST_EXIT:-0}\n"))
+    (set-file-modes program #o755)
+    program))
+
+(defmacro ghost-companion-test--with (&rest body)
+  "Run BODY with a fake `ghost', a project at `root' and a file of it in `source'.
+The companion is summoned there, as agent ada; `bin' is the fake's directory."
+  (declare (indent 0))
+  `(let* ((bin (file-name-as-directory (file-truename (make-temp-file "ghost-bin" t))))
+          (root (file-name-as-directory (file-truename (make-temp-file "ghost-project" t))))
+          (ghost-program (ghost-companion-test--program bin))
+          (ghost-root root)
+          (ghost-home bin)
+          (ghost-agent "ada")
+          (process-environment (copy-sequence process-environment))
+          (ghost-companion-mode nil)
+          (ghost-companion--session nil)
+          (ghost-companion--process nil)
+          (ghost-selection-change-hook nil)
+          (ghost-companion-test--messages nil)
+          (source (find-file-noselect (expand-file-name "count.c" root))))
+     (dolist (var '("GHOST_TEST_WAIT" "GHOST_TEST_REPLY" "GHOST_TEST_STDERR" "GHOST_TEST_EXIT"))
+       (setenv var nil))
+     (unwind-protect
+         (ghost-test--with-transcript
+          (cl-letf (((symbol-function 'message)
+                     (lambda (format &rest args)
+                       (when format
+                         (push (apply #'format-message format args)
+                               ghost-companion-test--messages))))
+                    ((symbol-function 'project-current) #'ignore)
+                    ((symbol-function 'process-lines)
+                     (lambda (_program command)
+                       (if (equal command "name")
+                           '("ghost")
+                         (should (equal command "context"))
+                         (list (json-encode
+                              `((runtime . ,(concat "/run/" (getenv "GHOST_AGENT")))
+                                (agent . ,(getenv "GHOST_AGENT"))
+                                (root . ,(getenv "GHOST_WORKSPACE"))
+                                (home . ,(getenv "GHOST_HOME")))))))))
+            (with-current-buffer source
+              (dotimes (i 60) (insert (format "line %d\n" (1+ i))))
+              (save-buffer 0)
+              (ghost-companion-mode 1))
+            (setq ghost-companion-test--messages nil)
+            ,@body))
+       (when (process-live-p ghost-companion--process)
+         (delete-process ghost-companion--process))
+       (with-current-buffer source (set-buffer-modified-p nil))
+       (kill-buffer source)
+       (delete-directory bin t)
+       (delete-directory root t))))
+
+(defun ghost-companion-test--look (&rest env)
+  "Look from `source' with ENV, a plist of GHOST_TEST_ variables.
+Return the look's process."
+  (while env
+    (setenv (concat "GHOST_TEST_" (upcase (substring (symbol-name (pop env)) 1)))
+            (pop env)))
+  (ghost-companion-look)
+  ghost-companion--process)
+
+(defun ghost-companion-test--wait (proc)
+  "Wait until PROC ended and its sentinel ran."
+  (let ((ended nil) (deadline (+ (float-time) 10)))
+    (add-function :after (process-sentinel proc) (lambda (&rest _) (setq ended t)))
+    (while (and (not ended) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (should ended)))
+
+(defun ghost-companion-test--file (dir name)
+  "The contents of NAME in DIR."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name name dir))
+    (buffer-string)))
+
+(defun ghost-companion-test--count (regexp)
+  "How often REGEXP matches the visible text of `*ghost*'."
+  (let ((text (ghost-test--text)) (count 0) (start 0))
+    (while (string-match regexp text start)
+      (setq count (1+ count) start (match-end 0)))
+    count))
+
+(ert-deftest ghost-companion-test-summons-to-the-project-without-a-look ()
+  (ghost-companion-test--with
+    (should ghost-companion-mode)
+    (should (eq (car ghost-companion--session) ghost--selection))
+    (should (equal (alist-get 'root ghost--selection) root))
+    (should (equal (alist-get 'agent ghost--selection) "ada"))
+    ;; Summoning resolved the selection, and observed nothing.
+    (should-not ghost-companion--process)
+    (should-not (file-exists-p (expand-file-name "observe.in" bin)))
+    (should-not (get-buffer-window "*ghost*" t))
+    (ghost-companion-mode -1)
+    (should-not ghost-companion--session)
+    (should-not (memq #'ghost-companion--selection-changed ghost-selection-change-hook))
+    (with-current-buffer source
+      (should-error (ghost-companion-look) :type 'user-error))))
+
+(ert-deftest ghost-companion-test-is-not-summoned-from-a-remote-buffer ()
+  (ghost-companion-test--with
+    (ghost-companion-mode -1)
+    (with-temp-buffer
+      (setq default-directory "/ssh:example:/src/")
+      (should-error (ghost-companion-mode 1) :type 'user-error))
+    (should-not ghost-companion-mode)
+    (should-not ghost-companion--session)))
+
+(ert-deftest ghost-companion-test-looks-only-at-files-of-the-project ()
+  (ghost-companion-test--with
+    (let ((outside (make-temp-file "ghost-outside" nil ".c")))
+      (unwind-protect
+          (progn
+            (with-temp-buffer
+              (should-error (ghost-companion-look) :type 'user-error))
+            (with-current-buffer (find-file-noselect outside)
+              (unwind-protect
+                  (should-error (ghost-companion-look) :type 'user-error)
+                (kill-buffer)))
+            (with-current-buffer (ghost--buffer)
+              (should-error (ghost-companion-look) :type 'user-error)))
+        (delete-file outside)))
+    (should-not ghost-companion--process)
+    (should-not (file-exists-p (expand-file-name "observe.in" bin)))))
+
+(ert-deftest ghost-companion-test-sends-the-lines-around-point-with-unsaved-text ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (goto-char (point-min))
+      (forward-line 29)
+      (insert "  n++;\n")
+      (forward-line -1)
+      (ghost-companion-test--wait
+       (ghost-companion-test--look
+        :reply "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"silent\"}"))
+      (should (buffer-modified-p)))
+    (let ((batch (ghost-companion-test--file bin "observe.in")))
+      (should (string-prefix-p
+               (concat "The user invited a look in Emacs.  "
+                       "From Emacs: /count.c, line 30 (unsaved changes)\n\n"
+                       "The excerpt is the buffer's text, with changes not yet saved.\n\n"
+                       "From /count.c, lines 10-50:\n\n```c\nline 10\n")
+               batch))
+      (should (string-match-p "line 29\n  n\\+\\+;\nline 30\n" batch))
+      (should (string-suffix-p "line 49\n```\n" batch))
+      (should-not (string-match-p "line 9\n\\|line 50" batch)))
+    (should (equal (ghost-companion-test--file bin "observe.args") "observe\n--json\n"))
+    (should (equal (ghost-companion-test--file bin "observe.cwd") (concat (directory-file-name root) "\n")))
+    (should (equal (ghost-companion-test--file bin "observe.env") "GHOST_AGENT=ada\n"))
+    (should (equal ghost-companion-test--messages '("ghost: looked, nothing to say")))
+    ;; Silence shows nothing in `*ghost*', which stays hidden.
+    (should-not (get-buffer-window "*ghost*" t))
+    (should (equal (ghost-test--text) ""))
+    (should-not ghost--unseen)))
+
+(ert-deftest ghost-companion-test-sends-the-region-bounded ()
+  (ghost-companion-test--with
+    (let ((transient-mark-mode t))
+      (with-current-buffer source
+        (goto-char (point-min))
+        (forward-line 2)
+        (push-mark (point) t t)
+        (forward-line 2)
+        (ghost-companion-test--wait (ghost-companion-test--look))
+        (should-not (use-region-p))
+        (should (string-suffix-p
+                 "From /count.c, lines 3-4:\n\n```c\nline 3\nline 4\n```\n"
+                 (ghost-companion-test--file bin "observe.in")))
+        ;; A region too long for a look is cut at a line, and says so.
+        (goto-char (point-max))
+        (dotimes (_ 400) (insert (make-string 79 ?x) "\n"))
+        (push-mark (point-min) t t)
+        (ghost-companion-test--wait (ghost-companion-test--look))
+        (let ((batch (ghost-companion-test--file bin "observe.in")))
+          (should (< (length batch) (+ ghost-companion--limit 400)))
+          (should (string-match-p "lines 1-254:\n" batch))
+          (should (string-suffix-p
+                   "```\n\n[Omitted: the rest of the region, after line 254.]\n"
+                   batch)))))))
+
+(ert-deftest ghost-companion-test-tells-the-outcomes-apart ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (pcase-dolist (`(,reply ,exit ,stderr ,said)
+                     '(("{\"type\":\"observed\",\"id\":\"o\",\"status\":\"remark\",\"text\":\"Try x.\"}"
+                        nil nil nil)
+                       ("{\"type\":\"observed\",\"id\":\"o\",\"status\":\"silent\"}"
+                        nil nil "ghost: looked, nothing to say")
+                       ("{\"type\":\"observed\",\"id\":\"o\",\"status\":\"busy\"}"
+                        "3" nil "ghost: busy, nothing was sent; look again when it is idle")
+                       ("{\"type\":\"observed\",\"id\":\"o\",\"status\":\"failed\",\"failure\":{\"kind\":\"model\",\"message\":\"boom\"}}"
+                        "1" nil "ghost: the look failed: model: boom")
+                       ("{\"type\":\"error\",\"message\":\"not a request\"}"
+                        "1" nil "ghost: the look failed: not a request")
+                       (nil "2" "usage: ghost COMMAND"
+                            "ghost: .*ghost cannot observe; upgrade the ghost CLI")
+                       (nil "1" "ghost: no daemon" "ghost: the look failed: no daemon")))
+        (setq ghost-companion-test--messages nil)
+        (ghost-companion-test--wait
+         (ghost-companion-test--look :reply reply :exit exit :stderr stderr))
+        (should-not ghost-companion--process)
+        (if said
+            (progn (should (= (length ghost-companion-test--messages) 1))
+                   (should (string-match-p (concat "\\`" said "\\'")
+                                           (car ghost-companion-test--messages))))
+          (should-not ghost-companion-test--messages)))
+      ;; The remark printed by `ghost observe' is not drawn: the watch draws it.
+      (should (equal (ghost-test--text) ""))
+      ;; A CLI that is not there.
+      (setq ghost-companion-test--messages nil)
+      (let ((ghost-program (expand-file-name "missing" bin)))
+        (ghost-companion-look))
+      (should-not ghost-companion--process)
+      (should (string-match-p "\\`ghost: cannot look: .*missing is unavailable"
+                              (car ghost-companion-test--messages)))
+      ;; Busy before sending: an ask goes first, and nothing is sent.
+      (delete-file (expand-file-name "observe.in" bin))
+      (setq ghost-companion-test--messages nil)
+      (let ((ghost--asks 1)) (ghost-companion-look))
+      (let ((ghost--status '((busy . t) (observing . t)))) (ghost-companion-look))
+      (should (equal ghost-companion-test--messages
+                     (make-list 2 "ghost: busy, nothing was sent; look again when it is idle")))
+      (should-not (file-exists-p (expand-file-name "observe.in" bin)))
+      ;; One look at a time.
+      (let ((proc (ghost-companion-test--look :wait (expand-file-name "go" bin))))
+        (should-error (ghost-companion-look) :type 'user-error)
+        (should (eq ghost-companion--process proc))
+        (write-region "" nil (expand-file-name "go" bin))
+        (ghost-companion-test--wait proc)))))
+
+(ert-deftest ghost-companion-test-drops-the-outcome-of-a-dismissed-look ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (let* ((silent "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"silent\"}")
+             (first (ghost-companion-test--look :reply silent
+                                                :wait (expand-file-name "one" bin)))
+             (anchor (car ghost-companion--session)))
+        ;; Dismissed and summoned again, with a look of its own.
+        (ghost-companion-mode -1)
+        (ghost-companion-mode 1)
+        (should (equal (car ghost-companion--session) anchor))
+        (setq ghost-companion-test--messages nil)
+        (let ((second (ghost-companion-test--look :reply silent
+                                                  :wait (expand-file-name "two" bin))))
+          (write-region "" nil (expand-file-name "one" bin))
+          (ghost-companion-test--wait first)
+          (should (eq ghost-companion--process second))
+          (should-not ghost-companion-test--messages)
+          (write-region "" nil (expand-file-name "two" bin))
+          (ghost-companion-test--wait second)
+          (should (equal ghost-companion-test--messages '("ghost: looked, nothing to say"))))
+        ;; A switch of agent dismisses it; the look sent before stays ada's.
+        (setq ghost-companion-test--messages nil)
+        (delete-file (expand-file-name "one" bin))
+        (let ((third (ghost-companion-test--look :reply silent
+                                                 :wait (expand-file-name "one" bin))))
+          (ghost-switch-agent "bob")
+          (should-not ghost-companion-mode)
+          (should (string-match-p "\\`Ghost: bob" (car ghost-companion-test--messages)))
+          (should (string-match-p "dismissed" (cadr ghost-companion-test--messages)))
+          (setq ghost-companion-test--messages nil)
+          (write-region "" nil (expand-file-name "one" bin))
+          (ghost-companion-test--wait third)
+          (should-not ghost-companion-test--messages)
+          (should (equal (ghost-companion-test--file bin "observe.env") "GHOST_AGENT=ada\n"))
+          (should-error (ghost-companion-look) :type 'user-error))))))
+
+(ert-deftest ghost-companion-test-shows-a-late-remark-once-without-taking-focus ()
+  (ghost-companion-test--with
+    (switch-to-buffer source)
+    (delete-other-windows)
+    (let* ((window (selected-window))
+           (remark (ghost-test--entry :id 2 :kind "assistant" :text "Try x."
+                                      :toolCalls []))
+           (snapshot (ghost-test--snapshot
+                      (ghost-test--entry :id 1 :kind "user" :text "Hi" :askId "a")
+                      remark))
+           (proc (ghost-companion-test--look
+                  :reply "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"remark\",\"text\":\"Try x.\"}"
+                  :wait (expand-file-name "go" bin))))
+      ;; The watch runs hidden, to bring the remark.
+      (should (process-live-p ghost--watch))
+      (should-not (get-buffer-window "*ghost*" t))
+      (ghost--event (ghost-test--snapshot
+                     (ghost-test--entry :id 1 :kind "user" :text "Hi" :askId "a")))
+      (ghost--event '((type . "status") (status (busy . t) (observing . t) (queued . 0))))
+      (should-not (ghost-test--activity))
+      ;; Typing goes on while the ghost looks, and its remark shows as it arrives.
+      (insert "int main")
+      (ghost--event `((type . "entry") (entry . ,remark)))
+      (insert "(void)")
+      (should (eq (selected-window) window))
+      (should (eq (window-buffer window) source))
+      (should (looking-back "int main(void)" (line-beginning-position)))
+      (should-not (get-buffer-window "*ghost*" t))
+      (should ghost--unseen)
+      (should (= (ghost-companion-test--count "ghost › Try x\\.") 1))
+      (write-region "" nil (expand-file-name "go" bin))
+      (ghost-companion-test--wait proc)
+      (ghost--event '((type . "status") (status (busy) (queued . 0))))
+      (should-not ghost-companion-test--messages)
+      (should-not (ghost-test--activity))
+      ;; Replayed by a watch that starts again, it is still there once.
+      (ghost--event snapshot)
+      (should (= (ghost-companion-test--count "Try x\\.") 1))
+      (ghost--show)
+      (should (get-buffer-window "*ghost*"))
+      (should (eq (selected-window) window))
+      (should (= (ghost-companion-test--count "Try x\\.") 1))
+      ;; "Why?" follows in the same conversation, the companion still there.
+      (let (asked)
+        (cl-letf (((symbol-function 'ghost--read-ask) (lambda (_prompt) "Why?"))
+                  ((symbol-function 'ghost--ask)
+                   (lambda (text _dir how &optional _context)
+                     (setq asked (list text how ghost--selection)))))
+          (ghost-ask))
+        (should (equal asked (list "Why?" 'ask (car ghost-companion--session))))
+        (should ghost-companion-mode)))))
+
+(provide 'ghost-companion-test)
+;;; ghost-companion-test.el ends here
