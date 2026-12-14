@@ -229,7 +229,8 @@ nothing else is listed, so nothing is sent without a look.
   where it happened, and TEXT what the ghost should read of it, of which
   the first 4,000 characters are kept. An event from outside the project,
   from a project nested in it, where `ghost-ask` reaches another
-  conversation, or after dismissal or another summon, is dropped. This
+  conversation, or after dismissal or another summon, is dropped; where
+  each is from is looked at again as the batch is made. This
   one reports the commands that end in Eshell, each where it was run:
 
   ```elisp
@@ -270,7 +271,8 @@ nothing else is listed, so nothing is sent without a look.
   take. When the buffer of one was closed, or visits another file by
   now, what was saved of the file is what changed, edits the ghost saw
   and nobody saved among it; one too long to read back is only named,
-  with a batch that has more to say. The copies of a session take
+  with a batch that has more to say, and one that left the project is
+  dropped. The copies of a session take
   4,000,000 characters together: a file beyond that has none.
 - **When.** A batch goes once a source listed as `observe` reported,
   `ghost-companion-observation-window` seconds (10) passed since the first

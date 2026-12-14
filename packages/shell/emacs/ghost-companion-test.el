@@ -1344,6 +1344,70 @@ Return the batch, once its outcome is taken."
         (set-buffer-modified-p nil)
         (kill-buffer)))))
 
+(ert-deftest ghost-companion-test-looks-again-at-where-an-event-is-from ()
+  (ghost-companion-test--with
+    (let ((sub (expand-file-name "sub" root))
+          (outside (make-temp-file "ghost-outside" t)))
+      (make-directory sub)
+      (unwind-protect
+          (cl-letf (((symbol-function 'project-current)
+                     (lambda (&rest _) (cons 'transient root))))
+            (funcall ghost-companion-test--emit root "$ make")
+            (funcall ghost-companion-test--emit sub "$ ls")
+            (should (= (length ghost-companion--events) 2))
+            ;; A link in its place: what is reported there is from outside.
+            (delete-directory sub)
+            (make-symbolic-link outside sub)
+            (funcall ghost-companion-test--emit sub "$ cat secret")
+            (should (equal (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)
+                           (concat "Activity in Emacs, oldest first:\n\n"
+                                   "test, at /:\n\n```\n$ make\n```\n")))
+            (funcall ghost-companion-test--emit sub "$ cat secret")
+            (should-not ghost-companion--start))
+        (delete-directory outside t)))))
+
+(ert-deftest ghost-companion-test-reads-no-closed-file-of-a-project-nested-since ()
+  (ghost-companion-test--with
+    (let* ((nested (expand-file-name "vendor/" root))
+           (file (expand-file-name "lib.c" nested))
+           (since nil))
+      (make-directory nested)
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _)
+                   (cons 'transient
+                         (if (and since (file-in-directory-p default-directory nested))
+                             nested
+                           root)))))
+        (with-current-buffer (find-file-noselect file)
+          (ghost-companion-test--type 0 "int n;\n")
+          (save-buffer 0)
+          (kill-buffer))
+        (setq since t)
+        (funcall ghost-companion-test--emit root "$ make")
+        (should (equal (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "test, at /:\n\n```\n$ make\n```\n")))
+        (should (eq (gethash file ghost-companion--files) 'other))))))
+
+(ert-deftest ghost-companion-test-measures-what-a-link-leads-to ()
+  (ghost-companion-test--with
+    (let ((ghost-companion--baseline-limit 100)
+          (file (expand-file-name "wc.c" root))
+          (long (expand-file-name "long.c" root)))
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 0 "int n;\n")
+        (save-buffer 0)
+        (kill-buffer))
+      (write-region (make-string 300 ?x) nil long)
+      (delete-file file)
+      (make-symbolic-link long file)
+      ;; Named with a result alone, as where it leads, and not read.
+      (funcall ghost-companion-test--emit root "$ make")
+      (should (equal (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)
+                     (concat "Activity in Emacs, oldest first:\n\n"
+                             "test, at /:\n\n```\n$ make\n```\n\n"
+                             "/long.c changed.  It is too long to read back.\n"))))))
+
 (ert-deftest ghost-companion-test-fits-an-excerpt-in-what-is-left-for-changes ()
   (ghost-companion-test--with
     (setq ghost-companion-sources '((buffer-edit . observe)))
