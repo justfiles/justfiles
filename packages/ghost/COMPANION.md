@@ -345,7 +345,10 @@ listed as `observe` as it comes.
   ghost is summoned, from a directory of the project where `ghost-ask`
   reaches the summoned conversation, as it starts and again as it ends:
   where Emacs started it, not where a `cd` in its command leads, and not
-  with another agent or KB set. One that started before the summon, or ends
+  with another agent or KB set. Nor is one told that was started in a
+  buffer where `ghost-ask` reaches another conversation, whose file the
+  ghost does not follow and the build may be of, or run again from its
+  own buffer after that. One that started before the summon, or ends
   after dismissal or in a buffer killed meanwhile, is not told.
 - **An event.** One for each job when it ends, however many steps its
   command has: the command, of which 1,000 characters are kept, how Emacs
@@ -378,12 +381,12 @@ listed as `observe` as it comes.
   file too long to read back, one whose baseline was not saved, or after
   a reset. At most 5 files are named for one build, and the rest counted.
 - **Run again.** A failed build that the same command in the same place
-  follows in the batch, started later than it, is cut to its first 400 characters and marked with
-  how it ended and `run again below`; it stays in its place, with what it
-  found. A failure not
-  run again and every build that finished stay whole, odd output and all.
-  The cut counts all that is left out, also what the event had left out
-  already. Builds in a row are counted, `2 times alike`, when the batch
+  follows in the batch, started later than it, has its output cut to the
+  first 400 characters and is marked with how it ended and `run again
+  below`; it stays in its place, with its command and what it found. A
+  failure not run again and every build that finished stay whole, odd
+  output and all. The cut counts all of the output that is left out,
+  also what the event had left out already. Builds in a row are counted, `2 times alike`, when the batch
   says the same of each: the same command and output, also past what is
   kept of them, the same files found, all of them known, and run again
   or not alike. That is judged as the batch is made, so until then each

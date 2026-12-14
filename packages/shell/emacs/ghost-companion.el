@@ -183,8 +183,9 @@ came in a row, and DIGEST tells apart texts that were cut alike, nil for
 a whole one.  DETAILS is a plist of what a build has more: `:saved', the
 files as saved when it started, from `ghost-companion--saved', the
 digest of its whole `:command', how it `:failed', nil when it did not,
-and the `:rest' of its output, which TEXT leaves out, as (COUNT .
-DIGEST): how many characters, and a digest of all of it.  Each build is
+the length of the `:head' of TEXT, which its output follows, and the
+`:rest' of the output, which TEXT leaves out, as (COUNT DIGEST): how
+many characters, and a digest of all of it.  Each build is
 an event of its own: those alike are counted as the batch is made.")
 
 (defvar ghost-companion--omitted 0
@@ -504,18 +505,41 @@ It is local, in its directory, and not in a project nested there, where
 EMIT is of the source that saw it start, in DIR.  Its output starts at
 START, and SAVED is the followed files as saved when it started.")
 
+(defvar ghost-companion--from nil
+  "The buffer `compile' was called in, as a build starts.")
+
+(defvar-local ghost-companion--apart nil
+  "Non-nil in the buffer of a build that was started from another conversation.
+It stays so for a build that is run again from its own buffer.")
+(put 'ghost-companion--apart 'permanent-local t)
+
+(defun ghost-companion--start-from (start &rest args)
+  "Call START, `compilation-start', with ARGS, keeping the buffer it is called in.
+`compilation-start-hook' runs in the buffer of the build, which does not
+tell where it was started."
+  (let ((ghost-companion--from (current-buffer)))
+    (apply start args)))
+
 (defun ghost-companion--compilation (emit)
   "Report the builds that end in the project to EMIT: `compilation-finished'.
 A build is a job of `compile': one in `compilation-mode' itself, not grep
 or another mode made from it, nor one started in Comint, where what is
 typed to it is in the buffer with what it prints.  Only one seen to
-start is reported, with the files as they were saved then."
+start is reported, with the files as they were saved then, and not one
+started in a buffer `ghost-ask' answers in another conversation, which
+may be of the file of that buffer alone."
   (let ((started
          (lambda (_process)
            ;; An error here would stop the build.
            (with-demoted-errors "ghost: %S"
-             (let ((dir (expand-file-name default-directory)))
+             (let ((dir (expand-file-name default-directory))
+                   (from ghost-companion--from))
+               (when (and (buffer-live-p from) (not (eq from (current-buffer))))
+                 (setq ghost-companion--apart
+                       (not (with-current-buffer from
+                              (ignore-errors (ghost-companion--here-p))))))
                (when (and (eq major-mode 'compilation-mode)
+                          (not ghost-companion--apart)
                           (ghost-companion--within-p dir)
                           (ignore-errors (ghost-companion--here-p)))
                  (setq ghost-companion--job
@@ -531,29 +555,32 @@ start is reported, with the files as they were saved then."
                  ;; agent or KB set as it ran names another conversation.
                  (when (and own (ignore-errors (ghost-companion--here-p)))
                    (let ((outcome (string-trim outcome)))
-                     (pcase-let ((`(,text . ,rest)
+                     (pcase-let ((`(,text ,head . ,rest)
                                   (ghost-companion--result command outcome start)))
                        (funcall own dir text
                                 :saved saved
                                 :command (secure-hash 'md5 command)
                                 :failed (and (not (equal outcome "finished"))
                                              outcome)
-                                :rest rest))))))))))
+                                :head head :rest rest))))))))))
+    (advice-add 'compilation-start :around #'ghost-companion--start-from)
     (add-hook 'compilation-start-hook started)
     (add-hook 'compilation-finish-functions finished)
     (lambda ()
+      (advice-remove 'compilation-start #'ghost-companion--start-from)
       (remove-hook 'compilation-start-hook started)
       (remove-hook 'compilation-finish-functions finished))))
 
 (defun ghost-companion--result (command outcome start)
-  "What the build of this buffer said, as (TEXT . REST).
-TEXT has COMMAND, OUTCOME and the output.  OUTCOME is how Emacs says it
-ended, of the command as a whole: which of its steps ran is for the
-output to tell.  The output starts at START and ends where Emacs wrote
-that it ended; colours are left out of it.  Of a long one TEXT has the
-start, as much as an event holds, and REST is (COUNT . DIGEST): how many
-characters more there are, and a digest of all of it.  No more of it is
-copied, however much was printed."
+  "What the build of this buffer said, as (TEXT HEAD . REST).
+TEXT has COMMAND, OUTCOME and the output, which comes after its first
+HEAD characters.  OUTCOME is how Emacs says it ended, of the command as
+a whole: which of its steps ran is for the output to tell.  The output
+starts at START and ends where Emacs wrote that it ended; colours are
+left out of it.  Of a long one TEXT has the start, as much as an event
+holds, and REST is (COUNT DIGEST): how many characters more there are,
+and a digest of all of it.  No more of it is copied, however much was
+printed."
   (save-restriction
     (widen)
     (let* ((start (min start (point-max)))
@@ -569,9 +596,9 @@ copied, however much was printed."
                     (buffer-substring-no-properties start (min end (+ start room))))))
       (cond
        ;; A blank line is output.
-       ((= start end) (list (concat head ", without output")))
-       ((<= more 0) (list (concat head "\n" output)))
-       (t (list (concat head "\n" output)
+       ((= start end) (list (concat head ", without output") (length head)))
+       ((<= more 0) (list (concat head "\n" output) (length head)))
+       (t (list (concat head "\n" output) (length head)
                 more (ghost-companion--digest-from start end)))))))
 
 (defun ghost-companion--digest-from (start end)
@@ -1071,7 +1098,7 @@ farthest from point."
 (defun ghost-companion--activity (shown)
   "The pending events, oldest first, or nil without one.
 A failed build that was run again, the same command in the same place
-started later, is cut to its start, under how it ended.  Under a build
+started later, has its output cut to its start.  Under a build
 is said which followed files were saved otherwise when it started than
 the batch has them: SHOWN, from `ghost-companion--changes', else their
 baselines.  Builds in a row of which the same is said, of files that are
@@ -1115,8 +1142,14 @@ all known, are counted like other events alike."
            (push (list key count
                        (concat
                         (ghost-companion--block
-                         (cond (again (ghost-companion--cut
-                                       text ghost-companion--summary-limit (car rest)))
+                         (cond (again
+                                (let ((head (plist-get details :head)))
+                                  ;; The command and how it ended stay
+                                  ;; whole: what is cut is counted.
+                                  (concat (substring text 0 head)
+                                          (ghost-companion--cut
+                                           (substring text head)
+                                           ghost-companion--summary-limit (car rest)))))
                                (rest (ghost-companion--cut text (length text) (car rest)))
                                (t text)))
                         (and saved (ghost-companion--then found files shown))))

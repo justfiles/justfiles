@@ -1826,11 +1826,30 @@ for it."
           (ghost-companion-test--end late)
           (ghost-companion-test--end early))
         (delete-file (expand-file-name "go" bin)))
+      ;; Nor is one started in a buffer where another agent is set, though
+      ;; none is set in the buffer of the build, also when it is run again
+      ;; from there.  Started here once more, it is told.
+      (setq-local ghost-agent "bob")
+      (ghost-companion-test--build "echo apart")
+      (let* ((build (car ghost-companion-test--builds))
+             (again (lambda (start)
+                      (let ((compilation-ask-about-save nil)
+                            (compilation-save-buffers-predicate #'ignore)
+                            (compilation-buffer-name-function
+                             (lambda (_mode) (buffer-name build))))
+                        (ghost-companion-test--end (get-buffer-process (funcall start)))))))
+        (funcall again (lambda () (with-current-buffer build (recompile))))
+        (kill-local-variable 'ghost-agent)
+        (should (= (length ghost-companion--events) 1))
+        (funcall again (lambda () (compile "echo back")))
+        (funcall again (lambda () (with-current-buffer build (recompile)))))
       ;; Nor is one started in Comint, where what is typed is in the
       ;; buffer too.
       (ghost-companion-test--build "echo typed" t)
       (should (equal (mapcar (lambda (event) (take 3 event)) ghost-companion--events)
-                     `((compilation-finished ,(expand-file-name "src/" root)
+                     `((compilation-finished ,root "$ echo back\nfinished\nback\n")
+                       (compilation-finished ,root "$ echo back\nfinished\nback\n")
+                       (compilation-finished ,(expand-file-name "src/" root)
                                              "$ echo here\nfinished\nhere\n"))))
       ;; One that started before the summon is not told, nor one that
       ;; ends after the dismissal.
@@ -1842,6 +1861,7 @@ for it."
                      (ghost-companion-test--gated (expand-file-name "go" bin) "late"))))
           (ghost-companion-mode -1)
           (should-not compilation-start-hook)
+          (should-not (advice-member-p #'ghost-companion--start-from 'compilation-start))
           (should-not compilation-finish-functions)
           (ghost-companion-mode 1)
           (write-region "" nil (expand-file-name "go" bin))
@@ -2006,8 +2026,8 @@ for it."
         (let ((batch (ghost-companion-test--deliver 12 :reply ghost-companion-test--silent))
               (cut (concat "\n```\n$ seq 1 200; grep -c fixed count.c\n"
                            "exited abnormally with code 1\n"
-                           (mapconcat #'number-to-string (number-sequence 1 110) "\n")
-                           "\n[Omitted: 362 more characters.]\n```\n"
+                           (mapconcat #'number-to-string (number-sequence 1 126) "\n")
+                           "\n[Omitted: 298 more characters.]\n```\n"
                            "When it started, another text of /count.c was saved.\n\n")))
           ;; Each failure that was run again is there, in order and short,
           ;; of its own text.
@@ -2032,7 +2052,8 @@ for it."
                                       "/count.c changed since summon:\n\n```diff\n"
                                       "@@ -1,4 +1,4 @@\n-line 1\n+one two fixed line 1\n")))
         ;; Two long commands that differ past the cut are not alike, and
-        ;; the first, run again, still says how it ended.
+        ;; the first, run again, still says how it ended and how much of
+        ;; the command is left out.
         (ghost-companion-test--at 14)
         (let ((long (concat "exit 1 #" (make-string 1200 ?x))))
           (ghost-companion-test--build (concat long "a"))
@@ -2045,7 +2066,8 @@ for it."
                      (concat "Activity in Emacs, oldest first:\n\n"
                              "compilation-finished, at /, exited abnormally with code 1, "
                              "run again below:\n\n```\n$ exit 1 #"
-                             (make-string 390 ?x) "\n[Omitted: 680 more characters.]\n```\n\n"
+                             (make-string 992 ?x) "\n[Omitted: 209 more characters.]\n"
+                             "exited abnormally with code 1, without output\n```\n\n"
                              "compilation-finished, at /:\n\n```\n$ exit 1 #"
                              (make-string 992 ?x) "\n[Omitted: 209 more characters.]\n"
                              "exited abnormally with code 1, without output\n```\n\n"
@@ -2083,7 +2105,7 @@ for it."
                        (funcall substring start end))))
             (ghost-companion-test--build "seq 1 200000; exit 2")
             (ghost-companion-test--build "seq 1 200000; exit 2")
-            ;; 1288895 characters were printed, of which 344 are in 113 lines.
+            ;; 1288895 characters were printed, of which 396 are in 126 lines.
             (let ((batch (ghost-companion-test--deliver
                           40 :reply ghost-companion-test--silent)))
               (should (string-prefix-p
@@ -2091,8 +2113,8 @@ for it."
                                "compilation-finished, at /, exited abnormally with code 2, "
                                "run again below:\n\n```\n$ seq 1 200000; exit 2\n"
                                "exited abnormally with code 2\n"
-                               (mapconcat #'number-to-string (number-sequence 1 113) "\n")
-                               "\n[Omitted: 1288551 more characters.]\n```\n\n"
+                               (mapconcat #'number-to-string (number-sequence 1 126) "\n")
+                               "\n[Omitted: 1288499 more characters.]\n```\n\n"
                                "compilation-finished, at /:\n\n```\n$ seq 1 200000; exit 2\n"
                                "exited abnormally with code 2\n1\n2\n")
                        batch))
