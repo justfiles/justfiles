@@ -1,13 +1,18 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai'
+import {
+	createModels,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall
+} from '@earendil-works/pi-ai'
 import { volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { openGhost } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { connect, exchange } from './client.ts'
+import { connect, exchange, Lost } from './client.ts'
 import { idle, serve } from './daemon.ts'
 import { socketPath } from './paths.ts'
 import type { Reply, Request } from './protocol.ts'
@@ -45,12 +50,12 @@ describe('serve', () => {
 		await rm(dir, { recursive: true, force: true })
 	})
 
-	async function ghost() {
+	async function ghost(path = ':memory:') {
 		const models = createModels()
 		models.setProvider(faux.provider)
 		return openGhost({
 			volume: volume(memStore()),
-			state: await openNodeSqliteState(':memory:'),
+			state: await openNodeSqliteState(path),
 			models,
 			shell: { id: 'test', name: 'Test', kind: 'test' },
 			settings: { model: { provider: 'faux', modelId: 'faux-1' } }
@@ -103,6 +108,112 @@ describe('serve', () => {
 		stop.abort()
 		await served
 		await watching
+	})
+
+	it('settles an observation to its client alone, and shows watchers only the remark', async () => {
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall('stay_silent', {}), { stopReason: 'toolUse' }),
+			fauxAssistantMessage('Try a file containing just x.')
+		])
+		const stop = new AbortController()
+		const served = serve(await ghost(), socketPath(dir), { signal: stop.signal })
+		const replies: Reply[] = []
+		const watching = exchange(await connected(dir), undefined, (reply) => {
+			replies.push(reply)
+			return false
+		}).catch(() => {})
+
+		const observe = (id: string, text: string): Request => ({ type: 'observe', id, text, cwd: '/' })
+		expect(await one(dir, observe('o1', 'compile: ok'), 'observed')).toEqual({
+			type: 'observed',
+			id: 'o1',
+			status: 'silent'
+		})
+		expect(await one(dir, observe('o2', '$ ./count x\n0'), 'observed')).toEqual({
+			type: 'observed',
+			id: 'o2',
+			status: 'remark',
+			text: 'Try a file containing just x.'
+		})
+		await new Promise((resolve) => setTimeout(resolve, 50))
+		expect(replies.some((reply) => reply.type === 'observed' || reply.type === 'tool')).toBe(false)
+		const shown = replies.flatMap((reply) => (reply.type === 'entry' ? [reply.entry] : []))
+		expect(shown).toMatchObject([{ kind: 'assistant', text: 'Try a file containing just x.' }])
+		expect(shown).toHaveLength(1)
+		expect(JSON.stringify(replies)).not.toMatch(/compile: ok|count x|stay_silent/)
+
+		stop.abort()
+		await served
+		await watching
+	})
+
+	it('turns an observation away while an ask is answered, and refuses a malformed one', async () => {
+		let release!: () => void
+		const held = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		faux.setResponses([
+			async () => {
+				await held
+				return fauxAssistantMessage('Paris')
+			}
+		])
+		const stop = new AbortController()
+		const served = serve(await ghost(), socketPath(dir), { signal: stop.signal })
+
+		const asked = one(dir, { type: 'ask', id: 'q', text: 'Capital?', cwd: '/' }, 'settled')
+		await waitForBusy(dir)
+		const request: Request = { type: 'observe', id: 'o', text: 'saved a.c', cwd: '/' }
+		expect(await one(dir, request, 'observed')).toEqual({
+			type: 'observed',
+			id: 'o',
+			status: 'busy'
+		})
+		release()
+		expect(await asked).toMatchObject({ type: 'settled', status: 'done' })
+		const malformed = { type: 'observe', id: 'o', text: '', cwd: '/' } as Request
+		expect(await one(dir, malformed, 'observed')).toEqual({
+			type: 'error',
+			message: 'not a request'
+		})
+		expect(faux.state.callCount).toBe(1)
+
+		stop.abort()
+		await served
+	})
+
+	it('answers an observation retried after the daemon restarted from the same observation', async () => {
+		const path = join(dir, 'state.sqlite')
+		let started!: () => void
+		const running = new Promise<void>((resolve) => {
+			started = resolve
+		})
+		faux.setResponses([
+			(_context, options) => {
+				started()
+				return new Promise((_resolve, reject) => {
+					options?.signal?.addEventListener('abort', () => reject(options.signal?.reason))
+				})
+			},
+			fauxAssistantMessage('Check the last line.')
+		])
+		const request: Request = { type: 'observe', id: 'o', text: '$ ./count a.txt', cwd: '/' }
+		const first = new AbortController()
+		const served = serve(await ghost(path), socketPath(dir), { signal: first.signal })
+		const lost = one(dir, request, 'observed').catch((error: unknown) => error)
+		await running
+		first.abort()
+		await served
+		expect(await lost).toBeInstanceOf(Lost)
+
+		const second = new AbortController()
+		const again = serve(await ghost(path), socketPath(dir), { signal: second.signal })
+		const remark = { type: 'observed', id: 'o', status: 'remark', text: 'Check the last line.' }
+		expect(await one(dir, request, 'observed')).toEqual(remark)
+		expect(await one(dir, request, 'observed')).toEqual(remark)
+		expect(faux.state.callCount).toBe(2)
+		second.abort()
+		await again
 	})
 
 	it('answers a quick to its client alone', async () => {
@@ -215,6 +326,13 @@ async function one(dir: string, request: Request, type: Reply['type']) {
 		return true
 	})
 	return got
+}
+
+/** Resolves once the daemon in `dir` reports itself busy. */
+async function waitForBusy(dir: string) {
+	await exchange(await connected(dir), undefined, (reply) =>
+		reply.type === 'status' || reply.type === 'snapshot' ? reply.status.busy : false
+	)
 }
 
 /** A connection to the daemon in `dir`, once it listens. */

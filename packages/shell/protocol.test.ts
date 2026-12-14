@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asRequest, decoder, encode } from './protocol.ts'
+import { asRequest, decoder, encode, OBSERVATION_LIMIT } from './protocol.ts'
 
 describe('framing', () => {
 	it('is one JSON value per line', () => {
@@ -34,9 +34,11 @@ describe('framing', () => {
 })
 
 describe('asRequest', () => {
-	it('accepts the six requests', () => {
+	it('accepts the seven requests', () => {
 		for (const request of [
 			{ type: 'ask', id: 'a', text: 'hi', cwd: '/docs', steer: true },
+			{ type: 'observe', id: 'o', text: 'compile: ok', cwd: '/counter' },
+			{ type: 'observe', id: 'o', text: 'x'.repeat(OBSERVATION_LIMIT), cwd: '/' },
 			{ type: 'ask', id: 'a', text: 'hi', cwd: '/', context: 'From Emacs: /docs/x.md, line 3' },
 			{ type: 'quick', text: 'hi', system: 'Explain.', model: 'gpt-6', effort: 'low' },
 			{ type: 'quick', text: 'hi' },
@@ -55,6 +57,11 @@ describe('asRequest', () => {
 			{ type: 'ask', id: 'a', text: 'hi' },
 			{ type: 'ask', id: 1, text: 'hi', cwd: '/' },
 			{ type: 'ask', id: 'a', text: 'hi', cwd: '/', context: ['From Emacs'] },
+			{ type: 'observe', text: 'compile: ok', cwd: '/' },
+			{ type: 'observe', id: '', text: 'compile: ok', cwd: '/' },
+			{ type: 'observe', id: 'o', text: ' \n', cwd: '/' },
+			{ type: 'observe', id: 'o', text: 'x'.repeat(OBSERVATION_LIMIT + 1), cwd: '/' },
+			{ type: 'observe', id: 'o', text: 'compile: ok' },
 			{ type: 'quick' },
 			{ type: 'quick', text: 'hi', effort: 'lots' },
 			{ type: 'quick', text: 'hi', model: 1 },

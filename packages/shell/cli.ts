@@ -8,13 +8,14 @@ import { files } from './files.ts'
 import { withHtml } from './html.ts'
 import { main } from './main.ts'
 import { rulesFile, volumeCwd } from './paths.ts'
-import { type Reply, THINKING_LEVELS } from './protocol.ts'
+import { OBSERVATION_LIMIT, type Reply, THINKING_LEVELS } from './protocol.ts'
 import { selection } from './selection.ts'
 
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
   ghost context
   ghost ask "<text>" [--context <text>] [--steer] [--json]
+  ghost observe [--json] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
   ghost watch [--json [--html]]
   ghost new [--handoff <text>]
@@ -24,8 +25,11 @@ const USAGE = `usage:
   ghost login [--device]
   ghost serve`
 
-/** How often an ask is sent again after the daemon went away mid-answer. */
+/** How often an ask or observation is sent again after the daemon went away mid-answer. */
 const RETRIES = 3
+
+/** The exit status of an observation turned away because the ghost was busy. */
+const BUSY = 3
 
 async function run(argv: string[]): Promise<number> {
 	const {
@@ -120,6 +124,46 @@ async function run(argv: string[]): Promise<number> {
 				}
 			}
 		}
+		case 'observe': {
+			if (positionals.length > 0 || process.stdin.isTTY) break
+			const text = await stdin(OBSERVATION_LIMIT)
+			if (text.trim() === '') {
+				console.error('ghost: observe reads a batch of activity on stdin')
+				return 2
+			}
+			if (text.length > OBSERVATION_LIMIT) {
+				console.error(`ghost: an observation holds at most ${OBSERVATION_LIMIT} characters`)
+				return 2
+			}
+			const request = {
+				type: 'observe' as const,
+				id: randomUUID(),
+				text,
+				cwd: volumeCwd(process.cwd(), root)
+			}
+			// The same id every time: the ghost observes it once, however often it is sent.
+			for (let attempt = 0; ; attempt++) {
+				let code = 1
+				try {
+					await exchange(await connectOrStart(dir), request, (reply) => {
+						if (reply.type !== 'observed' && reply.type !== 'error') return false
+						// A daemon from before `observe` refuses it as an unknown request: a failure.
+						if (values.json) json(reply)
+						else if (reply.type === 'error') console.error(`ghost: ${reply.message}`)
+						else if (reply.status === 'remark') process.stdout.write(`${reply.text}\n`)
+						else if (reply.status === 'busy') console.error('ghost: busy')
+						else if (reply.status === 'failed')
+							console.error(`ghost: ${reply.failure.kind}: ${reply.failure.message}`)
+						if (reply.type === 'observed')
+							code = reply.status === 'busy' ? BUSY : reply.status === 'failed' ? 1 : 0
+						return true
+					})
+					return code
+				} catch (error) {
+					if (!(error instanceof Lost) || attempt === RETRIES) throw error
+				}
+			}
+		}
 		case 'quick': {
 			const text = positionals.join(' ')
 			const effort = values.effort as ThinkingLevel | undefined
@@ -206,6 +250,17 @@ async function run(argv: string[]): Promise<number> {
 	}
 	console.error(USAGE)
 	return 2
+}
+
+/** Stdin as UTF-8, read no further than just past `limit` characters. */
+async function stdin(limit: number): Promise<string> {
+	let text = ''
+	process.stdin.setEncoding('utf8')
+	for await (const chunk of process.stdin) {
+		text += chunk
+		if (text.length > limit) break
+	}
+	return text
 }
 
 /** A real path as the ghost reaches it: its Volume path, else its path on this machine. */
