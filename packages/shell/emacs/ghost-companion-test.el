@@ -32,6 +32,9 @@
 (defvar ghost-companion-test--stops 0
   "How often the source `test' was stopped.")
 
+(defvar ghost-companion-test--builds nil
+  "The buffers of the builds the test started.")
+
 (defconst ghost-companion-test--silent
   "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"silent\"}")
 
@@ -100,6 +103,7 @@ Edits are context, and the source `test' may cause a batch."
           (ghost-companion-test--timers nil)
           (ghost-companion-test--emit nil)
           (ghost-companion-test--stops 0)
+          (ghost-companion-test--builds nil)
           (run-at-time (symbol-function 'run-at-time))
           (cancel-timer (symbol-function 'cancel-timer))
           (source (find-file-noselect (expand-file-name "count.c" root))))
@@ -151,11 +155,10 @@ Edits are context, and the source `test' may cause a batch."
               (when (process-live-p ghost-companion--process)
                 (delete-process ghost-companion--process))
               (ghost-companion-mode -1)
-              (dolist (buffer (buffer-list))
-                (when (string-prefix-p "*build" (buffer-name buffer))
-                  (when (get-buffer-process buffer)
-                    (delete-process (get-buffer-process buffer)))
-                  (kill-buffer buffer))))))
+              (dolist (buffer ghost-companion-test--builds)
+                (when (get-buffer-process buffer)
+                  (delete-process (get-buffer-process buffer)))
+                (kill-buffer buffer)))))
        (with-current-buffer source (set-buffer-modified-p nil))
        (kill-buffer source)
        (delete-directory bin t)
@@ -218,15 +221,16 @@ Return the batch, once its outcome is taken."
   (setq ghost-companion-sources sources)
   (ghost-companion-mode 1))
 
-(defun ghost-companion-test--start (command &optional name mode)
+(defun ghost-companion-test--start (command &optional mode)
   "Start COMMAND as `compile' does, from the current buffer.  Return its process.
-It runs in the buffer `*build*', or `*build NAME*', in MODE when given.
-No buffer is saved for it."
-  (let ((compilation-ask-about-save nil)
-        (compilation-save-buffers-predicate #'ignore)
-        (compilation-always-kill t)
-        (compilation-buffer-name-function
-         (lambda (_mode) (if name (format "*build %s*" name) "*build*"))))
+It runs in a buffer of its own, in MODE when given.  No buffer is saved
+for it."
+  (let* ((buffer (generate-new-buffer "*ghost-companion-test build*"))
+         (compilation-ask-about-save nil)
+         (compilation-save-buffers-predicate #'ignore)
+         (compilation-always-kill t)
+         (compilation-buffer-name-function (lambda (_mode) (buffer-name buffer))))
+    (push buffer ghost-companion-test--builds)
     (get-buffer-process (if mode
                             (compilation-start command mode)
                           (compile command)))))
@@ -238,9 +242,9 @@ No buffer is saved for it."
       (accept-process-output nil 0.05))
     (should-not (memq proc compilation-in-progress))))
 
-(defun ghost-companion-test--build (command &optional name mode)
+(defun ghost-companion-test--build (command &optional mode)
   "Run COMMAND to its end, as `ghost-companion-test--start' does."
-  (ghost-companion-test--end (ghost-companion-test--start command name mode)))
+  (ghost-companion-test--end (ghost-companion-test--start command mode)))
 
 (defun ghost-companion-test--gated (gate output)
   "A command that prints OUTPUT once the file GATE exists."
@@ -1785,19 +1789,15 @@ No buffer is saved for it."
     (with-current-buffer source
       (ghost-companion-test--summon '(compilation-finished . observe))
       ;; A search is a job of a mode made from `compilation-mode'.
-      (ghost-companion-test--build "echo count.c:1:line 1" nil 'grep-mode)
+      (ghost-companion-test--build "echo count.c:1:line 1" 'grep-mode)
       ;; A build elsewhere, also one that enters the project.
       (let ((default-directory temporary-file-directory))
         (ghost-companion-test--build (format "cd %s && echo there" (shell-quote-argument root))))
-      (let ((default-directory "/ssh:example:/src/"))
-        (cl-letf (((symbol-function 'compilation-start)
-                   (lambda (&rest _)
-                     (with-current-buffer (get-buffer-create "*build remote*")
-                       (compilation-mode)
-                       (run-hook-with-args 'compilation-start-hook nil)
-                       (should-not ghost-companion--job)
-                       (current-buffer)))))
-          (ghost-companion-test--start "make")))
+      (with-temp-buffer
+        (setq default-directory "/ssh:example:/src/")
+        (compilation-mode)
+        (run-hook-with-args 'compilation-start-hook nil)
+        (should-not ghost-companion--job))
       (should-not ghost-companion--start)
       ;; One in a project nested here is of another conversation; one in
       ;; a directory of the project is told where it ran.
@@ -1814,7 +1814,7 @@ No buffer is saved for it."
         (let ((default-directory (expand-file-name "src/" root)))
           (ghost-companion-test--build "echo here")))
       ;; As is one started in Comint.
-      (ghost-companion-test--build "echo typed" "comint" t)
+      (ghost-companion-test--build "echo typed" t)
       (should (equal (mapcar (lambda (event) (take 3 event)) ghost-companion--events)
                      `((compilation-finished ,root "$ echo typed\nfinished\ntyped\n")
                        (compilation-finished ,(expand-file-name "src/" root)
@@ -1826,8 +1826,7 @@ No buffer is saved for it."
                     (ghost-companion-test--gated (expand-file-name "go" bin) "early"))))
         (ghost-companion-test--summon '(compilation-finished . observe))
         (let ((late (ghost-companion-test--start
-                     (ghost-companion-test--gated (expand-file-name "go" bin) "late")
-                     "late")))
+                     (ghost-companion-test--gated (expand-file-name "go" bin) "late"))))
           (ghost-companion-mode -1)
           (should-not compilation-start-hook)
           (should-not compilation-finish-functions)
@@ -1851,7 +1850,7 @@ No buffer is saved for it."
           (save-buffer 0)
           ;; An edit before the next one ends is not what that one found.
           (let ((second (ghost-companion-test--start
-                         (ghost-companion-test--gated then "second") "second")))
+                         (ghost-companion-test--gated then "second"))))
             (ghost-companion-test--type 1 "two ")
             (write-region "" nil go)
             (ghost-companion-test--end first)
@@ -1880,8 +1879,14 @@ No buffer is saved for it."
         (should (equal (ghost-companion-test--deliver 30 :reply silent)
                        (concat "Activity in Emacs, oldest first:\n\n"
                                "compilation-finished, at /:\n\n"
-                               "```\n$ echo third\nfinished\nthird\n```\n"
-                               "When it started, another text of /count.c was saved.\n")))
+                               "```\n$ echo third\nfinished\nthird\n```\n\n"
+                               "/count.c changed since the last observation.  As it was saved "
+                               "when the last compilation above started:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one two line 1\n+one line 1\n"
+                               " line 2\n line 3\n line 4\n```\n\n"
+                               "As it is now, with changes not yet saved, against that:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one line 1\n+one two line 1\n"
+                               " line 2\n line 3\n line 4\n```\n")))
         ;; With more changes not saved, it found what the ghost last saw.
         (save-buffer 0)
         (ghost-companion-test--type 40 "three ")
@@ -1902,7 +1907,34 @@ No buffer is saved for it."
         (should (equal (ghost-companion-test--deliver 70 :reply silent)
                        (concat "Activity in Emacs, oldest first:\n\n"
                                "compilation-finished, at /:\n\n"
-                               "```\n$ echo fifth\nfinished\nfifth\n```\n")))))))
+                               "```\n$ echo fifth\nfinished\nfifth\n```\n")))
+        ;; Put back as the ghost saw it after a build of another text,
+        ;; that text is still given.
+        (ghost-companion-test--type 80 "six ")
+        (save-buffer 0)
+        (ghost-companion-test--build "echo sixth")
+        (delete-char -4)
+        (save-buffer 0)
+        (should (equal (ghost-companion-test--deliver 90 :reply silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ echo sixth\nfinished\nsixth\n```\n\n"
+                               "/count.c changed since the last observation.  As it was saved "
+                               "when the last compilation above started:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one two three line 1\n"
+                               "+one two three six line 1\n"
+                               " line 2\n line 3\n line 4\n```\n\n"
+                               "As it is now, against that:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one two three six line 1\n"
+                               "+one two three line 1\n"
+                               " line 2\n line 3\n line 4\n```\n")))
+        ;; Seen, it is not told again.
+        (ghost-companion-test--at 100)
+        (ghost-companion-test--build "echo seventh")
+        (should (equal (ghost-companion-test--deliver 110 :reply silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ echo seventh\nfinished\nseventh\n```\n")))))))
 
 (ert-deftest ghost-companion-test-tells-apart-builds-that-overlap ()
   (ghost-companion-test--with
@@ -1916,7 +1948,7 @@ No buffer is saved for it."
           (ghost-companion-test--type 1 "two ")
           (save-buffer 0)
           (let ((second (ghost-companion-test--start
-                         (ghost-companion-test--gated quick "second") "second")))
+                         (ghost-companion-test--gated quick "second"))))
             ;; The one that started last ends first.
             (write-region "" nil quick)
             (ghost-companion-test--end second)
@@ -1966,9 +1998,11 @@ No buffer is saved for it."
                            "When it started, another text of /count.c was saved.\n\n")))
           ;; Each failure that was run again is there, in order and short,
           ;; of its own text.
-          (funcall says batch (concat "compilation-finished, at /, 2 times alike, run again below:\n"
+          (funcall says batch (concat "compilation-finished, at /, 2 times alike, "
+                                      "exited abnormally with code 1, run again below:\n"
                                       cut
-                                      "compilation-finished, at /, run again below:\n"
+                                      "compilation-finished, at /, "
+                                      "exited abnormally with code 1, run again below:\n"
                                       cut
                                       "compilation-finished, at /:\n\n```\n$ echo other; exit 1\n"
                                       "exited abnormally with code 1\nother\n```\n"
@@ -1984,10 +2018,34 @@ No buffer is saved for it."
                                       "$ printf 'odd\\001\\n\\n'\nfinished\nodd\001\n\n```\n\n"
                                       "/count.c changed since summon:\n\n```diff\n"
                                       "@@ -1,4 +1,4 @@\n-line 1\n+one two fixed line 1\n")))
+        ;; Two long commands that differ past the cut are not alike, and
+        ;; the first, run again, still says how it ended.
+        (ghost-companion-test--at 14)
+        (let ((long (concat "exit 1 #" (make-string 1200 ?x))))
+          (ghost-companion-test--build (concat long "a"))
+          (ghost-companion-test--build (concat long "b"))
+          (ghost-companion-test--build (concat long "a"))
+          ;; A blank line is output, unlike none.
+          (ghost-companion-test--build "echo")
+          (let ((batch (ghost-companion-test--deliver 24 :reply ghost-companion-test--silent)))
+            (should (string-prefix-p
+                     (concat "Activity in Emacs, oldest first:\n\n"
+                             "compilation-finished, at /, exited abnormally with code 1, "
+                             "run again below:\n\n```\n$ exit 1 #"
+                             (make-string 390 ?x) "\n[Omitted: 680 more characters.]\n```\n\n"
+                             "compilation-finished, at /:\n\n```\n$ exit 1 #"
+                             (make-string 992 ?x) "\n[Omitted: 209 more characters.]\n"
+                             "exited abnormally with code 1, without output\n```\n\n"
+                             "compilation-finished, at /:\n\n```\n$ exit 1 #")
+                     batch))
+            (should (string-suffix-p
+                     (concat "exited abnormally with code 1, without output\n```\n\n"
+                             "compilation-finished, at /:\n\n```\n$ echo\nfinished\n\n```\n")
+                     batch))))
         ;; The last failure is whole, cut only as any long event is.
-        (ghost-companion-test--at 20)
+        (ghost-companion-test--at 30)
         (ghost-companion-test--build "seq 1 2000; exit 2")
-        (let ((batch (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)))
+        (let ((batch (ghost-companion-test--deliver 40 :reply ghost-companion-test--silent)))
           (should (string-prefix-p
                    (concat "Activity in Emacs, oldest first:\n\n"
                            "compilation-finished, at /:\n\n```\n$ seq 1 2000; exit 2\n"
@@ -2165,10 +2223,12 @@ No buffer is saved for it."
           ;; that colours what it says is read without the colours.
           (should (string-match
                    (concat "\\`Activity in Emacs, oldest first:\n\n"
-                           "compilation-finished, at /, run again below:\n\n"
+                           "compilation-finished, at /, exited abnormally with code 1, "
+                           "run again below:\n\n"
                            "```\n\\$ cc -o count count\\.c && \\./count one\\.txt\n"
                            "exited abnormally with code 1\n"
-                           "count\\.c:11:[^z-a]*error[^z-a]*```\n"
+                           ;; A compiler may first say in which function.
+                           "[^z-a]*count\\.c:1[12]:[^z-a]*error[^z-a]*```\n"
                            "When it started, another text of /count\\.c was saved\\.\n\n")
                    batch))
           (should (< (match-end 0) 800))

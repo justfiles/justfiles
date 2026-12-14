@@ -180,8 +180,9 @@ Only until the next batch, which looks again at where each event is from.")
 Each is (NAME ORIGIN TEXT COUNT DIGEST . DETAILS): COUNT is how often it
 came in a row, and DIGEST tells apart texts that were cut alike, nil for
 a whole one.  DETAILS is a plist of what a build has more: `:saved', the
-files as saved when it started, from `ghost-companion--saved', its
-`:command', and whether it `:failed'.")
+files as saved when it started, from `ghost-companion--saved', the
+digest of its whole `:command', and how it `:failed', nil when it did
+not.")
 
 (defvar ghost-companion--omitted 0
   "How many pending events were dropped to keep within the bounds.")
@@ -406,9 +407,12 @@ DETAILS is what a build has more, as in `ghost-companion--events'."
                ;; Two long results may differ only in what is cut.
                (digest (and (not (eq text whole)) (secure-hash 'md5 whole)))
                (last (car ghost-companion--events)))
-          ;; Alike only when of the same files, too, whenever it started.
+          ;; Alike only when of the same files, too, whenever it started,
+          ;; and of the same command, cut or not.
           (if (and (equal (take 3 last) (list name origin text))
                    (equal (nth 4 last) digest)
+                   (equal (plist-get (nthcdr 5 last) :command)
+                          (plist-get details :command))
                    (equal (cdr (plist-get (nthcdr 5 last) :saved))
                           (cdr (plist-get details :saved))))
               (cl-incf (nth 3 last))
@@ -527,9 +531,10 @@ seen to start is reported, with the files as they were saved then."
                  (setq ghost-companion--job nil)
                  ;; Its own callback: one of an earlier summon is dead.
                  (when own
-                   (funcall own dir (ghost-companion--result command outcome start)
-                            :saved saved :command command
-                            :failed (not (string-prefix-p "finished" outcome))))))))))
+                   (let ((outcome (string-trim outcome)))
+                     (funcall own dir (ghost-companion--result command outcome start)
+                              :saved saved :command (secure-hash 'md5 command)
+                              :failed (and (not (equal outcome "finished")) outcome))))))))))
     (add-hook 'compilation-start-hook started)
     (add-hook 'compilation-finish-functions finished)
     (lambda ()
@@ -551,8 +556,9 @@ ends where Emacs wrote that it ended; colours are left out of it."
                     (buffer-substring-no-properties start end))))
       (format "$ %s\n%s%s"
               (ghost-companion--cut command ghost-companion--command-limit)
-              (string-trim outcome)
-              (if (string-blank-p output) ", without output" (concat "\n" output))))))
+              outcome
+              ;; A blank line is output.
+              (if (string-empty-p output) ", without output" (concat "\n" output))))))
 
 (ghost-companion-register-source 'buffer-edit #'ghost-companion--buffer-edit)
 (ghost-companion-register-source 'file-saved #'ghost-companion--file-saved)
@@ -717,41 +723,48 @@ first diff leads to, which the builds of the batch are taken to be of."
           (setf (ghost-companion--file-buffer entry) nil)
           (unless (ghost-companion--file-changed entry)
             (setf (ghost-companion--file-changed entry) 1))))
-      (when (ghost-companion--file-changed entry)
-        (pcase (ghost-companion--visit
-                file
-                (lambda ()
-                  (let* ((old (ghost-companion--file-text entry))
-                         (new (and (ghost-companion--room-p (buffer-size) entry)
-                                   (ghost-companion--text)))
-                         (digest (ghost-companion--digest)))
-                    (cond
-                     ;; Undone, or typed back.
-                     ((if old
-                          (and new (string= old new))
-                        (equal digest (ghost-companion--file-digest entry)))
-                      (setf (ghost-companion--file-changed entry) nil))
-                     ((<= left 0) (cl-incf later))
-                     (t (let* ((kept (ghost-companion--file-built entry))
-                               (then (and last (cdr kept)
-                                          (equal (car kept)
-                                                 (ghost-companion--saved-digest
-                                                  last file entry))
-                                          (cdr kept)))
-                               (part (ghost-companion--change file entry new then)))
-                          ;; Whole or with the next batch: only what is too
-                          ;; long for any batch is cut.
-                          (if (and parts (> (length (car part)) left))
-                              (cl-incf later)
-                            (setq left (- left (length (car part))))
-                            (push (car part) parts)
-                            (push (cons file (if (cdr part) (car kept) digest)) shown)
-                            (push (list entry new (ghost-companion--file-tick entry)
-                                        (unless (and old new) digest))
-                                  revisions))))))))
-          ('long (push (cons entry (format "%s changed.  It is too long to read back.\n"
-                                           (ghost--where file)))
-                       notes)))))
+      (let* ((kept (ghost-companion--file-built entry))
+             (old (ghost-companion--file-text entry))
+             ;; What the last build found, where that is kept and is not
+             ;; the baseline: told also of a file that is as it was.
+             (then (and last old (cdr kept)
+                        (not (string= (cdr kept) old))
+                        (equal (car kept)
+                               (ghost-companion--saved-digest last file entry))
+                        (cdr kept))))
+        (when (or then (ghost-companion--file-changed entry))
+          (pcase (ghost-companion--visit
+                  file
+                  (lambda ()
+                    (let* ((new (and (ghost-companion--room-p (buffer-size) entry)
+                                     (ghost-companion--text)))
+                           (digest (ghost-companion--digest))
+                           (same (if old
+                                     (and new (string= old new))
+                                   (equal digest (ghost-companion--file-digest entry)))))
+                      ;; Undone, or typed back.
+                      (when same
+                        (setf (ghost-companion--file-changed entry) nil))
+                      (cond
+                       ((and same (not then)))
+                       ((<= left 0) (cl-incf later))
+                       (t (let ((part (ghost-companion--change file entry new then)))
+                            (cond
+                             ((not part))
+                             ;; Whole or with the next batch: only what is
+                             ;; too long for any batch is cut.
+                             ((and parts (> (length (car part)) left))
+                              (cl-incf later))
+                             (t (setq left (- left (length (car part))))
+                                (push (car part) parts)
+                                (push (cons file (if (cdr part) (car kept) digest))
+                                      shown)
+                                (push (list entry new (ghost-companion--file-tick entry)
+                                            (unless (and old new) digest))
+                                      revisions)))))))))
+            ('long (push (cons entry (format "%s changed.  It is too long to read back.\n"
+                                             (ghost--where file)))
+                         notes))))))
     (when (> later 0)
       (push (format "[Omitted: the changes to %d more files.]\n" later) parts))
     ;; A note alone is nothing to send; it goes with what is.
@@ -799,7 +812,9 @@ A diff from its baseline to NEW, its text; else the lines around the
 latest change.  THEN is its text as saved when the last build of the
 batch started: where that is neither, BUILT is non-nil and TEXT has two
 diffs, to what that build found and from there to NEW.  They are cut to
-`ghost-companion--limit' characters together."
+`ghost-companion--limit' characters together.  Nil when there is
+nothing to say: it is as the ghost last saw it, and so was THEN, or
+`diff' did not run."
   (let* ((where (ghost--where file))
          (unsaved (if (buffer-modified-p) ", with changes not yet saved" ""))
          (old (ghost-companion--file-text entry))
@@ -819,7 +834,7 @@ diffs, to what that build found and from there to NEW.  They are cut to
       (list (format "%s changed since %s%s:\n\n%s"
                     where (ghost-companion--file-since entry) unsaved
                     (funcall block diff))))
-     (t
+     ((ghost-companion--file-changed entry)
       (list (format "%s changed%s.  No diff, as %s: the text around the latest change.\n\n%s"
                     where unsaved
                     (if (and old new) "`diff' did not run" "no copy of its text is kept")
@@ -1021,9 +1036,9 @@ farthest from point."
 (defun ghost-companion--activity (shown)
   "The pending events, oldest first, or nil without one.
 A failed build that was run again, the same command in the same place,
-is cut to its start.  Under a build is said which followed files were
-saved otherwise when it started than the batch has them: SHOWN, from
-`ghost-companion--changes', else their baselines."
+is cut to its start, under how it ended.  Under a build is said which
+followed files were saved otherwise when it started than the batch has
+them: SHOWN, from `ghost-companion--changes', else their baselines."
   (when ghost-companion--events
     (let* ((events (reverse ghost-companion--events))
            (files (and (seq-some (lambda (event) (plist-get (nthcdr 5 event) :saved))
@@ -1041,7 +1056,8 @@ saved otherwise when it started than the batch has them: SHOWN, from
          collect
          (pcase-let* ((`(,name ,origin ,text ,count ,_ . ,details) event)
                       (saved (plist-get details :saved))
-                      (again (and (plist-get details :failed)
+                      (failed (plist-get details :failed))
+                      (again (and failed
                                   (seq-some
                                    (lambda (other)
                                      (and (eq (car other) name)
@@ -1053,7 +1069,7 @@ saved otherwise when it started than the batch has them: SHOWN, from
             (format "%s, at %s%s%s:\n\n%s"
                     name (ghost--where origin)
                     (if (> count 1) (format ", %d times alike" count) "")
-                    (if again ", run again below" "")
+                    (if again (format ", %s, run again below" failed) "")
                     (ghost-companion--block
                      (if again
                          (ghost-companion--cut text ghost-companion--summary-limit)

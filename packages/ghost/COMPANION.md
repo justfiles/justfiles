@@ -347,7 +347,8 @@ listed as `observe` as it comes.
 - **An event.** One for each job when it ends, however many steps its
   command has: the command, of which 1,000 characters are kept, how Emacs
   says it ended, as `finished` or `exited abnormally with code 1`, and its
-  output without terminal colours, or `without output`. Like any event it
+  output without terminal colours, or `without output` when there is
+  none; a blank line is output. Like any event it
   is kept to 4,000 characters, the first ones, with the cut marked. The
   ending is of the command as a whole: for `cc count.c && ./a.out` it does
   not say which step failed, nor that the program ran, which only the
@@ -362,7 +363,8 @@ listed as `observe` as it comes.
   found. Where the last build of a batch found a file otherwise than it is
   now, as after an edit while it ran or with changes not saved, the file
   has two diffs: `As it was saved when the last compilation above
-  started`, then `As it is now, against that`. For that the text is kept
+  started`, then `As it is now, against that`. So has a file that is as
+  the ghost last saw it, when that build found it otherwise. For that the text is kept
   too, one copy for each file, of the build that started last, within the
   4,000,000 characters of all copies. Any build that found a file
   otherwise than the batch shows it says so beneath its event: saved `as
@@ -370,11 +372,13 @@ listed as `observe` as it comes.
   file too long to read back, one whose baseline was not saved, or after
   a reset. At most 5 files are named for one build, and the rest counted.
 - **Run again.** A failed build that the same command in the same place
-  follows in the batch is cut to its first 400 characters and marked `run
-  again below`; it stays in its place, with what it found. A failure not
+  follows in the batch is cut to its first 400 characters and marked with
+  how it ended and `run again below`; it stays in its place, with what it
+  found. A failure not
   run again and every build that finished stay whole, odd output and all.
-  The same result of the same saved files in a row is counted, `2 times
-  alike`; one of other files is told again. A build run again unchanged
+  The same result of the same command and saved files in a row is
+  counted, `2 times alike`; one of other files is told again, as is one
+  of a command that differs only past what is kept of it. A build run again unchanged
   after the ghost saw the changes has its result and no diff.
 
 ### The setup as it comes
