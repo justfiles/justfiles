@@ -1077,6 +1077,11 @@
            (should (process-live-p watch))
            (should ghost--idle-timer)
            (setq ghost--status '((busy)))
+           ;; Something else has a use for it.
+           (let ((ghost-keep-watch-functions (list #'ignore #'always)))
+             (ghost--idle)
+             (should (process-live-p watch))
+             (should ghost--idle-timer))
            (ghost--idle)
            (should-not (process-live-p watch))
            (should-not ghost--watch)

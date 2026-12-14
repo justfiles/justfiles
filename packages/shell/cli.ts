@@ -15,7 +15,7 @@ const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
   ghost context
   ghost ask "<text>" [--context <text>] [--steer] [--json]
-  ghost observe [--json] < batch
+  ghost observe [--json] [--id ID] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
   ghost watch [--json [--html]]
   ghost new [--handoff <text>]
@@ -43,6 +43,7 @@ const OPTIONS = {
 	effort: { type: 'string' },
 	handoff: { type: 'string' },
 	context: { type: 'string' },
+	id: { type: 'string' },
 	device: { type: 'boolean' }
 } as const
 
@@ -127,9 +128,9 @@ async function run(argv: string[]): Promise<number> {
 			}
 		}
 		case 'observe': {
-			// Only the selection and --json apply; another option must not be silently dropped.
+			// Only the selection, --json and --id apply; another option must not be silently dropped.
 			const options = Object.keys(values).filter(
-				(key) => !['agent', 'workspace', 'kb', 'json'].includes(key)
+				(key) => !['agent', 'workspace', 'kb', 'json', 'id'].includes(key)
 			)
 			// With --json every outcome is one line on stdout, a local refusal too.
 			const refuse = (message: string, code: number) => {
@@ -138,7 +139,8 @@ async function run(argv: string[]): Promise<number> {
 				return code
 			}
 			if (options.length > 0 || positionals.length > 0)
-				return refuse('observe takes only --json and the selection flags', 2)
+				return refuse('observe takes only --json, --id and the selection flags', 2)
+			if (values.id === '') return refuse('--id names the batch; it cannot be empty', 2)
 			if (process.stdin.isTTY) return refuse('observe reads a batch of activity on stdin', 2)
 			const text = await stdin(OBSERVATION_LIMIT)
 			if (text === undefined) return refuse('an observation batch must be UTF-8', 2)
@@ -147,7 +149,8 @@ async function run(argv: string[]): Promise<number> {
 				return refuse(`an observation holds at most ${OBSERVATION_LIMIT} characters`, 2)
 			const request = {
 				type: 'observe' as const,
-				id: randomUUID(),
+				// A client that sends a batch again itself names it, so it is still observed once.
+				id: values.id ?? randomUUID(),
 				text,
 				cwd: volumeCwd(process.cwd(), root)
 			}

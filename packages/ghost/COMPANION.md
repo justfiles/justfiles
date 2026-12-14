@@ -1,8 +1,9 @@
 # Ghost companion
 
 **Proposal, partly shipped:** [`ghost observe`](#ghost-observe) and the
-observation it makes, with its [reads of nearby source](#nearby-source), and in Emacs [summoning and a manual look](#summon-and-look);
-sources and the timers that send without asking are still proposed. Summon the selected Ghost to watch a project in
+observation it makes, with its [reads of nearby source](#nearby-source), and in Emacs [summoning and a manual look](#summon-and-look)
+and [sources, net diffs and batches](#sources-and-batches); the compilation
+and terminal sources are still proposed. Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
 
@@ -47,11 +48,11 @@ restriction into the next ask. Preserve ordinary asks and tool use.
 ## `ghost observe`
 
 ```sh
-ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
+ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] [--id ID] < batch
 ```
 
 - **Input.** One batch of activity as UTF-8 on stdin, at most 65,536
-  characters. Nothing goes on the command line. An empty batch, a longer
+  characters. None of it goes on the command line. An empty batch, a longer
   one, bytes that are not UTF-8, extra arguments or a terminal on stdin
   exit 2 without contacting the daemon.
 - **Binding.** The selection is resolved as for `ghost ask`. The request
@@ -60,7 +61,10 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
   observed once, also across a restart and a move to a fresh store; a
   retry never reports `busy` for its own batch. Of the batches before
   the latest move to a fresh store, the ghost remembers the newest 50, as
-  it does asks: retry an older one and it is a new batch.
+  it does asks: retry an older one and it is a new batch. `--id ID` names
+  the batch instead, for a client that sends one again itself after
+  `ghost observe` ended without an outcome: under the same ID it is still
+  observed once.
 - **Outcome.** A remark goes to stdout, exit 0. Silence prints nothing,
   exit 0. Busy prints `ghost: busy` on stderr, exit 3: nothing was
   admitted, so keep the batch and merge it with later events. A turn
@@ -182,11 +186,15 @@ from the directory of ghost.el on `load-path`:
 ```
 
 - `ghost-companion-mode` summons from a buffer of the project: it resolves
-  the selection, as `ghost-ask` does, and calls no model. A remote buffer
+  the selection, as `ghost-ask` does, and calls no model. While summoned
+  it keeps the watch running, hidden or not, which keeps the daemon up,
+  and starts it again when `*ghost*` is killed: a reset of the session is
+  seen when it happens. A remote buffer
   can't summon, even with a local workspace pinned. Switching agent, workspace or KB dismisses the companion,
   as does a command that follows another project.
 - `ghost-companion-look` sends the region, else the 20 lines either side of
-  point, as one `ghost observe --json` batch. It looks only at a local file
+  point, as one `ghost observe --json` batch, with the
+  [activity not sent yet](#sources-and-batches). It looks only at a local file
   of the summoned project from which `ghost-ask` would reach the summoned
   conversation: not a file of a nested project, nor one after another
   agent or KB was set. The batch
@@ -202,7 +210,120 @@ from the directory of ghost.el on `load-path`:
   was sent from: dismissed or summoned again, its outcome isn't reported,
   and its remark stays with the conversation it was sent to.
 
-Proposed first trial, not a prescription for how often to speak:
+### Sources and batches
+
+Shipped in ghost-companion.el too. As it comes, edits are context and
+nothing else is listed, so nothing is sent without a look.
+
+- **Sources.** `ghost-companion-sources` lists `(NAME . MODE)`: `observe`
+  may cause a batch, `context` starts its window and adds to it, and a
+  source left out is not started. Built in are `buffer-edit` and
+  `file-saved`; neither says anything itself. A source added to the list
+  starts at the next summon. One taken off it is unsubscribed then, or at
+  its next event when the list was changed in place; listed again, it
+  starts at the next summon.
+- **A source of your own.** `(ghost-companion-register-source NAME STARTER)`
+  starts nothing. At summon STARTER is called with `emit` and returns a
+  function that unsubscribes, called once. `(emit ORIGIN)` or
+  `(emit ORIGIN TEXT)` reports an event: ORIGIN is the file or directory
+  where it happened, and TEXT what the ghost should read of it, of which
+  the first 4,000 characters are kept. An event from outside the project,
+  from a project nested in it, where `ghost-ask` reaches another
+  conversation, or after dismissal or another summon, is dropped; where
+  each is from is looked at again as the batch is made. This
+  one reports the commands that end in Eshell, each where it was run:
+
+  ```elisp
+  (defvar-local my-eshell-command nil)
+
+  (defun my-eshell-source (emit)
+    (let ((keep (lambda ()
+                  (setq my-eshell-command
+                        (cons default-directory
+                              (string-trim (buffer-substring-no-properties
+                                            eshell-last-input-start
+                                            eshell-last-input-end))))))
+          (report (lambda ()
+                    (when my-eshell-command
+                      (funcall emit (car my-eshell-command)
+                               (format "$ %s\nexit status %d"
+                                       (cdr my-eshell-command)
+                                       eshell-last-command-status))
+                      (setq my-eshell-command nil)))))
+      (add-hook 'eshell-pre-command-hook keep)
+      (add-hook 'eshell-post-command-hook report)
+      (lambda ()
+        (remove-hook 'eshell-pre-command-hook keep)
+        (remove-hook 'eshell-post-command-hook report))))
+
+  (ghost-companion-register-source 'eshell-command #'my-eshell-source)
+  (setf (alist-get 'eshell-command ghost-companion-sources) 'observe)
+  ```
+- **Changes.** Every batch, a look's too, has the net change to each file
+  edited, whichever source caused it: a `diff -U3` of the buffer's text
+  from its baseline, said to be unsaved when it is. The baseline is the
+  text before the first edit after summon, kept in memory, so the first
+  diff is “since summon” and later ones “since the last observation”.
+  It moves to the text that was sent when the ghost remarks or stays
+  silent, and not when the ghost is busy or fails, nor at a save, nor
+  past edits made while the ghost looked. An edit taken back leaves
+  nothing to say. No copy is kept of a file over 200,000 characters, and
+  `diff` may be missing: then the batch has the 20 lines either side of
+  the latest change, and says why. Followed are the files a look would
+  take. When the buffer of one was closed, or visits another file by
+  now, what was saved of the file is what changed, edits the ghost saw
+  and nobody saved among it; one too long to read back is only named,
+  with a batch that has more to say, and one that left the project is
+  dropped. The copies of a session take
+  4,000,000 characters together: a file beyond that has none.
+- **When.** A batch goes once a source listed as `observe` reported,
+  `ghost-companion-observation-window` seconds (10) passed since the first
+  pending activity, and Emacs saw no input for
+  `ghost-companion-quiet-period` seconds (3). The two run side by side:
+  activity at 0 s, a result at 7 s and typing until 9 s go at 12 s. While
+  an ask from Emacs is out or the ghost is busy the batch waits, and is
+  tried again a quiet period later. With nothing to say, nothing is sent.
+- **One at a time.** Activity while a batch is out is of the next, whose
+  window started with it. A batch the ghost turned away as busy is kept,
+  ahead of what came since, and its window starts again. One that ended
+  without an outcome is sent once more under its ID, 5 seconds later at
+  the earliest and after a pause and any ask as before, then said to
+  have failed and dropped. A failure is said in the echo area, and
+  drops the events of the batch; its changes come again with the next.
+- **Bounds.** At most 20 pending events and 16,000 characters of them;
+  the oldest go first, and the batch says how many. The same event again
+  in a row is counted, not repeated. Changes take 16,000 characters: a
+  file whose diff or excerpt does not fit in what is left waits whole
+  for the next batch, and only one longer than that on its own is cut,
+  with a count of what is left out. A cut is at the end of a line, or
+  in a line too long to drop. A batch still over the 65,536 characters
+  `ghost observe` takes is cut there, and its changes come again with
+  the next. Every omission is marked.
+- **A reset.** When the watch shows the session was reset since summon,
+  the unsent activity and the baselines are dropped: the first diff after
+  it is “since the session was reset”. The watch runs for as long as the
+  ghost is summoned, so this comes before the next batch, unless the two
+  cross.
+- **Limits.** Two promises hold this far, and no further:
+  - *Nothing goes to another conversation.* Where an event, a cause for
+    a batch or a file is from is judged when it is reported and again as
+    the batch is made: local, inside the project, and not in a project
+    nested in it. A path that leads elsewhere only in between is not
+    noticed, and a batch that is made, whether held, out or to be sent
+    again, is not judged again. An event of a source of your own is
+    placed by its ORIGIN alone: an agent or KB set for the buffer that
+    reports it is not looked at. For an edited file it is, when the
+    file is first followed and, while its buffer is open, as the batch
+    is made; a look checks it each time.
+  - *The ghost is not said to have seen what it did not.* A baseline
+    moves only when the ghost remarked on, or stayed silent to, a batch
+    with the file's change in it. The one change that counts as seen in
+    part is one longer than any batch holds, which the batch says. Of a
+    file with no copy kept the ghost gets excerpts, not the net change,
+    and a digest tells an edit taken back.
+
+Proposed first trial, not a prescription for how often to speak;
+`compilation-finished` is not there yet:
 
 ```elisp
 (setq ghost-companion-sources
