@@ -198,7 +198,7 @@ describe('serve', () => {
 		expect(results[0]?.text).toContain('workspace a')
 		// A link that climbs out is refused; an absolute target is a Volume path, with nothing there.
 		expect(results[1]?.text).toMatch(/up is outside what may be read/)
-		expect(results[2]?.text).toMatch(/outside\.txt is not a file/)
+		expect(results[2]?.text).toMatch(/abs is not a file/)
 		expect(JSON.stringify(results)).not.toMatch(/SECRET|workspace b/)
 		// Watchers see the remark and nothing of the reading.
 		await new Promise((resolve) => setTimeout(resolve, 50))

@@ -170,7 +170,8 @@ function covers(deny: readonly string[], p: string): boolean {
  * The path a Volume call on `p` lands on, walked in the Volume's order: each symlink is
  * resolved before a `..` after it, the last one only with `follow`. Missing entries are kept
  * as named, and so is a dangling link's target, since a write through it creates that target.
- * A step above the root stays at the root, as in the Volume; with `strict` it is an error.
+ * A step above the root stays at the root, as in the Volume. With `strict` that is an error,
+ * and so is a step through what is missing or no directory, as for a read in the Volume.
  */
 async function reached(
 	vol: Pick<Volume, 'lstat' | 'readlink'>,
@@ -190,9 +191,16 @@ async function reached(
 			continue
 		}
 		const next = join(at, name)
+		const last = queue.length === 0
 		const st =
-			queue.length === 0 && !follow ? undefined : await vol.lstat(next).catch(() => undefined)
+			last && !follow
+				? undefined
+				: await vol.lstat(next).catch((error) => {
+						if (strict && !last) throw error
+						return undefined
+					})
 		if (st?.type !== FileType.Symlink) {
+			if (strict && !last && st?.type !== FileType.Directory) throw new Error(`ENOTDIR: ${p}`)
 			at = next
 			continue
 		}
@@ -207,7 +215,8 @@ async function reached(
 /**
  * Where a reader kept inside `vol` finds `p`, every symlink resolved. Rejects a path that
  * steps above the root, itself or through a link, where the Volume would stop at the root,
- * and one `deny` covers, as named or as reached. An absolute link target is a Volume path.
+ * one `deny` covers, as named or as reached, and one the Volume cannot walk, with its
+ * `ENOENT` or `ENOTDIR`. An absolute link target is a Volume path.
  */
 export async function confined(
 	vol: Pick<Volume, 'lstat' | 'readlink'>,

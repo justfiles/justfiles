@@ -3209,6 +3209,7 @@ describe('observations', () => {
 			await world.symlink('/private/key', '/counter/key')
 			await world.symlink('/private', '/counter/dir')
 			await world.symlink('loop', '/counter/loop')
+			await world.symlink('missing/../count.c', '/counter/dangling')
 			await world.writeFile('/counter/count.o', new Uint8Array([0x7f, 0x45, 0xff, 0xfe]))
 			await world.writeFile('/counter/nul.c', enc('int a;\0'))
 			await world.writeFile('/counter/empty.c', new Uint8Array())
@@ -3228,6 +3229,9 @@ describe('observations', () => {
 				['dir/key', outside],
 				['loop', outside],
 				['missing.c', /\/counter\/missing\.c is not a file/],
+				['missing/../count.c', /is not a file/],
+				['count.c/../count.c', /is not a file/],
+				['dangling', /is not a file/],
 				['/counter', /\/counter is not a file/],
 				['count.o', /could not be read as text/],
 				['nul.c', /could not be read as text/],
@@ -3332,6 +3336,36 @@ describe('observations', () => {
 			expect(looks).toBeGreaterThanOrEqual(2)
 			expect(results).toMatchObject([{ isError: true }])
 			expect(JSON.stringify(results)).not.toContain('CLAMPED')
+		})
+
+		it('hands over nothing when the link it read through points elsewhere by the end', async () => {
+			const world = volume(memStore())
+			await put(world, '/src/old.c', 'int old;\n')
+			await put(world, '/private/key', 'SECRET')
+			await world.symlink('old.c', '/src/current.c')
+			const racing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'readFile') return Reflect.get(target, key)
+					return async (file: string) => {
+						const bytes = await target.readFile(file)
+						if (file === '/src/old.c') {
+							await target.rm('/src/current.c')
+							await target.symlink('/private/key', '/src/current.c')
+						}
+						return bytes
+					}
+				}
+			})
+			const ghost = await openGhost({
+				...depsOn(await openNodeSqliteState(':memory:'), racing),
+				deny: ['/private']
+			})
+			open.push(ghost)
+
+			const results = await reading(ghost, [{ path: 'current.c' }], '/src')
+
+			expect(results).toMatchObject([{ isError: true }])
+			expect(results[0]?.text).toMatch(/changed while it was read/)
 		})
 
 		it('still answers when the workspace cannot be scanned or watched', async () => {

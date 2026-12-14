@@ -265,8 +265,9 @@ export function volumeEnv(
 		return env
 	}
 	const read = async (path: string, maxBytes: number) => {
-		const at = await confined(volume, deny, path).catch(() => {
-			throw new Error(`${path} is outside what may be read.`)
+		const at = await confined(volume, deny, path).catch((error) => {
+			const missing = /^ENO(ENT|TDIR)/.test(messageOf(error))
+			throw new Error(`${path} is ${missing ? 'not a file' : 'outside what may be read'}.`)
 		})
 		const found = await volume.lstat(at).catch(() => undefined)
 		if (found?.type !== FileType.Regular) throw new Error(`${at} is not a file.`)
@@ -276,7 +277,7 @@ export function volumeEnv(
 		// followed. Hand over only the content the checked file held, an empty one may have no
 		// hash, and only when the path still leads to that file.
 		const held = found.contentHash ?? (found.size === 0n ? await sha256Hex(new Uint8Array()) : '')
-		const still = await confined(volume, deny, at).catch(() => undefined)
+		const still = await confined(volume, deny, path).catch(() => undefined)
 		const now = await volume.lstat(at).catch(() => undefined)
 		if ((await sha256Hex(bytes)) !== held || still !== at || now?.ino !== found.ino)
 			throw new Error(`${at} changed while it was read.`)
