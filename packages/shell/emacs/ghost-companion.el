@@ -542,11 +542,15 @@ once the ghost saw TEXT, and TICK tells whether it changed since."
                    ((and old new (string= old new))
                     (setf (ghost-companion--file-changed entry) nil))
                    ((<= left 0) (cl-incf later))
-                   (t (let ((part (ghost-companion--change file entry new left)))
-                        (setq left (- left (length part)))
-                        (push part parts)
-                        (push (list entry new (ghost-companion--file-tick entry))
-                              revisions)))))))
+                   (t (let ((part (ghost-companion--change file entry new)))
+                        ;; Whole or with the next batch: only what is too
+                        ;; long for any batch is cut.
+                        (if (and parts (> (length part) left))
+                            (cl-incf later)
+                          (setq left (- left (length part)))
+                          (push part parts)
+                          (push (list entry new (ghost-companion--file-tick entry))
+                                revisions))))))))
         ('long (push (cons entry (format "%s changed.  It is too long to read back.\n"
                                          (ghost--where file)))
                      notes))))
@@ -589,10 +593,10 @@ be read is passed over."
             (let ((buffer-file-name file))
               (funcall fn))))))))
 
-(defun ghost-companion--change (file entry new limit)
-  "How FILE, of ENTRY and this buffer, changed, in about LIMIT characters.
+(defun ghost-companion--change (file entry new)
+  "How FILE, of ENTRY and this buffer, changed.
 A diff from its baseline to NEW, its text; else the lines around the
-latest change."
+latest change.  Either is cut to `ghost-companion--limit' characters."
   (let* ((where (ghost--where file))
          (unsaved (if (buffer-modified-p) ", with changes not yet saved" ""))
          (old (ghost-companion--file-text entry))
@@ -600,7 +604,8 @@ latest change."
     (if diff
         (format "%s changed since %s%s:\n\n%s"
                 where (ghost-companion--file-since entry) unsaved
-                (ghost-companion--block (ghost-companion--cut diff limit) "diff"))
+                (ghost-companion--block (ghost-companion--cut diff ghost-companion--limit)
+                                        "diff"))
       (format "%s changed%s.  No diff, as %s: the text around the latest change.\n\n%s"
               where unsaved
               (if (and old new) "`diff' did not run" "no copy of its text is kept")
@@ -608,7 +613,7 @@ latest change."
                 (save-restriction
                   (widen)
                   (goto-char (min (ghost-companion--file-changed entry) (point-max)))
-                  (ghost-companion--lines nil limit)))))))
+                  (ghost-companion--lines nil ghost-companion--limit)))))))
 
 (defun ghost-companion--diff (old new)
   "The unified diff from the text OLD to NEW, without its header.

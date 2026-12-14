@@ -291,8 +291,9 @@ nothing else is listed, so nothing is sent without a look.
 - **Bounds.** At most 20 pending events and 16,000 characters of them;
   the oldest go first, and the batch says how many. The same event again
   in a row is counted, not repeated. Changes take 16,000 characters: a
-  longer diff or excerpt is cut, and files beyond that wait for the next
-  batch. A batch still over the 65,536 characters `ghost observe` takes
+  file whose diff or excerpt does not fit in what is left waits whole
+  for the next batch, and only one longer than that on its own is cut,
+  with a count of what is left out. A batch still over the 65,536 characters `ghost observe` takes
   is cut there, and its changes come again with the next.
   Every omission is marked.
 - **A reset.** When the watch shows the session was reset since summon,

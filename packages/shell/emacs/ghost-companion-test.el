@@ -1459,24 +1459,30 @@ Return the batch, once its outcome is taken."
                            "test, at /:\n\n```\nvalue\n```\n\n"
                            "test, at /, 2 times alike:\n\n```\n  value\n```\n")))))
 
-(ert-deftest ghost-companion-test-fits-an-excerpt-in-what-is-left-for-changes ()
+(ert-deftest ghost-companion-test-a-change-that-does-not-fit-waits-whole ()
   (ghost-companion-test--with
     (setq ghost-companion-sources '((buffer-edit . observe)))
     (let ((other (find-file-noselect (expand-file-name "wc.c" root)))
-          (ghost-companion--limit 600)
-          (ghost-companion--baseline-limit 1000))
+          (ghost-companion--limit 600))
       (unwind-protect
           (with-current-buffer source
             (ghost-companion-test--type 0 "one ")
             (with-current-buffer other
-              (dotimes (_ 100) (insert (make-string 79 ?x) "\n")))
-            (let* ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent))
-                   (second (string-search "/wc.c changed" batch)))
-              (should second)
-              (should (string-match "beyond these \\([0-9]+\\) characters around point" batch))
-              ;; What the diff of the first file left of the 600.
-              (should (= (string-to-number (match-string 1 batch)) (- 601 second)))
-              (should (< (length batch) 1000))))
+              (dotimes (_ 5) (insert (make-string 79 ?x) "\n")))
+            ;; Not cut to what the first file left of the 600.
+            (let ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)))
+              (should (string-prefix-p "/count.c changed since summon" batch))
+              (should-not (string-search "wc.c" batch))
+              (should (string-suffix-p "```\n\n[Omitted: the changes to 1 more files.]\n"
+                                       batch)))
+            (with-current-buffer other
+              (ghost-companion-test--type 20 "int n;\n"))
+            (should (equal (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)
+                           (concat "/wc.c changed since summon, with changes not yet saved:\n\n"
+                                   "```diff\n@@ -0,0 +1,6 @@\n"
+                                   (mapconcat (lambda (_) (concat "+" (make-string 79 ?x) "\n"))
+                                              (number-sequence 1 5) "")
+                                   "+int n;\n```\n"))))
         (with-current-buffer other (set-buffer-modified-p nil))
         (kill-buffer other)))))
 
