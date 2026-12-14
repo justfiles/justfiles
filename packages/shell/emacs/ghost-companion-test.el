@@ -1833,6 +1833,21 @@ for it."
           (ghost-companion-test--end late)
           (ghost-companion-test--end early))
         (delete-file (expand-file-name "go" bin)))
+      ;; Nor is one told whose buffer of origin is of another place by
+      ;; its end.
+      (let* ((go (expand-file-name "go" bin))
+             (from (generate-new-buffer " *ghost-companion-test from*"))
+             (moved (with-current-buffer from
+                      (setq default-directory root)
+                      (ghost-companion-test--start
+                       (ghost-companion-test--gated go "moved")))))
+        (should (buffer-local-value 'ghost-companion--job
+                                    (car ghost-companion-test--builds)))
+        (with-current-buffer from (setq default-directory temporary-file-directory))
+        (write-region "" nil go)
+        (ghost-companion-test--end moved)
+        (delete-file go)
+        (kill-buffer from))
       ;; Nor is one started in a buffer where another agent is set, though
       ;; none is set in the buffer of the build, also when it is run again
       ;; from there.  Started here once more, it is told.

@@ -581,12 +581,12 @@ of the summoned conversation, as `ghost-companion--whose' has it."
                             ghost-companion--job))
                  (setq ghost-companion--job nil)
                  ;; Its own callback: one of an earlier summon is dead.  An
-                 ;; agent or KB set as it ran names another conversation.
+                 ;; agent or KB set as it ran names another conversation,
+                 ;; as does another place for the buffer it was started in.
                  (when (and own
                             (or (not (buffer-live-p from))
                                 (with-current-buffer from
-                                  (let ((default-directory dir))
-                                    (ignore-errors (ghost-companion--here-p))))))
+                                  (ignore-errors (ghost-companion--here-p)))))
                    (let ((outcome (string-trim outcome)))
                      (pcase-let ((`(,text ,head ,rest)
                                   (ghost-companion--result command outcome start)))
@@ -739,16 +739,13 @@ answers in another conversation: nothing more is said of it."
           (lambda (a b) (string< (car a) (car b))))))
 
 (defun ghost-companion--saved ()
-  "The followed files as they are saved now, as (TIME EPOCH (FILE . DIGEST) ...).
+  "The followed files as they are saved now, as (TIME EPOCH . FILES).
 What a build that starts now, at TIME, finds: not the changes of a
-buffer that are not saved.  DIGEST is nil for a file that cannot be read
-back.  Each file keeps the text too, of the latest call only, where
-there is room for a copy."
-  (cl-list*
-   (current-time)
-   ghost-companion--epoch
-   (mapcar
-    (pcase-lambda (`(,file . ,entry))
+buffer that are not saved.  FILES is a table of the digest of each, nil
+for a file that cannot be read back.  Each file keeps the text too, of
+the latest call only, where there is room for a copy."
+  (let ((files (make-hash-table :test #'equal)))
+    (pcase-dolist (`(,file . ,entry) (ghost-companion--followed))
       (let (digest)
         (ghost-companion--visit
          file
@@ -760,8 +757,8 @@ there is room for a copy."
                          (and (ghost-companion--room-p (buffer-size) entry t)
                               (ghost-companion--text))))))
          t)
-        (cons file digest)))
-    (ghost-companion--followed))))
+        (puthash file digest files)))
+    (cl-list* (current-time) ghost-companion--epoch files)))
 
 (defun ghost-companion--base (entry)
   "The digest of the baseline of ENTRY."
@@ -775,11 +772,13 @@ saved as its baseline then, when that was written before and is still
 its first."
   (pcase-let ((`(,time ,epoch . ,files) saved))
     (and (eql epoch ghost-companion--epoch)
-         (if-let* ((known (assoc file files)))
-             (cdr known)
-           (and (ghost-companion--file-original entry)
-                (time-less-p (ghost-companion--file-original entry) time)
-                (ghost-companion--base entry))))))
+         ;; A table, for the many files a long session may follow.
+         (let ((known (gethash file files t)))
+           (if (not (eq known t))
+               known
+             (and (ghost-companion--file-original entry)
+                  (time-less-p (ghost-companion--file-original entry) time)
+                  (ghost-companion--base entry)))))))
 
 (defun ghost-companion--changes (more)
   "The net changes to the followed files, as (TEXT REVISIONS SHOWN).
