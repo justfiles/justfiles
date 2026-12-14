@@ -6,6 +6,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'compile)
 (require 'ert)
 (require 'ghost-companion)
 (require 'ghost-test)
@@ -30,6 +31,9 @@
 
 (defvar ghost-companion-test--stops 0
   "How often the source `test' was stopped.")
+
+(defvar ghost-companion-test--builds nil
+  "The buffers of the builds the test started.")
 
 (defconst ghost-companion-test--silent
   "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"silent\"}")
@@ -99,6 +103,7 @@ Edits are context, and the source `test' may cause a batch."
           (ghost-companion-test--timers nil)
           (ghost-companion-test--emit nil)
           (ghost-companion-test--stops 0)
+          (ghost-companion-test--builds nil)
           (run-at-time (symbol-function 'run-at-time))
           (cancel-timer (symbol-function 'cancel-timer))
           (source (find-file-noselect (expand-file-name "count.c" root))))
@@ -149,7 +154,11 @@ Edits are context, and the source `test' may cause a batch."
                   ,@body)
               (when (process-live-p ghost-companion--process)
                 (delete-process ghost-companion--process))
-              (ghost-companion-mode -1))))
+              (ghost-companion-mode -1)
+              (dolist (buffer ghost-companion-test--builds)
+                (when (get-buffer-process buffer)
+                  (delete-process (get-buffer-process buffer)))
+                (kill-buffer buffer)))))
        (with-current-buffer source (set-buffer-modified-p nil))
        (kill-buffer source)
        (delete-directory bin t)
@@ -205,6 +214,42 @@ Return the batch, once its outcome is taken."
     (should-not (eq ghost-companion--process old)))
   (ghost-companion-test--wait ghost-companion--process)
   (ghost-companion-test--file ghost-companion-test--bin "observe.in"))
+
+(defun ghost-companion-test--summon (&rest sources)
+  "Summon the ghost anew from the current buffer, with SOURCES listed."
+  (ghost-companion-mode -1)
+  (setq ghost-companion-sources sources)
+  (ghost-companion-mode 1))
+
+(defun ghost-companion-test--start (command &optional mode)
+  "Start COMMAND as `compile' does, from the current buffer.  Return its process.
+It runs in a buffer of its own, in MODE when given.  No buffer is saved
+for it."
+  (let* ((buffer (generate-new-buffer "*ghost-companion-test build*"))
+         (compilation-ask-about-save nil)
+         (compilation-save-buffers-predicate #'ignore)
+         (compilation-always-kill t)
+         (compilation-buffer-name-function (lambda (_mode) (buffer-name buffer))))
+    (push buffer ghost-companion-test--builds)
+    (get-buffer-process (if mode
+                            (compilation-start command mode)
+                          (compile command)))))
+
+(defun ghost-companion-test--end (proc)
+  "Wait until the build PROC ended, and Emacs took note."
+  (let ((deadline (+ (float-time) 30)))
+    (while (and (memq proc compilation-in-progress) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (should-not (memq proc compilation-in-progress))))
+
+(defun ghost-companion-test--build (command &optional mode)
+  "Run COMMAND to its end, as `ghost-companion-test--start' does."
+  (ghost-companion-test--end (ghost-companion-test--start command mode)))
+
+(defun ghost-companion-test--gated (gate output)
+  "A command that prints OUTPUT once the file GATE exists."
+  (format "while [ ! -e %s ]; do sleep 0.05; done; echo %s"
+          (shell-quote-argument gate) output))
 
 (defun ghost-companion-test--file (dir name)
   "The contents of NAME in DIR."
@@ -1677,6 +1722,862 @@ Return the batch, once its outcome is taken."
       ;; Still context: it waits for a look.
       (should-not ghost-companion--eligible)
       (should-not ghost-companion-test--timers))))
+
+;;;; Builds
+
+(ert-deftest ghost-companion-test-a-build-is-the-one-cause-as-it-comes ()
+  (should (equal (eval (car (get 'ghost-companion-sources 'standard-value)) t)
+                 '((buffer-edit . context) (compilation-finished . observe))))
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(buffer-edit . context)
+                                    '(compilation-finished . observe))
+      ;; Edits and saves alone never invoke the ghost.
+      (ghost-companion-test--type 0 "one ")
+      (save-buffer 0)
+      (should ghost-companion--start)
+      (should-not ghost-companion--eligible)
+      (ghost-companion-test--at 100)
+      (should-not ghost-companion--process)
+      ;; A build does, after the window from the first edit and a pause.
+      (setq ghost-companion-test--input 100)
+      (ghost-companion-test--build "echo built")
+      (should ghost-companion--eligible)
+      (ghost-companion-test--at 102)
+      (should-not ghost-companion--process)
+      (should (equal (ghost-companion-test--deliver 103 :reply ghost-companion-test--silent)
+                     (concat "Activity in Emacs, oldest first:\n\n"
+                             "compilation-finished, at /:\n\n"
+                             "```\n$ echo built\nfinished\nbuilt\n```\n\n"
+                             "/count.c changed since summon:\n\n"
+                             "```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one line 1\n"
+                             " line 2\n line 3\n line 4\n```\n"))))))
+
+(ert-deftest ghost-companion-test-tells-a-build-with-edits-off ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      ;; An edit is no activity now; the build still has what changed.
+      (ghost-companion-test--type 0 "one ")
+      (save-buffer 0)
+      (should-not ghost-companion--start)
+      (ghost-companion-test--at 50)
+      (ghost-companion-test--build "echo built; echo more >&2; exit 3")
+      (should (equal ghost-companion--start 50))
+      (should (equal (ghost-companion-test--deliver 60 :reply ghost-companion-test--silent)
+                     (concat "Activity in Emacs, oldest first:\n\n"
+                             "compilation-finished, at /:\n\n"
+                             "```\n$ echo built; echo more >&2; exit 3\n"
+                             "exited abnormally with code 3\nbuilt\nmore\n```\n\n"
+                             "/count.c changed since summon:\n\n"
+                             "```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one line 1\n"
+                             " line 2\n line 3\n line 4\n```\n")))
+      (should (equal (ghost-companion-test--file bin "observe.cwd")
+                     (concat (directory-file-name root) "\n")))
+      ;; Seen: run again unchanged, it has its result and no diff, and
+      ;; says when it printed nothing.
+      (ghost-companion-test--at 100)
+      (ghost-companion-test--build "true")
+      (should (equal (ghost-companion-test--deliver 110 :reply ghost-companion-test--silent)
+                     (concat "Activity in Emacs, oldest first:\n\n"
+                             "compilation-finished, at /:\n\n"
+                             "```\n$ true\nfinished, without output\n```\n"))))))
+
+(ert-deftest ghost-companion-test-tells-builds-of-the-project-from-other-jobs ()
+  (ghost-companion-test--with
+    (make-directory (expand-file-name "sub" root))
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      ;; Neither of these has the CLI asked whose conversation it is of.
+      (let ((asked 0)
+            (resolve (symbol-function 'ghost--resolve)))
+        (cl-letf (((symbol-function 'ghost--resolve)
+                   (lambda () (cl-incf asked) (funcall resolve))))
+          ;; A search is a job of a mode made from `compilation-mode'.
+          (ghost-companion-test--build "echo count.c:1:line 1" 'grep-mode)
+          ;; A build elsewhere, also one that enters the project.
+          (let ((default-directory temporary-file-directory))
+            (ghost-companion-test--build
+             (format "cd %s && echo there" (shell-quote-argument root)))))
+        (should (= asked 0)))
+      (with-temp-buffer
+        (setq default-directory "/ssh:example:/src/")
+        (compilation-mode)
+        (run-hook-with-args 'compilation-start-hook nil)
+        (should-not ghost-companion--job))
+      (should-not ghost-companion--start)
+      ;; One in a project nested here is of another conversation; one in
+      ;; a directory of the project is told where it ran.
+      (make-directory (expand-file-name "src" root))
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _)
+                   (cons 'transient
+                         (if (file-in-directory-p default-directory (expand-file-name "sub/" root))
+                             (expand-file-name "sub/" root)
+                           root)))))
+        (let ((default-directory (expand-file-name "sub/" root)))
+          (ghost-companion-test--build "echo nested"))
+        (should-not ghost-companion--start)
+        (let ((default-directory (expand-file-name "src/" root)))
+          (ghost-companion-test--build "echo here")))
+      ;; One that starts or ends where `ghost-ask' reaches another
+      ;; conversation, with another agent set, is not told.
+      (let ((late (let ((ghost-agent "bob"))
+                    (ghost-companion-test--build "echo elsewhere")
+                    (ghost-companion-test--start
+                     (ghost-companion-test--gated (expand-file-name "go" bin) "late"))))
+            (early (ghost-companion-test--start
+                    (ghost-companion-test--gated (expand-file-name "go" bin) "early"))))
+        (let ((ghost-agent "bob"))
+          (write-region "" nil (expand-file-name "go" bin))
+          (ghost-companion-test--end late)
+          (ghost-companion-test--end early))
+        (delete-file (expand-file-name "go" bin)))
+      ;; Nor is one told whose buffer of origin is of another place by
+      ;; its end.
+      (let* ((go (expand-file-name "go" bin))
+             (from (generate-new-buffer " *ghost-companion-test from*"))
+             (moved (with-current-buffer from
+                      (setq default-directory root)
+                      (ghost-companion-test--start
+                       (ghost-companion-test--gated go "moved")))))
+        (should (buffer-local-value 'ghost-companion--job
+                                    (car ghost-companion-test--builds)))
+        (with-current-buffer from (setq default-directory temporary-file-directory))
+        (write-region "" nil go)
+        (ghost-companion-test--end moved)
+        (delete-file go)
+        (kill-buffer from))
+      ;; Nor is one started in a buffer where another agent is set, though
+      ;; none is set in the buffer of the build, also when it is run again
+      ;; from there.  Started here once more, it is told.
+      (setq-local ghost-agent "bob")
+      (ghost-companion-test--build "echo apart")
+      (let* ((build (car ghost-companion-test--builds))
+             (again (lambda (start)
+                      (let ((compilation-ask-about-save nil)
+                            (compilation-save-buffers-predicate #'ignore)
+                            (compilation-buffer-name-function
+                             (lambda (_mode) (buffer-name build))))
+                        (ghost-companion-test--end (get-buffer-process (funcall start)))))))
+        (funcall again (lambda () (with-current-buffer build (recompile))))
+        (should (= (length ghost-companion--events) 1))
+        ;; It is of the conversation of that agent: with that one
+        ;; summoned it is told, run again from its own buffer too.
+        (let ((ghost-companion--session
+               (cons (let ((ghost--selection-key ghost--selection-key)) (ghost--resolve))
+                     (cdr ghost-companion--session))))
+          (funcall again (lambda () (with-current-buffer build (recompile))))
+          (should (= (length ghost-companion--events) 2))
+          ;; Not once another build started there that was not seen, as
+          ;; while dismissed: whose that one was is not known.
+          (let ((compilation-start-hook nil))
+            (funcall again (lambda () (compile "echo unseen"))))
+          (funcall again (lambda () (with-current-buffer build (recompile))))
+          (should (= (length ghost-companion--events) 2)))
+        (funcall again (lambda () (compile "echo apart")))
+        (funcall again (lambda () (with-current-buffer build (recompile))))
+        (should (= (length ghost-companion--events) 2))
+        ;; Another command given in the buffer of the build is no build
+        ;; run again: it is of the conversation of that buffer.
+        (funcall again (lambda () (with-current-buffer build (compile "echo fresh"))))
+        (should (= (length ghost-companion--events) 3))
+        (kill-local-variable 'ghost-agent)
+        ;; Nor is one told that is started where another home is set.
+        (let ((home (file-name-as-directory (make-temp-file "ghost-home" t))))
+          (unwind-protect
+              (progn (setq-local ghost-home home)
+                     (ghost-companion-test--build "echo away"))
+            (kill-local-variable 'ghost-home)
+            (delete-directory home t)))
+        (should (= (length ghost-companion--events) 3))
+        (funcall again (lambda () (compile "echo back")))
+        (funcall again (lambda () (with-current-buffer build (recompile)))))
+      ;; Nor is one started in Comint, where what is typed is in the
+      ;; buffer too.
+      (ghost-companion-test--build "echo typed" t)
+      (should (equal (mapcar (lambda (event) (take 3 event)) ghost-companion--events)
+                     `((compilation-finished ,root "$ echo back\nfinished\nback\n")
+                       (compilation-finished ,root "$ echo back\nfinished\nback\n")
+                       (compilation-finished ,root "$ echo fresh\nfinished\nfresh\n")
+                       (compilation-finished ,root "$ echo apart\nfinished\napart\n")
+                       (compilation-finished ,(expand-file-name "src/" root)
+                                             "$ echo here\nfinished\nhere\n"))))
+      ;; One that started before the summon is not told, nor one that
+      ;; ends after the dismissal.
+      (setq ghost-companion--events nil)
+      (let ((early (ghost-companion-test--start
+                    (ghost-companion-test--gated (expand-file-name "go" bin) "early"))))
+        (ghost-companion-test--summon '(compilation-finished . observe))
+        (let ((late (ghost-companion-test--start
+                     (ghost-companion-test--gated (expand-file-name "go" bin) "late"))))
+          (ghost-companion-mode -1)
+          (should-not compilation-start-hook)
+          (should-not (advice-member-p #'ghost-companion--start-from 'compilation-start))
+          (should-not compilation-finish-functions)
+          (ghost-companion-mode 1)
+          (write-region "" nil (expand-file-name "go" bin))
+          (ghost-companion-test--end early)
+          (ghost-companion-test--end late)))
+      (should-not ghost-companion--events)
+      (should-not ghost-companion--start))))
+
+(ert-deftest ghost-companion-test-ties-a-build-to-what-was-saved-when-it-started ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      (let ((silent ghost-companion-test--silent)
+            (go (expand-file-name "go" bin))
+            (then (expand-file-name "then" bin)))
+        ;; Before any edit, a build found the file as it was.
+        (let ((first (ghost-companion-test--start (ghost-companion-test--gated go "first"))))
+          (ghost-companion-test--type 0 "one ")
+          (save-buffer 0)
+          ;; An edit before the next one ends is not what that one found.
+          (let ((second (ghost-companion-test--start
+                         (ghost-companion-test--gated then "second"))))
+            (ghost-companion-test--type 1 "two ")
+            (write-region "" nil go)
+            (ghost-companion-test--end first)
+            (write-region "" nil then)
+            (ghost-companion-test--end second)))
+        (let ((batch (ghost-companion-test--deliver 11 :reply silent)))
+          (should (string-search
+                   (concat "first\n```\n"
+                           "When it started, /count.c was saved as before the changes below.\n\n"
+                           "compilation-finished, at /:\n")
+                   batch))
+          (should (string-suffix-p
+                   (concat "second\n```\n\n"
+                           "/count.c changed since summon.  As it was saved when the last "
+                           "compilation above started:\n\n"
+                           "```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one line 1\n"
+                           " line 2\n line 3\n line 4\n```\n\n"
+                           "As it is now, with changes not yet saved, against that:\n\n"
+                           "```diff\n@@ -1,4 +1,4 @@\n-one line 1\n+one two line 1\n"
+                           " line 2\n line 3\n line 4\n```\n")
+                   batch)))
+        ;; The ghost saw the text as it is now, which is not saved: a
+        ;; build finds the older one.
+        (ghost-companion-test--at 20)
+        (ghost-companion-test--build "echo third")
+        (should (equal (ghost-companion-test--deliver 30 :reply silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ echo third\nfinished\nthird\n```\n\n"
+                               "/count.c changed since the last observation.  As it was saved "
+                               "when the last compilation above started:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one two line 1\n+one line 1\n"
+                               " line 2\n line 3\n line 4\n```\n\n"
+                               "As it is now, with changes not yet saved, against that:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one line 1\n+one two line 1\n"
+                               " line 2\n line 3\n line 4\n```\n")))
+        ;; With more changes not saved, it found what the ghost last saw.
+        (save-buffer 0)
+        (ghost-companion-test--type 40 "three ")
+        (ghost-companion-test--build "echo fourth")
+        (should (equal (ghost-companion-test--deliver 50 :reply silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ echo fourth\nfinished\nfourth\n```\n"
+                               "When it started, /count.c was saved as before the changes below.\n\n"
+                               "/count.c changed since the last observation, "
+                               "with changes not yet saved:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one two line 1\n+one two three line 1\n"
+                               " line 2\n line 3\n line 4\n```\n")))
+        ;; Saved as the ghost saw it, there is nothing more to say.
+        (save-buffer 0)
+        (ghost-companion-test--at 60)
+        (ghost-companion-test--build "echo fifth")
+        (should (equal (ghost-companion-test--deliver 70 :reply silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ echo fifth\nfinished\nfifth\n```\n")))
+        ;; Put back as the ghost saw it after a build of another text,
+        ;; that text is still given.
+        (ghost-companion-test--type 80 "six ")
+        (save-buffer 0)
+        (ghost-companion-test--build "echo sixth")
+        (delete-char -4)
+        (save-buffer 0)
+        (should (equal (ghost-companion-test--deliver 90 :reply silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ echo sixth\nfinished\nsixth\n```\n\n"
+                               "/count.c changed since the last observation.  As it was saved "
+                               "when the last compilation above started:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one two three line 1\n"
+                               "+one two three six line 1\n"
+                               " line 2\n line 3\n line 4\n```\n\n"
+                               "As it is now, against that:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-one two three six line 1\n"
+                               "+one two three line 1\n"
+                               " line 2\n line 3\n line 4\n```\n")))
+        ;; Seen, it is not told again.
+        (ghost-companion-test--at 100)
+        (ghost-companion-test--build "echo seventh")
+        (should (equal (ghost-companion-test--deliver 110 :reply silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ echo seventh\nfinished\nseventh\n```\n")))))))
+
+(ert-deftest ghost-companion-test-two-diffs-share-the-room ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      ;; A long change is saved and built, and a short one follows: the
+      ;; first has more than half the room, which the second leaves.
+      (ghost-companion-test--type
+       0 (mapconcat (lambda (n) (format "long line %04d of the change\n" n))
+                    (number-sequence 1 400)))
+      (save-buffer 0)
+      (ghost-companion-test--build "true")
+      (ghost-companion-test--type 1 "more ")
+      (let ((batch (ghost-companion-test--deliver 12 :reply ghost-companion-test--silent)))
+        (should (string-search "As it was saved when the last compilation above started"
+                               batch))
+        (should (string-search "+long line 0400 of the change\n" batch))
+        (should (string-search "+more " batch))
+        (should-not (string-search "[Omitted" batch)))
+      ;; Two long ones have half each.
+      (ghost-companion-test--type
+       20 (mapconcat (lambda (n) (format "first line %04d of the change\n" n))
+                     (number-sequence 1 400)))
+      (save-buffer 0)
+      (ghost-companion-test--build "true")
+      (ghost-companion-test--type
+       21 (mapconcat (lambda (n) (format "second line %04d of the change\n" n))
+                     (number-sequence 1 400)))
+      (let ((batch (ghost-companion-test--deliver 32 :reply ghost-companion-test--silent))
+            (start 0)
+            (count 0))
+        (while (string-match "\\[Omitted: [0-9]+ more characters\\.\\]" batch start)
+          (setq start (match-end 0) count (1+ count)))
+        (should (= count 2))
+        (should (string-search "+first line 0200 of the change\n" batch))
+        (should (string-search "+second line 0200 of the change\n" batch))))))
+
+(ert-deftest ghost-companion-test-tells-apart-builds-that-overlap ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      (let ((slow (expand-file-name "slow" bin))
+            (quick (expand-file-name "quick" bin)))
+        (ghost-companion-test--type 0 "one ")
+        (save-buffer 0)
+        (let ((first (ghost-companion-test--start (ghost-companion-test--gated slow "first"))))
+          (ghost-companion-test--type 1 "two ")
+          (save-buffer 0)
+          (let ((second (ghost-companion-test--start
+                         (ghost-companion-test--gated quick "second"))))
+            ;; The one that started last ends first.
+            (write-region "" nil quick)
+            (ghost-companion-test--end second)
+            (write-region "" nil slow)
+            (ghost-companion-test--end first)))
+        (should (equal (ghost-companion-test--deliver 11 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ " (ghost-companion-test--gated quick "second")
+                               "\nfinished\nsecond\n```\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ " (ghost-companion-test--gated slow "first")
+                               "\nfinished\nfirst\n```\n"
+                               "When it started, another text of /count.c was saved.\n\n"
+                               "/count.c changed since summon:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one two line 1\n"
+                               " line 2\n line 3\n line 4\n```\n")))))))
+
+(ert-deftest ghost-companion-test-cuts-a-failure-that-was-run-again ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      (let ((check "seq 1 200; grep -c fixed count.c")
+            (says (lambda (batch text) (should (string-search text batch)))))
+        ;; It fails, fails again unchanged, and again after an edit.
+        (ghost-companion-test--type 0 "one ")
+        (save-buffer 0)
+        (ghost-companion-test--build check)
+        (ghost-companion-test--build check)
+        (ghost-companion-test--type 1 "two ")
+        (save-buffer 0)
+        (ghost-companion-test--build check)
+        ;; Another command fails once, and passes on other input.
+        (ghost-companion-test--build "echo other; exit 1")
+        (ghost-companion-test--build "echo other; exit 1 # again")
+        (ghost-companion-test--type 2 "fixed ")
+        (save-buffer 0)
+        (ghost-companion-test--build check)
+        ;; A passing run stays whole, twice the same and with odd output.
+        (ghost-companion-test--build "printf 'odd\\001\\n\\n'")
+        (ghost-companion-test--build "printf 'odd\\001\\n\\n'")
+        (let ((batch (ghost-companion-test--deliver 12 :reply ghost-companion-test--silent))
+              (cut (concat "\n```\n$ seq 1 200; grep -c fixed count.c\n"
+                           "exited abnormally with code 1\n"
+                           (mapconcat #'number-to-string (number-sequence 1 126) "\n")
+                           "\n[Omitted: 298 more characters.]\n```\n"
+                           "When it started, another text of /count.c was saved.\n\n")))
+          ;; Each failure that was run again is there, in order and short,
+          ;; of its own text, also the one that failed alike.
+          (funcall says batch (concat "compilation-finished, at /, "
+                                      "exited abnormally with code 1, run again below:\n"
+                                      cut
+                                      "compilation-finished, at /, "
+                                      "exited abnormally with code 1, run again below:\n"
+                                      cut
+                                      "compilation-finished, at /, "
+                                      "exited abnormally with code 1, run again below:\n"
+                                      cut
+                                      "compilation-finished, at /:\n\n```\n$ echo other; exit 1\n"
+                                      "exited abnormally with code 1\nother\n```\n"
+                                      "When it started, another text of /count.c was saved.\n\n"
+                                      "compilation-finished, at /:\n\n```\n"
+                                      "$ echo other; exit 1 # again\n"
+                                      "exited abnormally with code 1\nother\n```\n"
+                                      "When it started, another text of /count.c was saved.\n\n"
+                                      "compilation-finished, at /:\n\n```\n"
+                                      "$ seq 1 200; grep -c fixed count.c\nfinished\n1\n2\n"))
+          (funcall says batch (concat "\n199\n200\n1\n```\n\n"
+                                      "compilation-finished, at /:\n\n```\n"
+                                      "$ printf 'odd\\001\\n\\n'\nfinished\nodd\001\n\n```\n\n"
+                                      "compilation-finished, at /:\n\n```\n"
+                                      "$ printf 'odd\\001\\n\\n'\nfinished\nodd\001\n\n```\n\n"
+                                      "/count.c changed since summon:\n\n```diff\n"
+                                      "@@ -1,4 +1,4 @@\n-line 1\n+one two fixed line 1\n")))
+        ;; A long command is run again by the same one, not by one that
+        ;; differs past what is kept of it, and still says how it ended
+        ;; and how much of the command is left out.
+        (ghost-companion-test--at 14)
+        (let ((long (concat "exit 1 #" (make-string 1200 ?x))))
+          (ghost-companion-test--build (concat long "a"))
+          (ghost-companion-test--build (concat long "b"))
+          (ghost-companion-test--build (concat long "a"))
+          ;; A blank line is output, unlike none.
+          (ghost-companion-test--build "echo")
+          (let ((batch (ghost-companion-test--deliver 24 :reply ghost-companion-test--silent)))
+            (should (string-prefix-p
+                     (concat "Activity in Emacs, oldest first:\n\n"
+                             "compilation-finished, at /, exited abnormally with code 1, "
+                             "run again below:\n\n```\n$ exit 1 #"
+                             (make-string 992 ?x) "\n[Omitted: 209 more characters.]\n"
+                             "exited abnormally with code 1, without output\n```\n\n"
+                             "compilation-finished, at /:\n\n```\n$ exit 1 #"
+                             (make-string 992 ?x) "\n[Omitted: 209 more characters.]\n"
+                             "exited abnormally with code 1, without output\n```\n\n"
+                             "compilation-finished, at /:\n\n```\n$ exit 1 #")
+                     batch))
+            (should (string-suffix-p
+                     (concat "exited abnormally with code 1, without output\n```\n\n"
+                             "compilation-finished, at /:\n\n```\n$ echo\nfinished\n\n```\n")
+                     batch))))
+        ;; Of much output the start is taken, and no more is copied.  A
+        ;; failure that was run again is cut short, the last one as any
+        ;; long event is, and each counts all that it leaves out.
+        (ghost-companion-test--at 30)
+        (let* ((copied 0)
+               (substring (symbol-function 'buffer-substring-no-properties))
+               (counts
+                (lambda (batch)
+                  (let ((start 0) counts)
+                    (while (string-match
+                            (concat "^compilation-finished, at /\\(.*\\):\n\n```\n"
+                                    "\\$ \\(.*\\)\n.*\n\\(\\(?:[0-9]+\n\\)+\\)"
+                                    "\\[Omitted: \\([0-9]+\\) more characters\\.\\]\n```\n")
+                            batch start)
+                      (setq start (match-end 0))
+                      (push (list (match-string 1 batch) (match-string 2 batch)
+                                  (+ (length (match-string 3 batch))
+                                     (string-to-number (match-string 4 batch))))
+                            counts))
+                    (should (< (length batch) 10000))
+                    (reverse counts)))))
+          (cl-letf (((symbol-function 'buffer-substring-no-properties)
+                     (lambda (start end)
+                       (setq copied (max copied (- end start)))
+                       (funcall substring start end))))
+            (ghost-companion-test--build "seq 1 200000; exit 2")
+            (ghost-companion-test--build "seq 1 200000; exit 2")
+            ;; 1288895 characters were printed, of which 396 are in 126 lines.
+            (let ((batch (ghost-companion-test--deliver
+                          40 :reply ghost-companion-test--silent)))
+              (should (string-prefix-p
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /, exited abnormally with code 2, "
+                               "run again below:\n\n```\n$ seq 1 200000; exit 2\n"
+                               "exited abnormally with code 2\n"
+                               (mapconcat #'number-to-string (number-sequence 1 126) "\n")
+                               "\n[Omitted: 1288499 more characters.]\n```\n\n"
+                               "compilation-finished, at /:\n\n```\n$ seq 1 200000; exit 2\n"
+                               "exited abnormally with code 2\n1\n2\n")
+                       batch))
+              (should (equal (funcall counts batch)
+                             '((", exited abnormally with code 2, run again below"
+                                "seq 1 200000; exit 2" 1288895)
+                               ("" "seq 1 200000; exit 2" 1288895))))))
+          (should (<= copied ghost-companion--event-limit)))
+        ;; Each of two builds says what it does not know of a file that
+        ;; cannot be read back.
+        (ghost-companion-test--at 60)
+        (set-buffer-modified-p t)
+        (let ((ghost-companion--baseline-limit 10))
+          (ghost-companion-test--build "echo same")
+          (ghost-companion-test--build "echo same"))
+        (set-buffer-modified-p nil)
+        (let ((known (concat "compilation-finished, at /:\n\n```\n$ echo same\nfinished\nsame\n```\n"
+                             "What was saved of /count.c when it started is not known.\n")))
+          (should (equal (ghost-companion-test--deliver 70 :reply ghost-companion-test--silent)
+                         (concat "Activity in Emacs, oldest first:\n\n" known "\n" known))))
+        ;; A save between two builds is told, of a file that only later
+        ;; comes to be followed.
+        (ghost-companion-mode -1)
+        (set-buffer-modified-p t)
+        (ghost-companion-mode 1)
+        (ghost-companion-test--at 80)
+        (ghost-companion-test--build "echo same")
+        (save-buffer 0)
+        (ghost-companion-test--build "echo same")
+        (ghost-companion-test--type 81 "more ")
+        (should (string-prefix-p
+                 (concat "Activity in Emacs, oldest first:\n\n"
+                         "compilation-finished, at /:\n\n```\n$ echo same\nfinished\nsame\n```\n"
+                         "What was saved of /count.c when it started is not known.\n\n"
+                         "compilation-finished, at /:\n\n```\n$ echo same\nfinished\nsame\n```\n"
+                         "When it started, /count.c was saved as before the changes below.\n\n"
+                         "/count.c changed since summon, with changes not yet saved:\n")
+                 (ghost-companion-test--deliver 91 :reply ghost-companion-test--silent)))))))
+
+(ert-deftest ghost-companion-test-a-failure-is-run-again-by-a-later-build-only ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      (let* ((script (expand-file-name "step.sh" root))
+             (go (expand-file-name "go" bin))
+             (fails (lambda ()
+                      (when (file-exists-p script) (delete-file script))
+                      (write-region "echo failed; exit 1\n" nil script)
+                      (ghost-companion-test--build "sh step.sh")))
+             ;; Once the shell has read it, the script may be another.
+             (wait (lambda ()
+                     (let ((deadline (+ (float-time) 10)))
+                       (while (and (not (file-exists-p (expand-file-name "read" root)))
+                                   (< (float-time) deadline))
+                         (accept-process-output nil 0.05))
+                       (delete-file (expand-file-name "read" root)))))
+             ;; The same command, slow to pass.
+             (passes (lambda ()
+                       (delete-file script)
+                       (when (file-exists-p go) (delete-file go))
+                       (write-region (concat "touch read; "
+                                             (ghost-companion-test--gated go "passed"))
+                                     nil script)
+                       (prog1 (ghost-companion-test--start "sh step.sh")
+                         (funcall wait))))
+             (again (concat "compilation-finished, at /, exited abnormally with code 1, "
+                            "run again below:\n\n"))
+             (failed (concat "```\n$ sh step.sh\nexited abnormally with code 1\nfailed\n```\n\n"))
+             (passed "compilation-finished, at /:\n\n```\n$ sh step.sh\nfinished\npassed\n```\n"))
+        ;; Twice at once: the one that started first passes after the
+        ;; other failed.
+        (let ((first (funcall passes)))
+          (funcall fails)
+          (write-region "" nil go)
+          (ghost-companion-test--end first))
+        (should (equal (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n" failed passed)))
+        ;; It fails, a slow run of it starts, and it fails alike once more
+        ;; before that one passes: only the first failure was run again.
+        (ghost-companion-test--at 20)
+        (funcall fails)
+        (let ((slow (funcall passes)))
+          (funcall fails)
+          (write-region "" nil go)
+          (ghost-companion-test--end slow))
+        (should (equal (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               again failed
+                               "compilation-finished, at /:\n\n" failed passed)))
+        ;; The same when the first failure is the last of the two to end.
+        (ghost-companion-test--at 40)
+        (delete-file script)
+        (write-region (concat "touch read; "
+                              (ghost-companion-test--gated (expand-file-name "stop" bin) "failed")
+                              "; exit 1")
+                      nil script)
+        (let ((first (ghost-companion-test--start "sh step.sh")))
+          (funcall wait)
+          (let ((slow (funcall passes)))
+            (funcall fails)
+            (write-region "" nil (expand-file-name "stop" bin))
+            (ghost-companion-test--end first)
+            (write-region "" nil go)
+            (ghost-companion-test--end slow)))
+        (should (equal (ghost-companion-test--deliver 50 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n" failed
+                               again failed passed)))
+        ;; Both are run again by one that started after them.
+        (ghost-companion-test--at 60)
+        (funcall fails)
+        (funcall fails)
+        (let ((slow (funcall passes)))
+          (write-region "" nil go)
+          (ghost-companion-test--end slow))
+        (should (equal (ghost-companion-test--deliver 70 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               again failed again failed passed)))))))
+
+(ert-deftest ghost-companion-test-says-what-it-does-not-know-of-a-build ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      (let ((silent ghost-companion-test--silent)
+            (go (expand-file-name "go" bin)))
+        (ghost--event (ghost-test--snapshot
+                       (ghost-test--entry :id 1 :kind "user" :text "Hi" :askId "a")))
+        ;; A file with changes not saved, first followed as the build
+        ;; runs: what was saved of it then was never seen.
+        (set-buffer-modified-p t)
+        (let ((build (ghost-companion-test--start (ghost-companion-test--gated go "built"))))
+          (ghost-companion-test--type 0 "one ")
+          (write-region "" nil go)
+          (ghost-companion-test--end build))
+        (should (string-search
+                 (concat "built\n```\n"
+                         "What was saved of /count.c when it started is not known.\n\n"
+                         "/count.c changed since summon, with changes not yet saved:\n")
+                 (ghost-companion-test--deliver 10 :reply silent)))
+        ;; Nor when it was saved as the build ran, before its first change.
+        (delete-file go)
+        (ghost-companion-mode -1)
+        (ghost-companion-mode 1)
+        (let ((build (ghost-companion-test--start (ghost-companion-test--gated go "built"))))
+          (save-buffer 0)
+          (ghost-companion-test--type 12 "and ")
+          (write-region "" nil go)
+          (ghost-companion-test--end build))
+        (should (string-search
+                 (concat "built\n```\n"
+                         "What was saved of /count.c when it started is not known.\n\n"
+                         "/count.c changed since summon, with changes not yet saved:\n")
+                 (ghost-companion-test--deliver 22 :reply silent)))
+        ;; A look as a build runs moves the baseline past what it found.
+        (delete-file go)
+        (ghost-companion-mode -1)
+        (save-buffer 0)
+        (ghost-companion-mode 1)
+        (let ((build (ghost-companion-test--start (ghost-companion-test--gated go "built"))))
+          (ghost-companion-test--type 25 "two ")
+          (ghost-companion-test--wait (ghost-companion-test--look :reply silent))
+          (write-region "" nil go)
+          (ghost-companion-test--end build))
+        (should (string-suffix-p
+                 (concat "built\n```\n"
+                         "What was saved of /count.c when it started is not known.\n")
+                 (ghost-companion-test--deliver 35 :reply silent)))
+        ;; A reset as a build runs: nothing is known of the files it found.
+        (delete-file go)
+        (ghost-companion-test--type 40 "three ")
+        (save-buffer 0)
+        (let ((build (ghost-companion-test--start (ghost-companion-test--gated go "built"))))
+          (ghost--event (ghost-test--snapshot (ghost-test--entry :id 9 :kind "reset")))
+          (ghost-companion-test--type 41 "four ")
+          (write-region "" nil go)
+          (ghost-companion-test--end build))
+        (should (string-search
+                 (concat "built\n```\n"
+                         "What was saved of /count.c when it started is not known.\n\n"
+                         "/count.c changed since the session was reset, "
+                         "with changes not yet saved:\n")
+                 (ghost-companion-test--deliver 51 :reply silent)))))))
+
+(ert-deftest ghost-companion-test-names-a-few-files-a-build-found-otherwise ()
+  (ghost-companion-test--with
+    (let ((others (mapcar (lambda (name)
+                            (write-region "int y;\n" nil (expand-file-name name root))
+                            (find-file-noselect (expand-file-name name root)))
+                          '("a.c" "b.c" "c.c")))
+          (ghost-companion--otherwise-limit 2))
+      (unwind-protect
+          (with-current-buffer source
+            (ghost-companion-test--summon '(compilation-finished . observe))
+            ;; Three files with changes not saved as the build starts.
+            (dolist (other others)
+              (with-current-buffer other (insert "int x;\n")))
+            (ghost-companion-test--build "echo built")
+            (should (string-search
+                     (concat "built\n```\n"
+                             "When it started, /a.c was saved as before the changes below.\n"
+                             "When it started, /b.c was saved as before the changes below.\n"
+                             "[Omitted: 1 more files that were saved otherwise.]\n\n"
+                             "/a.c changed since summon, with changes not yet saved:\n")
+                     (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent))))
+        (dolist (other others)
+          (with-current-buffer other (set-buffer-modified-p nil))
+          (kill-buffer other))))))
+
+(ert-deftest ghost-companion-test-names-no-file-that-left-the-conversation ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      ;; No room for a copy of what the build finds.
+      (let ((ghost-companion--baselines-limit (+ (buffer-size) 10))
+            (go (expand-file-name "go" bin)))
+        (ghost-companion-test--type 0 "one ")
+        (save-buffer 0)
+        ;; Started elsewhere in the project: whose the build is does not
+        ;; turn on this buffer.
+        (let ((build (with-temp-buffer
+                       (setq default-directory root)
+                       (ghost-companion-test--start
+                        (ghost-companion-test--gated go "built")))))
+          ;; The ghost sees a later text as the build runs.
+          (ghost-companion-test--type 1 "two ")
+          (ghost-companion-test--wait
+           (ghost-companion-test--look :reply ghost-companion-test--silent))
+          ;; Then `ghost-ask' answers this buffer elsewhere.
+          (setq-local ghost-agent "bob")
+          (write-region "" nil go)
+          (ghost-companion-test--end build))
+        (should (equal (ghost-companion-test--deliver 11 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n```\n$ "
+                               (ghost-companion-test--gated go "built")
+                               "\nfinished\nbuilt\n```\n")))
+        (should (eq (gethash (buffer-file-name) ghost-companion--files) 'other))
+        (kill-local-variable 'ghost-agent)))))
+
+(ert-deftest ghost-companion-test-keeps-what-a-build-found-within-the-room ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      ;; Room for the baseline of `count.c', and not for another copy.
+      (let ((ghost-companion--baselines-limit (+ (buffer-size) 10))
+            (go (expand-file-name "go" bin)))
+        (ghost-companion-test--type 0 "one ")
+        (save-buffer 0)
+        (let ((build (ghost-companion-test--start (ghost-companion-test--gated go "built"))))
+          (should-not (cdr (ghost-companion--file-built (ghost-companion--entry))))
+          (ghost-companion-test--type 1 "two ")
+          (write-region "" nil go)
+          (ghost-companion-test--end build))
+        ;; Without the copy, the build is still not said to be of the
+        ;; text as it is now.
+        (should (string-suffix-p
+                 (concat "built\n```\n"
+                         "When it started, another text of /count.c was saved.\n\n"
+                         "/count.c changed since summon, with changes not yet saved:\n\n"
+                         "```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one two line 1\n"
+                         " line 2\n line 3\n line 4\n```\n")
+                 (ghost-companion-test--deliver 11 :reply ghost-companion-test--silent)))))))
+
+(ert-deftest ghost-companion-test-consolidates-a-session-with-a-c-program ()
+  (skip-unless (executable-find "cc"))
+  (ghost-companion-test--with
+    (let ((program (lambda (increment)
+                     (concat "#include <stdio.h>\n\n"
+                             "int main(int argc, char **argv) {\n"
+                             "\tFILE *file = argc > 1 ? fopen(argv[1], \"r\") : NULL;\n"
+                             "\tint c, lines = 0;\n\n"
+                             "\tif (!file)\n\t\treturn 2;\n"
+                             "\twhile ((c = getc(file)) != EOF)\n"
+                             "\t\tif (c == '\\n')\n"
+                             "\t\t\t" increment "\n"
+                             "\tprintf(\"%d\\n\", lines);\n"
+                             "\treturn 0;\n}\n")))
+          (run (lambda (input)
+                 (ghost-companion-test--build (concat "cc -o count count.c && ./count " input))))
+          (remark (ghost-test--entry :id 2 :kind "assistant" :toolCalls []
+                                     :text "Try a file containing just the letter x.")))
+      (write-region "x" nil (expand-file-name "one.txt" root))
+      (write-region "a\nb\nc" nil (expand-file-name "two.txt" root))
+      (with-current-buffer source
+        ;; A counter that does not count yet, before the ghost is summoned.
+        (erase-buffer)
+        (insert (funcall program ";"))
+        (save-buffer 0)
+        (ghost-companion-test--summon '(buffer-edit . context)
+                                      '(compilation-finished . observe))
+        (ghost--event (ghost-test--snapshot
+                       (ghost-test--entry :id 1 :kind "user" :text "Hi" :askId "a")))
+        ;; The build fails on a typo.
+        (goto-char (point-min))
+        (search-forward "\t\t\t;")
+        (delete-char -1)
+        (ghost-companion-test--type 0 "lines++")
+        (save-buffer 0)
+        (funcall run "one.txt")
+        ;; Fixed, it runs, with a wrong answer: one line counts as none.
+        (ghost-companion-test--type 4 ";")
+        (save-buffer 0)
+        (funcall run "one.txt")
+        ;; Again unchanged, on a second input.
+        (ghost-companion-test--at 8)
+        (setq ghost-companion-test--input 8)
+        (funcall run "two.txt")
+        (ghost-companion-test--at 10.5)
+        (should-not ghost-companion--process)
+        ;; One observation, after the window and the pause.
+        (let ((batch (ghost-companion-test--deliver 11 :reply ghost-companion-test--remark)))
+          (should (equal (ghost-companion-test--file bin "observe.calls")
+                         (format "observe --json --id %s\n"
+                                 (cadr (split-string (ghost-companion-test--file bin "observe.calls")
+                                                     "--id \\|\n")))))
+          ;; The failure is short, said to have been run again and to be
+          ;; of another text; nothing says its program ran.  A compiler
+          ;; that colours what it says is read without the colours.
+          (should (string-match
+                   (concat "\\`Activity in Emacs, oldest first:\n\n"
+                           "compilation-finished, at /, exited abnormally with code 1, "
+                           "run again below:\n\n"
+                           "```\n\\$ cc -o count count\\.c && \\./count one\\.txt\n"
+                           "exited abnormally with code 1\n"
+                           ;; A compiler may first say in which function.
+                           "[^z-a]*count\\.c:1[12]:[^z-a]*error[^z-a]*```\n"
+                           "When it started, another text of /count\\.c was saved\\.\n\n")
+                   batch))
+          (should (< (match-end 0) 800))
+          (should-not (string-search "\e" batch))
+          ;; Both runs follow, each with its input and its answer, of the
+          ;; text the one diff leads to.
+          (should (equal (substring batch (match-end 0))
+                         (concat "compilation-finished, at /:\n\n"
+                                 "```\n$ cc -o count count.c && ./count one.txt\nfinished\n0\n```\n\n"
+                                 "compilation-finished, at /:\n\n"
+                                 "```\n$ cc -o count count.c && ./count two.txt\nfinished\n2\n```\n\n"
+                                 "/count.c changed since summon:\n\n"
+                                 "```diff\n@@ -8,7 +8,7 @@\n"
+                                 " \t\treturn 2;\n"
+                                 " \twhile ((c = getc(file)) != EOF)\n"
+                                 " \t\tif (c == '\\n')\n"
+                                 "-\t\t\t;\n"
+                                 "+\t\t\tlines++;\n"
+                                 " \tprintf(\"%d\\n\", lines);\n"
+                                 " \treturn 0;\n"
+                                 " }\n```\n"))))
+        (should (equal (ghost-companion-test--file bin "observe.cwd")
+                       (concat (directory-file-name root) "\n")))
+        ;; The remark is an ordinary answer, and "Why?" an ordinary ask
+        ;; in the same conversation.
+        (ghost--event `((type . "entry") (entry . ,remark)))
+        (should (= (ghost-companion-test--count "ghost › Try a file containing just the letter x\\.") 1))
+        (let (asked)
+          (cl-letf (((symbol-function 'ghost--read-ask) (lambda (_prompt) "Why?"))
+                    ((symbol-function 'ghost--ask)
+                     (lambda (text _dir how &optional _context)
+                       (setq asked (list text how ghost--selection)))))
+            (ghost-ask))
+          (should (equal asked (list "Why?" 'ask (car ghost-companion--session)))))
+        ;; The ghost saw the program: the next run has its answer alone.
+        (ghost-companion-test--at 20)
+        (funcall run "two.txt")
+        (should (equal (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n"
+                               "```\n$ cc -o count count.c && ./count two.txt\nfinished\n2\n```\n")))
+        (should (= (length (split-string (ghost-companion-test--file bin "observe.calls")
+                                         "\n" t))
+                   2))))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here
