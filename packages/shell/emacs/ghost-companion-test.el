@@ -1826,12 +1826,11 @@ for it."
           (ghost-companion-test--end late)
           (ghost-companion-test--end early))
         (delete-file (expand-file-name "go" bin)))
-      (should (= (length ghost-companion--events) 1))
-      ;; As is one started in Comint.
+      ;; Nor is one started in Comint, where what is typed is in the
+      ;; buffer too.
       (ghost-companion-test--build "echo typed" t)
       (should (equal (mapcar (lambda (event) (take 3 event)) ghost-companion--events)
-                     `((compilation-finished ,root "$ echo typed\nfinished\ntyped\n")
-                       (compilation-finished ,(expand-file-name "src/" root)
+                     `((compilation-finished ,(expand-file-name "src/" root)
                                              "$ echo here\nfinished\nhere\n"))))
       ;; One that started before the summon is not told, nor one that
       ;; ends after the dismissal.
@@ -2099,29 +2098,61 @@ for it."
   (ghost-companion-test--with
     (with-current-buffer source
       (ghost-companion-test--summon '(compilation-finished . observe))
-      (let ((script (expand-file-name "step.sh" root)))
-        ;; The same command twice at once: the one that started first
-        ;; passes after the other failed.
-        (write-region (concat "touch read; "
-                              (ghost-companion-test--gated (expand-file-name "go" bin) "passed"))
-                      nil script)
-        (let ((first (ghost-companion-test--start "sh step.sh"))
-              (deadline (+ (float-time) 10)))
-          ;; Once the shell has read it, the script is another.
-          (while (and (not (file-exists-p (expand-file-name "read" root)))
-                      (< (float-time) deadline))
-            (accept-process-output nil 0.05))
-          (delete-file script)
-          (write-region "echo failed; exit 1\n" nil script)
-          (ghost-companion-test--build "sh step.sh")
-          (write-region "" nil (expand-file-name "go" bin))
+      (let* ((script (expand-file-name "step.sh" root))
+             (go (expand-file-name "go" bin))
+             (fails (lambda ()
+                      (when (file-exists-p script) (delete-file script))
+                      (write-region "echo failed; exit 1\n" nil script)
+                      (ghost-companion-test--build "sh step.sh")))
+             ;; The same command, slow to pass.  Once the shell has read
+             ;; it, the script may be another.
+             (passes (lambda ()
+                       (delete-file script)
+                       (when (file-exists-p go) (delete-file go))
+                       (write-region (concat "touch read; "
+                                             (ghost-companion-test--gated go "passed"))
+                                     nil script)
+                       (let ((build (ghost-companion-test--start "sh step.sh"))
+                             (deadline (+ (float-time) 10)))
+                         (while (and (not (file-exists-p (expand-file-name "read" root)))
+                                     (< (float-time) deadline))
+                           (accept-process-output nil 0.05))
+                         (delete-file (expand-file-name "read" root))
+                         build)))
+             (failed (concat "```\n$ sh step.sh\nexited abnormally with code 1\nfailed\n```\n\n"))
+             (passed "compilation-finished, at /:\n\n```\n$ sh step.sh\nfinished\npassed\n```\n"))
+        ;; Twice at once: the one that started first passes after the
+        ;; other failed.
+        (let ((first (funcall passes)))
+          (funcall fails)
+          (write-region "" nil go)
           (ghost-companion-test--end first))
         (should (equal (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)
                        (concat "Activity in Emacs, oldest first:\n\n"
-                               "compilation-finished, at /:\n\n```\n$ sh step.sh\n"
-                               "exited abnormally with code 1\nfailed\n```\n\n"
-                               "compilation-finished, at /:\n\n```\n$ sh step.sh\n"
-                               "finished\npassed\n```\n")))))))
+                               "compilation-finished, at /:\n\n" failed passed)))
+        ;; It fails, a slow run of it starts, and it fails alike once more
+        ;; before that one passes: the last failure was not run again.
+        (ghost-companion-test--at 20)
+        (funcall fails)
+        (let ((slow (funcall passes)))
+          (funcall fails)
+          (write-region "" nil go)
+          (ghost-companion-test--end slow))
+        (should (equal (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /, 2 times alike:\n\n" failed passed)))
+        ;; Run again by one that started after both, they are cut short.
+        (ghost-companion-test--at 40)
+        (funcall fails)
+        (funcall fails)
+        (let ((slow (funcall passes)))
+          (write-region "" nil go)
+          (ghost-companion-test--end slow))
+        (should (equal (ghost-companion-test--deliver 50 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /, 2 times alike, "
+                               "exited abnormally with code 1, run again below:\n\n"
+                               failed passed)))))))
 
 (ert-deftest ghost-companion-test-says-what-it-does-not-know-of-a-build ()
   (ghost-companion-test--with
@@ -2211,6 +2242,32 @@ for it."
         (dolist (other others)
           (with-current-buffer other (set-buffer-modified-p nil))
           (kill-buffer other))))))
+
+(ert-deftest ghost-companion-test-names-no-file-that-left-the-conversation ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      ;; No room for a copy of what the build finds.
+      (let ((ghost-companion--baselines-limit (+ (buffer-size) 10))
+            (go (expand-file-name "go" bin)))
+        (ghost-companion-test--type 0 "one ")
+        (save-buffer 0)
+        (let ((build (ghost-companion-test--start (ghost-companion-test--gated go "built"))))
+          ;; The ghost sees a later text as the build runs.
+          (ghost-companion-test--type 1 "two ")
+          (ghost-companion-test--wait
+           (ghost-companion-test--look :reply ghost-companion-test--silent))
+          ;; Then `ghost-ask' answers this buffer elsewhere.
+          (setq-local ghost-agent "bob")
+          (write-region "" nil go)
+          (ghost-companion-test--end build))
+        (should (equal (ghost-companion-test--deliver 11 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n```\n$ "
+                               (ghost-companion-test--gated go "built")
+                               "\nfinished\nbuilt\n```\n")))
+        (should (eq (gethash (buffer-file-name) ghost-companion--files) 'other))
+        (kill-local-variable 'ghost-agent)))))
 
 (ert-deftest ghost-companion-test-keeps-what-a-build-found-within-the-room ()
   (ghost-companion-test--with

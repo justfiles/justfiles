@@ -89,7 +89,8 @@ Built in are `buffer-edit', edits to the files of the project,
 end in it; `ghost-companion-register-source' adds others.  An edit or a
 save says nothing itself: every batch has the net change to the files
 edited, whichever source caused it.  A build is a job of `compile', one
-in `compilation-mode' itself, not grep or another mode made from it: its
+in `compilation-mode' itself, not grep or another mode made from it, nor
+one started in Comint: its
 command, how it ended and its output, tied to the files as they were
 saved when it started.  A source added here starts at the next summon;
 one taken off stops then."
@@ -180,9 +181,10 @@ Only until the next batch, which looks again at where each event is from.")
 Each is (NAME ORIGIN TEXT COUNT DIGEST . DETAILS): COUNT is how often it
 came in a row, and DIGEST tells apart texts that were cut alike, nil for
 a whole one.  DETAILS is a plist of what a build has more: `:saved', the
-files as saved when it started, from `ghost-companion--saved', the
-digest of its whole `:command', that of its `:output' when TEXT has
-only the start of it, and how it `:failed', nil when it did not.")
+files as saved when it started, from `ghost-companion--saved', when it
+`:started', the last of them when COUNT is more than one, the digest of
+its whole `:command', that of its `:output' when TEXT has only the start
+of it, and how it `:failed', nil when it did not.")
 
 (defvar ghost-companion--omitted 0
   "How many pending events were dropped to keep within the bounds.")
@@ -410,7 +412,12 @@ DETAILS is what a build has more, as in `ghost-companion--events'."
           (if (and (equal (take 3 last) (list name origin text))
                    (equal (nth 4 last) digest)
                    (ghost-companion--same-p (nthcdr 5 last) details))
-              (cl-incf (nth 3 last))
+              (progn
+                (cl-incf (nth 3 last))
+                ;; The last of them may have started after a build that
+                ;; ends later.
+                (when details
+                  (plist-put (nthcdr 5 last) :started (plist-get details :started))))
             (push (append (list name origin text 1 digest) details)
                   ghost-companion--events)
             (ghost-companion--bound)))
@@ -504,7 +511,6 @@ It is local, in its directory, and not in a project nested there, where
     (lambda () (remove-hook 'after-save-hook report))))
 
 (defvar compilation-arguments)
-(defvar compilation-shell-minor-mode)
 
 (defvar-local ghost-companion--job nil
   "The build that runs in this buffer, as (EMIT DIR COMMAND START SAVED).
@@ -513,17 +519,16 @@ START, and SAVED is the followed files as saved when it started.")
 
 (defun ghost-companion--compilation (emit)
   "Report the builds that end in the project to EMIT: `compilation-finished'.
-A build is a job of `compile': one in `compilation-mode' itself, or in
-Comint when started so, not grep or another mode made from it.  Only one
-seen to start is reported, with the files as they were saved then."
+A build is a job of `compile': one in `compilation-mode' itself, not grep
+or another mode made from it, nor one started in Comint, where what is
+typed to it is in the buffer with what it prints.  Only one seen to
+start is reported, with the files as they were saved then."
   (let ((started
          (lambda (_process)
            ;; An error here would stop the build.
            (with-demoted-errors "ghost: %S"
              (let ((dir (expand-file-name default-directory)))
-               (when (and (or (eq major-mode 'compilation-mode)
-                              (and (eq major-mode 'comint-mode)
-                                   compilation-shell-minor-mode))
+               (when (and (eq major-mode 'compilation-mode)
                           (ghost-companion--within-p dir)
                           (ignore-errors (ghost-companion--here-p)))
                  (setq ghost-companion--job
@@ -542,7 +547,8 @@ seen to start is reported, with the files as they were saved then."
                      (pcase-let ((`(,text . ,output)
                                   (ghost-companion--result command outcome start)))
                        (funcall own dir text
-                                :saved saved :command (secure-hash 'md5 command)
+                                :saved saved :started (car saved)
+                                :command (secure-hash 'md5 command)
                                 :output output
                                 :failed (and (not (equal outcome "finished"))
                                              outcome)))))))))))
@@ -679,13 +685,25 @@ all the copies together have their bounds."
       (cl-incf (ghost-companion--file-tick entry)))))
 
 (defun ghost-companion--followed ()
-  "The followed files as (FILE . ENTRY), in the order of their names."
+  "The followed files as (FILE . ENTRY), in the order of their names.
+A file that now leads out of the project, or is of a project nested in
+it, is no longer followed, nor is one whose buffer `ghost-ask' now
+answers in another conversation: nothing more is said of it."
   (let (followed)
     (maphash (lambda (file entry)
                (when (ghost-companion--file-p entry)
                  (push (cons file entry) followed)))
              ghost-companion--files)
-    (sort followed (lambda (a b) (string< (car a) (car b))))))
+    (sort (seq-filter
+           (pcase-lambda (`(,file . ,_))
+             (let ((buffer (get-file-buffer file)))
+               (or (and (ghost-companion--within-p file)
+                        (or (not buffer)
+                            (with-current-buffer buffer
+                              (ignore-errors (ghost-companion--here-p)))))
+                   (ignore (puthash file 'other ghost-companion--files)))))
+           followed)
+          (lambda (a b) (string< (car a) (car b))))))
 
 (defun ghost-companion--saved ()
   "The followed files as they are saved now, as (TIME EPOCH (FILE . DIGEST) ...).
@@ -811,18 +829,12 @@ first diff leads to, which the builds of the batch are taken to be of."
   "Call FN where the text of FILE is: its buffer, else a copy of the file.
 With SAVED, where the text is that was saved: not a buffer with changes.
 The buffer may visit another file by now, or be gone: then what was
-saved is what changed.  A file that now leads out of the project, or is
-of a project nested in it, is no longer followed, nor is a buffer
-`ghost-ask' now answers in another conversation.  Return `long' for a
-file too long to copy, without calling FN; a file that is gone or cannot
-be read is passed over."
+saved is what changed.  FILE is from `ghost-companion--followed', which
+looked at where it is from.  Return `long' for a file too long to copy,
+without calling FN; a file that is gone or cannot be read is passed
+over."
   (let ((buffer (get-file-buffer file)))
     (cond
-     ((not (and (ghost-companion--within-p file)
-                (or (not buffer)
-                    (with-current-buffer buffer
-                      (ignore-errors (ghost-companion--here-p))))))
-      (puthash file 'other ghost-companion--files))
      ((and buffer (not (and saved (buffer-modified-p buffer))))
       (with-current-buffer buffer (funcall fn)))
      ((not (file-regular-p file)))
@@ -1102,8 +1114,8 @@ them: SHOWN, from `ghost-companion--changes', else their baselines."
                                                  (plist-get details :command))
                                           ;; Not one that only ended later.
                                           (time-less-p
-                                           (car saved)
-                                           (car (plist-get (nthcdr 5 other) :saved)))))
+                                           (plist-get details :started)
+                                           (plist-get (nthcdr 5 other) :started))))
                                    later))))
            (concat
             (format "%s, at %s%s%s:\n\n%s"

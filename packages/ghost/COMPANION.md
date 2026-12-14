@@ -338,8 +338,10 @@ Shipped in ghost-companion.el: the source `compilation-finished`, the one
 listed as `observe` as it comes.
 
 - **Which.** A job of `compile`, `recompile` or `project-compile`: one in
-  `compilation-mode` itself, or in Comint when started so. Not grep or
-  another mode made from `compilation-mode`. It is seen to start while the
+  `compilation-mode` itself. Not grep or another mode made from
+  `compilation-mode`, nor one started in Comint, as `C-u M-x compile`
+  does: there what is typed to the program is in the buffer with what it
+  prints, and none of it is told. It is seen to start while the
   ghost is summoned, from a directory of the project where `ghost-ask`
   reaches the summoned conversation, as it starts and again as it ends:
   where Emacs started it, not where a `cd` in its command leads, and not
@@ -370,12 +372,14 @@ listed as `observe` as it comes.
   the ghost last saw it, when that build found it otherwise. For that the text is kept
   too, one copy for each file, of the build that started last, within the
   4,000,000 characters of all copies. Any build that found a file
-  otherwise than the batch shows it says so beneath its event: saved `as
+  otherwise than the batch shows it says so beneath its event, of the
+  files still followed as the batch is made: saved `as
   before the changes below`, `another text`, or `not known`, as for a
   file too long to read back, one whose baseline was not saved, or after
   a reset. At most 5 files are named for one build, and the rest counted.
 - **Run again.** A failed build that the same command in the same place
-  follows in the batch, started later, is cut to its first 400 characters and marked with
+  follows in the batch, started later than it, and than the last of
+  those counted with it, is cut to its first 400 characters and marked with
   how it ended and `run again below`; it stays in its place, with what it
   found. A failure not
   run again and every build that finished stay whole, odd output and all.
