@@ -951,10 +951,12 @@ Return the batch, once its outcome is taken."
                        "test, at /:\n\n```\nresult 8\n```\n\n"
                        "test, at /:\n\n```\nresult 9\n```\n")
                batch))
+      ;; A line too long to keep is cut itself, not dropped.
       (should (string-suffix-p
                (concat "test, at /:\n\n```\nresult 25\n```\n\n"
                        "test, at /, 3 times alike:\n\n```\nsame\n```\n\n"
-                       "test, at /:\n\n```\nlong\n[Omitted: 5000 more characters.]\n```\n")
+                       "test, at /:\n\n```\nlong\n" (make-string 3995 ?x)
+                       "\n[Omitted: 1005 more characters.]\n```\n")
                batch)))
     ;; And by their size.
     (dotimes (i 6)
@@ -1458,6 +1460,66 @@ Return the batch, once its outcome is taken."
                    (concat "Activity in Emacs, oldest first:\n\n"
                            "test, at /:\n\n```\nvalue\n```\n\n"
                            "test, at /, 2 times alike:\n\n```\n  value\n```\n")))))
+
+(ert-deftest ghost-companion-test-cuts-a-long-line-itself ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe)))
+    (with-current-buffer source
+      (let ((ghost-companion--limit 600))
+        (ghost-companion-test--type 0 (make-string 2000 ?x))
+        ;; Not down to the header of the diff, with nothing of the change.
+        (should (string-match-p
+                 (concat "```diff\n@@ -1,4 \\+1,4 @@\n-line 1\n\\+x\\{500,\\}\n"
+                         "\\[Omitted: [0-9]+ more characters\\.\\]\n```\n\\'")
+                 (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)))))))
+
+(ert-deftest ghost-companion-test-knows-an-edit-taken-back-without-a-copy ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe)))
+    (with-current-buffer source
+      (let ((ghost-companion--baseline-limit 100))
+        (ghost-companion-test--type 0 "x")
+        (should-not (ghost-companion--file-text (ghost-companion--entry)))
+        (delete-char -1)
+        (ghost-companion-test--at 100)
+        (should-not ghost-companion--process)
+        ;; Nor after the ghost saw an excerpt of it.
+        (ghost-companion-test--type 100 "one ")
+        (should (string-search "No diff, as no copy of its text is kept"
+                               (ghost-companion-test--deliver
+                                110 :reply ghost-companion-test--silent)))
+        (ghost-companion-test--type 120 "x")
+        (delete-char -1)
+        (ghost-companion-test--at 200)
+        (should-not ghost-companion--process)
+        (ghost-companion-test--type 200 "two ")
+        (should (string-search "\none two line 1\n"
+                               (ghost-companion-test--deliver
+                                210 :reply ghost-companion-test--silent)))))))
+
+(ert-deftest ghost-companion-test-a-window-ends-with-what-left-the-project ()
+  (ghost-companion-test--with
+    (let ((sub (expand-file-name "sub" root))
+          (outside (make-temp-file "ghost-outside" t)))
+      (make-directory sub)
+      (unwind-protect
+          (cl-letf (((symbol-function 'project-current)
+                     (lambda (&rest _) (cons 'transient root))))
+            (funcall ghost-companion-test--emit sub "$ ls")
+            (delete-directory sub)
+            (make-symbolic-link outside sub)
+            (ghost-companion-test--at 100)
+            (should-not ghost-companion--process)
+            (should-not ghost-companion--start)
+            ;; What comes now waits out a window of its own.
+            (setq ghost-companion-test--now 200 ghost-companion-test--input 0)
+            (funcall ghost-companion-test--emit root "$ make")
+            (should (= ghost-companion--start 200))
+            (ghost-companion-test--at 209)
+            (should-not ghost-companion--process)
+            (should (string-search "$ make" (ghost-companion-test--deliver
+                                             210 :reply ghost-companion-test--silent))))
+        (delete-directory outside t)))))
 
 (ert-deftest ghost-companion-test-a-change-that-does-not-fit-waits-whole ()
   (ghost-companion-test--with

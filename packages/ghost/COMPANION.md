@@ -293,14 +293,28 @@ nothing else is listed, so nothing is sent without a look.
   in a row is counted, not repeated. Changes take 16,000 characters: a
   file whose diff or excerpt does not fit in what is left waits whole
   for the next batch, and only one longer than that on its own is cut,
-  with a count of what is left out. A batch still over the 65,536 characters `ghost observe` takes
-  is cut there, and its changes come again with the next.
-  Every omission is marked.
+  with a count of what is left out. A cut is at the end of a line, or
+  in a line too long to drop. A batch still over the 65,536 characters
+  `ghost observe` takes is cut there, and its changes come again with
+  the next. Every omission is marked.
 - **A reset.** When the watch shows the session was reset since summon,
   the unsent activity and the baselines are dropped: the first diff after
   it is “since the session was reset”. The watch runs for as long as the
   ghost is summoned, so this comes before the next batch, unless the two
   cross.
+- **Limits.** Two promises hold this far, and no further:
+  - *Nothing goes to another conversation.* Where an event, a cause for
+    a batch or a file is from is judged when it is reported and again as
+    the batch is made: local, inside the project, and not in a project
+    nested in it. A path that leads elsewhere only in between is not
+    noticed, and a batch that is made, whether held, out or to be sent
+    again, is not judged again.
+  - *The ghost is not said to have seen what it did not.* A baseline
+    moves only when the ghost remarked on, or stayed silent to, a batch
+    with the file's change in it. The one change that counts as seen in
+    part is one longer than any batch holds, which the batch says. Of a
+    file with no copy kept the ghost gets excerpts, not the net change,
+    and a digest tells an edit taken back.
 
 Proposed first trial, not a prescription for how often to speak;
 `compilation-finished` is not there yet:

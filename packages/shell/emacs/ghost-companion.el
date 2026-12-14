@@ -185,8 +185,9 @@ the first change; nil for a file too long to keep.  SINCE says which.
 CHANGED is where it last changed since the baseline, or nil.  TICK
 counts its changes, to tell whether one came while a batch was out.
 BUFFER is where it was last seen: when that no longer visits it, what
-the ghost saw of it may never have been saved."
-  text since changed (tick 0) buffer)
+the ghost saw of it may never have been saved.  DIGEST tells what the
+ghost last saw when TEXT is no copy of it, to know an edit taken back."
+  text since changed (tick 0) buffer digest)
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
@@ -390,13 +391,24 @@ not know when a batch is sent, nor to whom."
 
 (defun ghost-companion--recheck ()
   "Drop the pending events, and causes for a batch, no longer of the project.
-Where one came from may lead elsewhere by now."
-  (setq ghost-companion--origin nil
-        ghost-companion--events
-        (seq-filter (lambda (event) (ghost-companion--within-p (nth 1 event)))
-                    ghost-companion--events)
-        ghost-companion--eligible
-        (seq-filter #'ghost-companion--within-p ghost-companion--eligible)))
+Where one came from may lead elsewhere by now.  Left without pending
+activity, the next starts its own window."
+  (let ((events ghost-companion--events)
+        (eligible ghost-companion--eligible))
+    (setq ghost-companion--origin nil
+          ghost-companion--events
+          (seq-filter (lambda (event) (ghost-companion--within-p (nth 1 event))) events)
+          ghost-companion--eligible
+          (seq-filter #'ghost-companion--within-p eligible))
+    (unless (or (and (eq (length events) (length ghost-companion--events))
+                     (eq (length eligible) (length ghost-companion--eligible)))
+                ghost-companion--events
+                ghost-companion--eligible
+                (seq-some (lambda (entry)
+                            (and (ghost-companion--file-p entry)
+                                 (ghost-companion--file-changed entry)))
+                          (hash-table-values ghost-companion--files)))
+      (setq ghost-companion--start nil))))
 
 (defun ghost-companion--within-p (origin)
   "Non-nil when ORIGIN, an absolute file name, is of the summoned project.
@@ -472,11 +484,13 @@ The first call makes it, with the text of the buffer as its baseline:
                      (puthash file
                               (if (and (ghost-companion--project-file-p)
                                        (ignore-errors (ghost-companion--here-p)))
-                                  (ghost-companion--file-create
-                                   :text (and (ghost-companion--room-p (buffer-size) nil)
-                                              (ghost-companion--text))
-                                   :since ghost-companion--since
-                                   :buffer (current-buffer))
+                                  (let ((text (and (ghost-companion--room-p (buffer-size) nil)
+                                                   (ghost-companion--text))))
+                                    (ghost-companion--file-create
+                                     :text text
+                                     :digest (unless text (ghost-companion--digest))
+                                     :since ghost-companion--since
+                                     :buffer (current-buffer)))
                                 'other)
                               files))))
       (and (ghost-companion--file-p entry) entry))))
@@ -491,6 +505,12 @@ One file and all of them together have their bounds."
                       (cl-incf kept (length (ghost-companion--file-text other)))))
                   ghost-companion--files)
          (<= kept ghost-companion--baselines-limit))))
+
+(defun ghost-companion--digest ()
+  "A digest of the whole text of the current buffer."
+  (save-restriction
+    (widen)
+    (secure-hash 'md5 (current-buffer))))
 
 (defun ghost-companion--text ()
   "The whole text of the current buffer."
@@ -512,9 +532,9 @@ One file and all of them together have their bounds."
 TEXT, nil without a change, says how each changed file differs from its
 baseline, in `ghost-companion--limit' characters.  A file too long to
 read back is only named, when the batch has MORE to say or another file
-changed.  REVISIONS has an
-\(ENTRY NEW TICK) for each file in TEXT: NEW is its text, the baseline
-once the ghost saw TEXT, and TICK tells whether it changed since."
+changed.  REVISIONS has an (ENTRY NEW TICK DIGEST) for each file in
+TEXT: NEW is its text, the baseline once the ghost saw TEXT, or nil with
+its DIGEST when no copy is kept, and TICK tells whether it changed since."
   (let ((left ghost-companion--limit) (later 0) changed parts notes revisions)
     (maphash (lambda (file entry)
                (when (ghost-companion--file-p entry)
@@ -534,12 +554,15 @@ once the ghost saw TEXT, and TICK tells whether it changed since."
       (pcase (ghost-companion--visit
               file
               (lambda ()
-                (let ((old (ghost-companion--file-text entry))
-                      (new (and (ghost-companion--room-p (buffer-size) entry)
-                                (ghost-companion--text))))
+                (let* ((old (ghost-companion--file-text entry))
+                       (new (and (ghost-companion--room-p (buffer-size) entry)
+                                 (ghost-companion--text)))
+                       (seen (ghost-companion--file-digest entry))
+                       (digest (and (or seen (not new)) (ghost-companion--digest))))
                   (cond
                    ;; Undone, or typed back.
-                   ((and old new (string= old new))
+                   ((or (and old new (string= old new))
+                        (and seen (equal seen digest)))
                     (setf (ghost-companion--file-changed entry) nil))
                    ((<= left 0) (cl-incf later))
                    (t (let ((part (ghost-companion--change file entry new)))
@@ -549,7 +572,8 @@ once the ghost saw TEXT, and TICK tells whether it changed since."
                             (cl-incf later)
                           (setq left (- left (length part)))
                           (push part parts)
-                          (push (list entry new (ghost-companion--file-tick entry))
+                          (push (list entry new (ghost-companion--file-tick entry)
+                                      (unless new digest))
                                 revisions))))))))
         ('long (push (cons entry (format "%s changed.  It is too long to read back.\n"
                                          (ghost--where file)))
@@ -638,13 +662,16 @@ Nil when `diff' cannot make one."
       (delete-file to))))
 
 (defun ghost-companion--cut (text limit)
-  "TEXT, or its first LIMIT characters to the end of a line, and what is left out."
+  "TEXT, or its first LIMIT characters, and what is left out.
+The cut is at the end of a line, unless that drops most of them: then a
+long line is cut itself, which may be all there is to a change."
   (if (<= (length text) limit)
       text
     (let* ((newline (cl-position ?\n text :end limit :from-end t))
-           (end (if newline (1+ newline) limit)))
+           (lines (and newline (> newline (/ limit 2))))
+           (end (if lines (1+ newline) limit)))
       (format "%s%s[Omitted: %d more characters.]"
-              (substring text 0 end) (if newline "" "\n") (- (length text) end)))))
+              (substring text 0 end) (if lines "" "\n") (- (length text) end)))))
 
 (defun ghost-companion--block (text &optional lang)
   "TEXT in a code fence that nothing in it closes, as LANG."
@@ -653,11 +680,15 @@ Nil when `diff' cannot make one."
 
 (defun ghost-companion--advance (revisions)
   "Make REVISIONS, which the ghost saw, the baselines of their files."
-  (pcase-dolist (`(,entry ,text ,tick) revisions)
-    ;; Other files may have taken the room since it was read.
-    (when (and text (ghost-companion--room-p (length text) entry))
+  (pcase-dolist (`(,entry ,text ,tick ,digest) revisions)
+    (cond
+     ;; Other files may have taken the room since it was read.
+     ((and text (ghost-companion--room-p (length text) entry))
       (setf (ghost-companion--file-text entry) text
+            (ghost-companion--file-digest entry) nil
             (ghost-companion--file-since entry) "the last observation"))
+     ;; The copy from before stays what a diff is from.
+     (digest (setf (ghost-companion--file-digest entry) digest)))
     (when (eql tick (ghost-companion--file-tick entry))
       (setf (ghost-companion--file-changed entry) nil))))
 
