@@ -43,7 +43,9 @@ and its outcome is dropped when this is no longer that list.")
   "The `ghost observe' process of the look in flight, or nil.")
 
 (defvar ghost-companion--pending nil
-  "A look waiting for the watch to connect, as (SESSION TEXT DIR), or nil.")
+  "A look waiting for the watch to connect, or nil.
+It is (SESSION TEXT DIR WATCH TIME): the watch it waits for, and when
+it was invited.")
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
@@ -55,7 +57,7 @@ KB; switching to another dismisses it.  Summoning calls no model:
   :group 'ghost
   :lighter " Companion"
   (remove-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
-  (remove-hook 'ghost-snapshot-hook #'ghost-companion--connected)
+  (remove-hook 'ghost-snapshot-functions #'ghost-companion--connected)
   (setq ghost-companion--session nil ghost-companion--process nil
         ghost-companion--pending nil)
   (when ghost-companion-mode
@@ -90,7 +92,9 @@ remark on it in `*ghost*', or stay silent."
     (user-error "Not a file of the summoned project, %s"
                 (alist-get 'root (car ghost-companion--session))))
   (when (or (process-live-p ghost-companion--process)
-            (and ghost-companion--pending (process-live-p ghost--watch)))
+            (and ghost-companion--pending
+                 (eq (nth 3 ghost-companion--pending) ghost--watch)
+                 (process-live-p ghost--watch)))
     (user-error "The ghost is still looking"))
   (if (ghost-companion--busy-p)
       (ghost-companion--busy)
@@ -171,21 +175,35 @@ started after it, it would not be."
     (condition-case err
         (progn
           (ghost--ensure-watch)
-          (setq ghost-companion--pending (list session text dir))
-          (add-hook 'ghost-snapshot-hook #'ghost-companion--connected))
+          (setq ghost-companion--pending
+                (list session text dir ghost--watch (current-time)))
+          (add-hook 'ghost-snapshot-functions #'ghost-companion--connected))
       (file-error
        (ghost-companion--unavailable err)))))
 
-(defun ghost-companion--connected ()
-  "Send the look that waited for the watch, unless the ghost is busy now.
-Summoning or dismissing drops a waiting look, so it is still current."
-  (remove-hook 'ghost-snapshot-hook #'ghost-companion--connected)
-  (pcase-let ((`(,session ,text ,dir) ghost-companion--pending))
+(defun ghost-companion--connected (transcript)
+  "Send the look that waited for the watch, whose snapshot has TRANSCRIPT.
+Summoning or dismissing drops a waiting look.  It is dropped too when
+this is another watch, as the one it waited for ended without a
+snapshot; when the session was reset since the look; or when the ghost
+is busy."
+  (remove-hook 'ghost-snapshot-functions #'ghost-companion--connected)
+  (pcase-let ((`(,session ,text ,dir ,watch ,time) ghost-companion--pending))
     (setq ghost-companion--pending nil)
-    (when session
-      (if (ghost-companion--busy-p)
-          (ghost-companion--busy)
-        (ghost-companion--observe session text dir)))))
+    (cond ((not (and session (eq watch ghost--watch))))
+          ((ghost-companion--reset-since-p transcript time)
+           (message "ghost: a new session began; the look was not sent"))
+          ((ghost-companion--busy-p) (ghost-companion--busy))
+          (t (ghost-companion--observe session text dir)))))
+
+(defun ghost-companion--reset-since-p (transcript time)
+  "Non-nil when TRANSCRIPT has a reset at TIME or after."
+  (seq-some (lambda (entry)
+              (let-alist entry
+                (and (equal .kind "reset") .at
+                     (ignore-errors
+                       (not (time-less-p (encode-time (iso8601-parse .at)) time))))))
+            (alist-get 'entries transcript)))
 
 (defun ghost-companion--observe (session text dir)
   "Send TEXT with `ghost observe' from DIR in the selection of SESSION."
@@ -207,7 +225,10 @@ Summoning or dismissing drops a waiting look, so it is still current."
       (process-put proc 'ghost-companion session)
       (setq ghost-companion--process proc)
       (process-send-string proc text)
-      (process-send-eof proc))))
+      (process-send-eof proc)
+      ;; Keep a hidden watch for the remark until the ghost says it is
+      ;; busy, which keeps it from then on.
+      (ghost--arm-idle))))
 
 (defun ghost-companion--unavailable (err)
   "Say the ghost CLI could not run, as ERR says."

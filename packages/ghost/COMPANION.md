@@ -157,7 +157,8 @@ from the directory of ghost.el on `load-path`:
 - A remark comes through the watch as an ordinary answer, the only copy.
   Without a watch, the look starts one hidden and sends once its snapshot
   is in, so the remark arrives live and, hidden, sets the unseen mark as
-  any answer does. The echo area says silence, busy, a
+  any answer does. A look still waiting is dropped when that watch ends
+  first, or when the snapshot shows the session was reset since. The echo area says silence, busy, a
   failure, or a CLI that can't observe. A look outlives the companion it
   was sent from: dismissed or summoned again, its outcome isn't reported,
   and its remark stays with the conversation it was sent to.

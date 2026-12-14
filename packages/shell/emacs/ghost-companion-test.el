@@ -17,12 +17,15 @@
   "A fake `ghost' in DIR.  `observe' logs its cwd, environment and stdin in DIR.
 It waits for the file GHOST_TEST_WAIT names when set, then prints
 GHOST_TEST_REPLY and GHOST_TEST_STDERR, and exits with GHOST_TEST_EXIT.
-`watch' sleeps."
+`watch' sleeps, or with GHOST_TEST_WATCH_EXIT fails at once."
   (let ((program (expand-file-name "ghost" dir)))
     (with-temp-file program
       (insert "#!/bin/sh\n"
               "dir=$(dirname \"$0\")\n"
-              "[ \"$1\" = watch ] && exec sleep 30\n"
+              "if [ \"$1\" = watch ]; then\n"
+              "  [ -n \"$GHOST_TEST_WATCH_EXIT\" ] && exit 1\n"
+              "  exec sleep 30\n"
+              "fi\n"
               "[ \"$1\" = observe ] || exit 0\n"
               "printf '%s\\n' \"$@\" > \"$dir/observe.args\"\n"
               "pwd -P > \"$dir/observe.cwd\"\n"
@@ -54,7 +57,8 @@ The companion is summoned there, as agent ada; `bin' is the fake's directory."
           (ghost-selection-change-hook nil)
           (ghost-companion-test--messages nil)
           (source (find-file-noselect (expand-file-name "count.c" root))))
-     (dolist (var '("GHOST_TEST_WAIT" "GHOST_TEST_REPLY" "GHOST_TEST_STDERR" "GHOST_TEST_EXIT"))
+     (dolist (var '("GHOST_TEST_WAIT" "GHOST_TEST_REPLY" "GHOST_TEST_STDERR" "GHOST_TEST_EXIT"
+                    "GHOST_TEST_WATCH_EXIT"))
        (setenv var nil))
      (unwind-protect
          (ghost-test--with-transcript
@@ -446,6 +450,41 @@ Return the look's process."
         (ghost--event (ghost-test--snapshot))
         (should-not ghost-companion--process)
         (should-not (file-exists-p sent))
+        ;; Reset since the look: nothing is sent into the new session.
+        (ghost--stop-watch)
+        (setq ghost-companion-test--messages nil)
+        (ghost-companion-look)
+        (let ((at (lambda (seconds)
+                    (format-time-string "%FT%T.%3NZ" (time-add nil seconds) t))))
+          (ghost--event (ghost-test--snapshot
+                         (ghost-test--entry :id 1 :kind "reset" :at (funcall at -60))
+                         (ghost-test--entry :id 2 :kind "reset" :at (funcall at 1)))))
+        (should-not ghost-companion--process)
+        (should-not (file-exists-p sent))
+        (should (equal ghost-companion-test--messages
+                       '("ghost: a new session began; the look was not sent")))
+        ;; The watch it waits for ends without a snapshot: a later watch
+        ;; does not send it.
+        (ghost--stop-watch)
+        (setenv "GHOST_TEST_WATCH_EXIT" "1")
+        (ghost-companion-look)
+        (let ((watch ghost--watch))
+          (while (process-live-p watch) (accept-process-output watch 0.05)))
+        (setenv "GHOST_TEST_WATCH_EXIT" nil)
+        (ghost--ensure-watch)
+        (ghost--event (ghost-test--snapshot))
+        (should-not ghost-companion--pending)
+        (should-not ghost-companion--process)
+        (should-not (file-exists-p sent))
+        ;; A reset before the look does not hold it back.
+        (ghost--stop-watch)
+        (ghost-companion-look)
+        (ghost--event (ghost-test--snapshot
+                       (ghost-test--entry :id 1 :kind "reset"
+                                          :at (format-time-string "%FT%T.%3NZ" (time-add nil -60) t))))
+        (should (process-live-p ghost-companion--process))
+        (ghost-companion-test--wait ghost-companion--process)
+        (should (file-exists-p sent))
         ;; A watch that cannot start.
         (ghost--stop-watch)
         (setq ghost-companion-test--messages nil)
@@ -454,6 +493,23 @@ Return the look's process."
         (should-not ghost-companion--pending)
         (should (string-match-p "\\`ghost: cannot look: .*missing is unavailable"
                                 (car ghost-companion-test--messages)))))))
+
+(ert-deftest ghost-companion-test-keeps-a-hidden-watch-for-the-remark ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (let ((ghost-watch-idle-time 300))
+        (ghost--ensure-watch)
+        (setq ghost--status '((queued . 0)))
+        ;; Its idle time nearly up as the look goes out.
+        (cancel-timer ghost--idle-timer)
+        (setq ghost--idle-timer (run-at-time 1 nil #'ghost--idle))
+        (let ((old ghost--idle-timer)
+              (proc (ghost-companion-test--look :wait (expand-file-name "go" bin))))
+          (should-not (memq old timer-list))
+          (should (memq ghost--idle-timer timer-list))
+          (should (> (float-time (time-subtract (timer--time ghost--idle-timer) nil)) 200))
+          (write-region "" nil (expand-file-name "go" bin))
+          (ghost-companion-test--wait proc))))))
 
 (ert-deftest ghost-companion-test-is-dismissed-before-a-new-watch-starts ()
   (ghost-companion-test--with
