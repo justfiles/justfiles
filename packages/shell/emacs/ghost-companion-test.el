@@ -216,6 +216,14 @@ Return the look's process."
         (should (string-suffix-p
                  "From /count.c, lines 3-4:\n\n```c\nline 3\nline 4\n```\n"
                  (ghost-companion-test--file bin "observe.in")))
+        ;; Dismissed by a hook as the region goes: nothing is sent.
+        (delete-file (expand-file-name "observe.in" bin))
+        (push-mark (point-min) t t)
+        (let ((deactivate-mark-hook (list (lambda () (ghost-companion-mode -1)))))
+          (should-error (ghost-companion-look) :type 'user-error))
+        (should-not ghost-companion--process)
+        (should-not (file-exists-p (expand-file-name "observe.in" bin)))
+        (ghost-companion-mode 1)
         ;; A region too long for a look is cut at a line, and says so.
         (goto-char (point-max))
         (dotimes (_ 400) (insert (make-string 79 ?x) "\n"))
@@ -373,8 +381,11 @@ Return the look's process."
       (should-not (get-buffer-window "*ghost*" t))
       (should ghost--unseen)
       (should (= (ghost-companion-test--count "ghost › Try x\\.") 1))
+      ;; Read, and hidden again before `ghost observe' ends: it stays read.
+      (ghost--seen)
       (write-region "" nil (expand-file-name "go" bin))
       (ghost-companion-test--wait proc)
+      (should-not ghost--unseen)
       (ghost--event '((type . "status") (status (busy) (queued . 0))))
       (should-not ghost-companion-test--messages)
       (should-not (ghost-test--activity))

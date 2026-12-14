@@ -219,6 +219,9 @@ one shows when the watch starts again."
 (defvar ghost--answering nil
   "Non-nil while the entries coming in answer an ask.")
 
+(defvar ghost--answers 0
+  "How many answers the watch brought live, `*ghost*' shown or hidden.")
+
 (defvar ghost--last-answer nil
   "The text of the newest answer, for `ghost-copy-answer'.")
 
@@ -1545,14 +1548,16 @@ nothing to show until its remark."
   (setq ghost--status status))
 
 (defun ghost--arrived (entry)
-  "Mark ENTRY and pass it to `ghost-notify-functions' if it is a hidden answer."
-  (unless (ghost--visible-p)
-    (let-alist entry
-      (when (and (equal .kind "assistant")
-                 (or (not (string-empty-p .text)) .error))
+  "Count ENTRY if it is an answer, and mark it if it is hidden.
+A hidden answer goes to `ghost-notify-functions' too."
+  (let-alist entry
+    (when (and (equal .kind "assistant")
+               (or (not (string-empty-p .text)) .error))
+      (setq ghost--answers (1+ ghost--answers))
+      (unless (ghost--visible-p)
         (setq ghost--unseen t)
-        (run-hook-with-args 'ghost-notify-functions entry)))
-    (ghost--arm-idle)))
+        (run-hook-with-args 'ghost-notify-functions entry))))
+  (unless (ghost--visible-p) (ghost--arm-idle)))
 
 (defun ghost--write (fn)
   "Call FN in `*ghost*', writable; windows that showed its end follow it."

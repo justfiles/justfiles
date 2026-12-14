@@ -88,9 +88,14 @@ remark on it in `*ghost*', or stay silent."
     (user-error "The ghost is still looking"))
   (if (or (> ghost--asks 0) (alist-get 'busy ghost--status))
       (ghost-companion--busy)
-    (let ((text (ghost-companion--batch)))
+    (let ((session ghost-companion--session)
+          (text (ghost-companion--batch)))
       (deactivate-mark)
-      (ghost-companion--observe text))))
+      ;; Hooks ran meanwhile, of `ghost-context' and the mark; one may
+      ;; have dismissed the companion or switched the selection.
+      (unless (eq session ghost-companion--session)
+        (user-error "The ghost companion was dismissed; nothing was sent"))
+      (ghost-companion--observe session text))))
 
 (defun ghost-companion--source-p ()
   "Non-nil when the current buffer visits a local file of the summoned project.
@@ -145,11 +150,10 @@ what is left out: the end of a region, or what lies farthest from point."
                 (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
                         ghost-companion--limit))))))
 
-(defun ghost-companion--observe (text)
-  "Send TEXT with `ghost observe' in the summoned selection.
+(defun ghost-companion--observe (session text)
+  "Send TEXT with `ghost observe' in the selection of SESSION.
 It runs from the directory of the current buffer's file."
-  (let* ((session ghost-companion--session)
-         (default-directory (ghost--local-dir (file-name-directory (buffer-file-name))))
+  (let* ((default-directory (ghost--local-dir (file-name-directory (buffer-file-name))))
          (process-environment (ghost--environment (car session)))
          (proc (condition-case err
                    (make-process
@@ -168,6 +172,7 @@ It runs from the directory of the current buffer's file."
                   nil))))
     (when proc
       (process-put proc 'ghost-companion session)
+      (process-put proc 'ghost-answers ghost--answers)
       (setq ghost-companion--process proc)
       (process-send-string proc text)
       (process-send-eof proc)
@@ -196,9 +201,11 @@ hidden one gets the unseen mark."
     (pcase .type
       ("observed"
        (pcase .status
-         ;; Shown by the watch; marked here too, for a remark that came
-         ;; only in the snapshot of a watch that started after it.
-         ("remark" (unless (ghost--visible-p)
+         ;; Shown by the watch.  When no answer came live meanwhile, it
+         ;; came only in the snapshot of a watch that started after it,
+         ;; which marks nothing: mark it here.
+         ("remark" (unless (or (ghost--visible-p)
+                               (/= ghost--answers (process-get proc 'ghost-answers)))
                      (setq ghost--unseen t)
                      (force-mode-line-update t)))
          ("silent" (message "ghost: looked, nothing to say"))
