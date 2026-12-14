@@ -445,21 +445,37 @@
 
 (ert-deftest ghost-test-context-before-the-first-ask-and-after-reply ()
   (let* ((context '((model . "example") (windowTokens . 128000)
-                    (injectedTokens . 3200) (toolTokens . 1700)
-                    (sections (soul . 1500))))
-         (ghost--status (list (cons 'context context))))
+		    (injectedTokens . 3200) (percent . 2.5) (toolTokens . 1700)
+		    (sections (soul . 1500))))
+	 (ghost--status (list (cons 'context context))))
     (should (string-match-p (regexp-quote "base ~3200/128k (2.50%)") (ghost--header-line)))
     (should (equal "base ~3200" (ghost--context-indicator '((injectedTokens . 3200)))))
     (should (equal "base ~3200" (ghost--context-indicator '((injectedTokens . 3200) (windowTokens . 0)))))
     (unwind-protect
-        (save-window-excursion
-          (ghost--context-report (cons '(lastInputTokens . 6400) ghost--status))
-          (with-current-buffer "*Ghost context*"
-            (should (string-match-p "128000 token window" (buffer-string)))
-            (should (string-match-p "Agent soul +1500" (buffer-string)))
-            (should (string-match-p "Tool definitions +1700" (buffer-string)))
-            (should (string-match-p "Last request input +6400 +(5.00%)" (buffer-string)))))
+	(save-window-excursion
+	  (ghost--context-report (cons '(lastInputTokens . 6400) ghost--status))
+	  (with-current-buffer "*Ghost context*"
+	    (should (string-match-p "128000 token window" (buffer-string)))
+	    (should (string-match-p "Agent soul +1500" (buffer-string)))
+	    (should (string-match-p "Tool definitions +1700" (buffer-string)))
+	    (should (string-match-p "Estimated starting load +3200 +(2.50%)" (buffer-string)))
+	    (should (string-match-p "Last request input +6400 +(5.00%)" (buffer-string)))))
       (when (get-buffer "*Ghost context*") (kill-buffer "*Ghost context*")))))
+
+(ert-deftest ghost-test-context-discards-a-reply-after-switching-workspaces ()
+  (let ((ghost--selection '((root . "/one")))
+	(ghost--watch nil)
+	done report)
+    (cl-letf (((symbol-function 'ghost--select) #'ignore)
+	      ((symbol-function 'ghost--run) (lambda (_args callback) (setq done callback)))
+	      ((symbol-function 'ghost--context-report) (lambda (status) (setq report status))))
+      (ghost-context-usage)
+      (setq ghost--selection '((root . "/two")))
+      (funcall done "{\"queued\":1}")
+      (should-not report)
+      (ghost-context-usage)
+      (funcall done "{\"queued\":2}")
+      (should (equal (alist-get 'queued report) 2)))))
 
 ;; A 1x1 PNG.
 (defconst ghost-test--png

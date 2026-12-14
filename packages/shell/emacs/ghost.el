@@ -663,9 +663,9 @@ rest from the watch, which may have ended while the ask was written."
                    (let ((out (with-current-buffer buffer
                                 (string-trim (buffer-string)))))
                      (kill-buffer buffer)
-                     (cond ((not (zerop (process-exit-status proc))) (message "%s" out))
-                           ((functionp done) (funcall done out))
-                           (t (message "ghost: %s" done)))))))))
+		     (cond ((not (zerop (process-exit-status proc))) (message "%s" out))
+			   ((functionp done) (funcall done out))
+			   (t (message "ghost: %s" done)))))))))
 
 (defun ghost--name ()
   "The agent's name, as `ghost name' reads it from the soul.
@@ -1144,13 +1144,13 @@ In `banner' mode, see `ghost-avatar', the agent's name comes first."
   (let-alist context
     (when (numberp .injectedTokens)
       (propertize
-       (if (and (numberp .windowTokens) (> .windowTokens 0))
-           (format "base ~%d/%s (%.2f%%)" .injectedTokens
-                   (if (= 0 (% .windowTokens 1000))
-                       (format "%dk" (/ .windowTokens 1000))
-                     (number-to-string .windowTokens))
-                   (/ (* 100.0 .injectedTokens) .windowTokens))
-         (format "base ~%d" .injectedTokens))
+       (if (and (numberp .windowTokens) (> .windowTokens 0) (numberp .percent))
+	   (format "base ~%d/%s (%.2f%%)" .injectedTokens
+		   (if (= 0 (% .windowTokens 1000))
+		       (format "%dk" (/ .windowTokens 1000))
+		     (number-to-string .windowTokens))
+		   .percent)
+	 (format "base ~%d" .injectedTokens))
        'help-echo "Estimated system prompt and tools. C-c C-i shows the breakdown."))))
 
 (defun ghost--context-report (status)
@@ -1158,29 +1158,29 @@ In `banner' mode, see `ghost-avatar', the agent's name comes first."
   (let-alist status
     (unless .context (user-error "No context estimate available"))
     (let ((window .context.windowTokens)
-          (sections .context.sections))
+	  (sections .context.sections))
       (with-help-window "*Ghost context*"
-        (princ (format "%s  ·  %s\n\n" (or .context.model "Ghost")
-                       (if (and window (> window 0))
-                           (format "%d token window" window)
-                         "window size unknown")))
-        (dolist (item '((soul . "Agent soul") (user . "User profile")
-                        (shared . "Shared memory") (memory . "Agent memory")
-                        (skills . "Skill catalogue") (recent . "Recent notes")
-                        (filesystem . "Workspace instructions") (time . "Time")
-                        (expression . "Expression instructions")))
-          (princ (format "%-26s %8d\n" (cdr item) (or (alist-get (car item) sections) 0))))
-        (princ (format "%-26s %8d\n\n" "Tool definitions" .context.toolTokens))
-        (dolist (row (list (cons "Estimated starting load" .context.injectedTokens)
-                           (cons "Last request input" .lastInputTokens)))
-          (when (cdr row)
-            (princ (format "%-26s %8d%s\n" (car row) (cdr row)
-                           (if (and window (> window 0))
-                               (format "  (%0.2f%%)" (/ (* 100.0 (cdr row)) window))
-                             "")))))
-        (princ "\nStarting load estimates the rendered system prompt and tool definitions.\n")
-        (princ "It excludes conversation history, your ask, selections and tool results.\n")
-        (princ "Last request input includes those and any cached input reported by the model.\n")))))
+	(princ (format "%s  ·  %s\n\n" (or .context.model "Ghost")
+		       (if (and window (> window 0))
+			   (format "%d token window" window)
+			 "window size unknown")))
+	(dolist (item '((soul . "Agent soul") (user . "User profile")
+			(shared . "Shared memory") (memory . "Agent memory")
+			(skills . "Skill catalogue") (recent . "Recent notes")
+			(filesystem . "Workspace instructions") (time . "Time")
+			(expression . "Expression instructions")))
+	  (princ (format "%-26s %8d\n" (cdr item) (or (alist-get (car item) sections) 0))))
+	(princ (format "%-26s %8d\n\n" "Tool definitions" .context.toolTokens))
+	(cl-flet ((row (label tokens percent)
+		    (princ (format "%-26s %8d%s\n" label tokens
+				   (if percent (format "  (%.2f%%)" percent) "")))))
+	  (row "Estimated starting load" .context.injectedTokens .context.percent)
+	  (when .lastInputTokens
+	    (row "Last request input" .lastInputTokens
+		 (and window (> window 0) (/ (* 100.0 .lastInputTokens) window)))))
+	(princ "\nStarting load estimates the rendered system prompt and tool definitions.\n")
+	(princ "It excludes conversation history, your ask, selections and tool results.\n")
+	(princ "Last request input includes those and any cached input reported by the model.\n")))))
 
 ;;;###autoload
 (defun ghost-context-usage ()
@@ -1189,8 +1189,11 @@ In `banner' mode, see `ghost-avatar', the agent's name comes first."
   (ghost--select)
   (if (and ghost--watch ghost--status)
       (ghost--context-report ghost--status)
-    (ghost--run '("status")
-                (lambda (out) (ghost--context-report (ghost--parse out))))))
+    (let ((selection ghost--selection))
+      (ghost--run '("status")
+		  (lambda (out)
+		    (when (eq selection ghost--selection)
+		      (ghost--context-report (ghost--parse out))))))))
 
 (defun ghost--status-line ()
   "The status snapshot, in a line."
@@ -1200,7 +1203,7 @@ In `banner' mode, see `ghost-avatar', the agent's name comes first."
       (string-join
        (delq nil
              (list (if .busy "busy" "idle")
-                   (ghost--context-indicator .context)
+		   (ghost--context-indicator .context)
                    (and .queued (> .queued 0) (format "%d queued" .queued))
                    (and .consolidation
                         (if .consolidation.running
