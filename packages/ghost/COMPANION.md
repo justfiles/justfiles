@@ -1,9 +1,10 @@
 # Ghost companion
 
 **Proposal, partly shipped:** [`ghost observe`](#ghost-observe) and the
-observation it makes, with its [reads of nearby source](#nearby-source), and in Emacs [summoning and a manual look](#summon-and-look)
-and [sources, net diffs and batches](#sources-and-batches); the compilation
-and terminal sources are still proposed. Summon the selected Ghost to watch a project in
+observation it makes, with its [reads of nearby source](#nearby-source), and in Emacs [summoning and a manual look](#summon-and-look),
+[sources, net diffs and batches](#sources-and-batches) and [builds](#builds),
+with [the setup as it comes](#the-setup-as-it-comes); the terminal source is
+still proposed. Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
 
@@ -212,13 +213,15 @@ from the directory of ghost.el on `load-path`:
 
 ### Sources and batches
 
-Shipped in ghost-companion.el too. As it comes, edits are context and
-nothing else is listed, so nothing is sent without a look.
+Shipped in ghost-companion.el too. As it comes, edits are context and a
+[build](#builds) that ends may cause a batch: an edit or a save alone
+sends nothing.
 
 - **Sources.** `ghost-companion-sources` lists `(NAME . MODE)`: `observe`
   may cause a batch, `context` starts its window and adds to it, and a
   source left out is not started. Built in are `buffer-edit` and
-  `file-saved`; neither says anything itself. A source added to the list
+  `file-saved`, neither of which says anything itself, and
+  `compilation-finished`. A source added to the list
   starts at the next summon. One taken off it is unsubscribed then, or at
   its next event when the list was changed in place; listed again, it
   starts at the next summon.
@@ -304,7 +307,7 @@ nothing else is listed, so nothing is sent without a look.
   it is “since the session was reset”. The watch runs for as long as the
   ghost is summoned, so this comes before the next batch, unless the two
   cross.
-- **Limits.** Two promises hold this far, and no further:
+- **Limits.** Three promises hold this far, and no further:
   - *Nothing goes to another conversation.* Where an event, a cause for
     a batch or a file is from is judged when it is reported and again as
     the batch is made: local, inside the project, and not in a project
@@ -321,17 +324,82 @@ nothing else is listed, so nothing is sent without a look.
     part is one longer than any batch holds, which the batch says. Of a
     file with no copy kept the ghost gets excerpts, not the net change,
     and a digest tells an edit taken back.
+  - *A [build](#builds) is not said to be of a text it was not.* What it
+    found is known as far as Emacs saw: a file another program wrote, or
+    one never changed in Emacs, is taken as it was. Of the builds before
+    the last of a batch, a text that is neither the baseline nor shown is
+    only said to be another. A build in a mode of its own, as of a
+    package for one language, is no build here: tell it with a source of
+    your own.
 
-Proposed first trial, not a prescription for how often to speak;
-`compilation-finished` is not there yet:
+### Builds
+
+Shipped in ghost-companion.el: the source `compilation-finished`, the one
+listed as `observe` as it comes.
+
+- **Which.** A job of `compile`, `recompile` or `project-compile`: one in
+  `compilation-mode` itself, or in Comint when started so. Not grep or
+  another mode made from `compilation-mode`. It is seen to start while the
+  ghost is summoned, from a directory of the project where `ghost-ask`
+  reaches the summoned conversation: where Emacs started it, not where a
+  `cd` in its command leads. One that started before the summon, or ends
+  after dismissal or in a buffer killed meanwhile, is not told.
+- **An event.** One for each job when it ends, however many steps its
+  command has: the command, of which 1,000 characters are kept, how Emacs
+  says it ended, as `finished` or `exited abnormally with code 1`, and its
+  output without terminal colours, or `without output`. Like any event it
+  is kept to 4,000 characters, the first ones, with the cut marked. The
+  ending is of the command as a whole: for `cc count.c && ./a.out` it does
+  not say which step failed, nor that the program ran, which only the
+  output can show.
+- **What it found.** As a build starts, a digest is taken of each followed
+  file as it is saved then: of its buffer, or of the file when the buffer
+  has changes not saved. A build is thus tied to what was on disk at its
+  start, not to edits made as it ran, and builds that overlap each have
+  their own. A file first changed after the start was saved as its
+  baseline then, if it was last written before.
+- **In a batch.** The changes are read as what the builds above them
+  found. Where the last build of a batch found a file otherwise than it is
+  now, as after an edit while it ran or with changes not saved, the file
+  has two diffs: `As it was saved when the last compilation above
+  started`, then `As it is now, against that`. For that the text is kept
+  too, one copy for each file, of the build that started last, within the
+  4,000,000 characters of all copies. Any build that found a file
+  otherwise than the batch shows it says so beneath its event: saved `as
+  before the changes below`, `another text`, or `not known`, as for a
+  file too long to read back, one whose baseline was not saved, or after
+  a reset. At most 5 files are named for one build, and the rest counted.
+- **Run again.** A failed build that the same command in the same place
+  follows in the batch is cut to its first 400 characters and marked `run
+  again below`; it stays in its place, with what it found. A failure not
+  run again and every build that finished stay whole, odd output and all.
+  The same result of the same saved files in a row is counted, `2 times
+  alike`; one of other files is told again. A build run again unchanged
+  after the ghost saw the changes has its result and no diff.
+
+### The setup as it comes
+
+The first trial, not a prescription for how often to speak. Nothing is
+set for it: load the companion and summon the ghost in a buffer of the
+project, and builds are the one thing that calls it.
 
 ```elisp
-(setq ghost-companion-sources
-      '((buffer-edit          . context)
-        (compilation-finished . observe))
-      ghost-companion-observation-window 10
-      ghost-companion-quiet-period 3)
+(require 'ghost-companion)
+
+;; As it comes:
+;; (setq ghost-companion-sources
+;;       '((buffer-edit          . context)
+;;         (compilation-finished . observe))
+;;       ghost-companion-observation-window 10
+;;       ghost-companion-quiet-period 3)
 ```
+
+`M-x ghost-companion-mode` summons, and again dismisses. Then write, and
+build with `M-x compile` or a command of your own that calls it: after
+the window and a pause the ghost gets one batch with every build since
+the last, and may remark in `*ghost*`. `ghost-ask` asks “Why?”.
+`ghost-companion-look` invites a look without a build. Saves are off;
+list `(file-saved . observe)` to have them call the ghost too.
 
 A **source** reports **events**. **Activity** is the pending sequence of
 events. One setting selects sources: omitted means off, `context` enriches a
@@ -378,7 +446,7 @@ agent decide whether to speak. Don't impose a speaking quota.
   diffs. Take a local snapshot at summon. Label the first diff “since
   summon”; without a baseline give a bounded, labelled excerpt. No Git
   dependency or routine whole-file upload.
-- **Compilation.** Use Emacs compilation start and finish hooks for relevant
+- **Compilation.** Shipped as [builds](#builds). Use Emacs compilation start and finish hooks for relevant
   project builds. Capture saved source at start, not later buffer contents.
   Include command, outcome and bounded diagnostics or program output,
   including successful runs. A combined compile-and-run is one result.
