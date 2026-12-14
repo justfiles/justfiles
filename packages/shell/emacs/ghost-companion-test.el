@@ -1788,11 +1788,18 @@ for it."
     (make-directory (expand-file-name "sub" root))
     (with-current-buffer source
       (ghost-companion-test--summon '(compilation-finished . observe))
-      ;; A search is a job of a mode made from `compilation-mode'.
-      (ghost-companion-test--build "echo count.c:1:line 1" 'grep-mode)
-      ;; A build elsewhere, also one that enters the project.
-      (let ((default-directory temporary-file-directory))
-        (ghost-companion-test--build (format "cd %s && echo there" (shell-quote-argument root))))
+      ;; Neither of these has the CLI asked whose conversation it is of.
+      (let ((asked 0)
+            (resolve (symbol-function 'ghost--resolve)))
+        (cl-letf (((symbol-function 'ghost--resolve)
+                   (lambda () (cl-incf asked) (funcall resolve))))
+          ;; A search is a job of a mode made from `compilation-mode'.
+          (ghost-companion-test--build "echo count.c:1:line 1" 'grep-mode)
+          ;; A build elsewhere, also one that enters the project.
+          (let ((default-directory temporary-file-directory))
+            (ghost-companion-test--build
+             (format "cd %s && echo there" (shell-quote-argument root)))))
+        (should (= asked 0)))
       (with-temp-buffer
         (setq default-directory "/ssh:example:/src/")
         (compilation-mode)
@@ -1839,8 +1846,14 @@ for it."
                              (lambda (_mode) (buffer-name build))))
                         (ghost-companion-test--end (get-buffer-process (funcall start)))))))
         (funcall again (lambda () (with-current-buffer build (recompile))))
-        (kill-local-variable 'ghost-agent)
         (should (= (length ghost-companion--events) 1))
+        ;; It is of the conversation of that agent, whichever is summoned.
+        (let ((ghost-companion--session
+               (cons (let ((ghost--selection-key ghost--selection-key)) (ghost--resolve))
+                     (cdr ghost-companion--session))))
+          (should (with-current-buffer build (ghost-companion--build-here-p))))
+        (should-not (with-current-buffer build (ghost-companion--build-here-p)))
+        (kill-local-variable 'ghost-agent)
         (funcall again (lambda () (compile "echo back")))
         (funcall again (lambda () (with-current-buffer build (recompile)))))
       ;; Nor is one started in Comint, where what is typed is in the
@@ -2030,8 +2043,11 @@ for it."
                            "\n[Omitted: 298 more characters.]\n```\n"
                            "When it started, another text of /count.c was saved.\n\n")))
           ;; Each failure that was run again is there, in order and short,
-          ;; of its own text.
-          (funcall says batch (concat "compilation-finished, at /, 2 times alike, "
+          ;; of its own text, also the one that failed alike.
+          (funcall says batch (concat "compilation-finished, at /, "
+                                      "exited abnormally with code 1, run again below:\n"
+                                      cut
+                                      "compilation-finished, at /, "
                                       "exited abnormally with code 1, run again below:\n"
                                       cut
                                       "compilation-finished, at /, "
@@ -2047,13 +2063,15 @@ for it."
                                       "compilation-finished, at /:\n\n```\n"
                                       "$ seq 1 200; grep -c fixed count.c\nfinished\n1\n2\n"))
           (funcall says batch (concat "\n199\n200\n1\n```\n\n"
-                                      "compilation-finished, at /, 2 times alike:\n\n```\n"
+                                      "compilation-finished, at /:\n\n```\n"
+                                      "$ printf 'odd\\001\\n\\n'\nfinished\nodd\001\n\n```\n\n"
+                                      "compilation-finished, at /:\n\n```\n"
                                       "$ printf 'odd\\001\\n\\n'\nfinished\nodd\001\n\n```\n\n"
                                       "/count.c changed since summon:\n\n```diff\n"
                                       "@@ -1,4 +1,4 @@\n-line 1\n+one two fixed line 1\n")))
-        ;; Two long commands that differ past the cut are not alike, and
-        ;; the first, run again, still says how it ended and how much of
-        ;; the command is left out.
+        ;; A long command is run again by the same one, not by one that
+        ;; differs past what is kept of it, and still says how it ended
+        ;; and how much of the command is left out.
         (ghost-companion-test--at 14)
         (let ((long (concat "exit 1 #" (make-string 1200 ?x))))
           (ghost-companion-test--build (concat long "a"))
@@ -2083,7 +2101,6 @@ for it."
         (ghost-companion-test--at 30)
         (let* ((copied 0)
                (substring (symbol-function 'buffer-substring-no-properties))
-               (tail (expand-file-name "tail.txt" root))
                (counts
                 (lambda (batch)
                   (let ((start 0) counts)
@@ -2121,22 +2138,10 @@ for it."
               (should (equal (funcall counts batch)
                              '((", exited abnormally with code 2, run again below"
                                 "seq 1 200000; exit 2" 1288895)
-                               ("" "seq 1 200000; exit 2" 1288895)))))
-            ;; Alike to the end, two runs are counted; another end is
-            ;; told again.
-            (ghost-companion-test--at 45)
-            (write-region "a\n" nil tail)
-            (ghost-companion-test--build "seq 1 200000; cat tail.txt")
-            (ghost-companion-test--build "seq 1 200000; cat tail.txt")
-            (write-region "b\n" nil tail)
-            (ghost-companion-test--build "seq 1 200000; cat tail.txt")
-            (should (equal (funcall counts (ghost-companion-test--deliver
-                                            55 :reply ghost-companion-test--silent))
-                           '((", 2 times alike" "seq 1 200000; cat tail.txt" 1288897)
-                             ("" "seq 1 200000; cat tail.txt" 1288897)))))
+                               ("" "seq 1 200000; exit 2" 1288895))))))
           (should (<= copied ghost-companion--event-limit)))
-        ;; Of a file that cannot be read back, two builds are not known
-        ;; to be alike.
+        ;; Each of two builds says what it does not know of a file that
+        ;; cannot be read back.
         (ghost-companion-test--at 60)
         (set-buffer-modified-p t)
         (let ((ghost-companion--baseline-limit 10))
@@ -2147,7 +2152,7 @@ for it."
                              "What was saved of /count.c when it started is not known.\n")))
           (should (equal (ghost-companion-test--deliver 70 :reply ghost-companion-test--silent)
                          (concat "Activity in Emacs, oldest first:\n\n" known "\n" known))))
-        ;; Nor are two with a save between them of a file that only then
+        ;; A save between two builds is told, of a file that only later
         ;; comes to be followed.
         (ghost-companion-mode -1)
         (set-buffer-modified-p t)
@@ -2236,7 +2241,7 @@ for it."
                        (concat "Activity in Emacs, oldest first:\n\n"
                                "compilation-finished, at /:\n\n" failed
                                again failed passed)))
-        ;; Run again by one that started after both, two are counted.
+        ;; Both are run again by one that started after them.
         (ghost-companion-test--at 60)
         (funcall fails)
         (funcall fails)
@@ -2245,9 +2250,7 @@ for it."
           (ghost-companion-test--end slow))
         (should (equal (ghost-companion-test--deliver 70 :reply ghost-companion-test--silent)
                        (concat "Activity in Emacs, oldest first:\n\n"
-                               "compilation-finished, at /, 2 times alike, "
-                               "exited abnormally with code 1, run again below:\n\n"
-                               failed passed)))))))
+                               again failed again failed passed)))))))
 
 (ert-deftest ghost-companion-test-says-what-it-does-not-know-of-a-build ()
   (ghost-companion-test--with

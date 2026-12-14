@@ -295,7 +295,7 @@ sends nothing.
   drops the events of the batch; its changes come again with the next.
 - **Bounds.** At most 20 pending events and 16,000 characters of them;
   the oldest go first, and the batch says how many. The same event again
-  in a row is counted, not repeated. Changes take 16,000 characters: a
+  in a row is counted, not repeated, but for a [build](#builds). Changes take 16,000 characters: a
   file whose diff or excerpt does not fit in what is left waits whole
   for the next batch, and only one longer than that on its own is cut,
   with a count of what is left out. A cut is at the end of a line, or
@@ -326,7 +326,8 @@ sends nothing.
     and a digest tells an edit taken back.
   - *A [build](#builds) is not said to be of a text it was not.* What it
     found is known as far as Emacs saw: a file another program wrote, or
-    one never changed in Emacs, is taken as it was. Of the builds before
+    one never changed in Emacs since the summon, also one saved then
+    with changes made before it, is taken as it was. Of the builds before
     the last of a batch, a text that is neither the baseline nor shown is
     only said to be another. A build in a mode of its own, as of a
     package for one language, is no build here: tell it with a source of
@@ -342,14 +343,19 @@ listed as `observe` as it comes.
   `compilation-mode`, nor one started in Comint, as `C-u M-x compile`
   does: there what is typed to the program is in the buffer with what it
   prints, and none of it is told. It is seen to start while the
-  ghost is summoned, from a directory of the project where `ghost-ask`
-  reaches the summoned conversation, as it starts and again as it ends:
-  where Emacs started it, not where a `cd` in its command leads, and not
-  with another agent or KB set. Nor is one told that was started in a
-  buffer where `ghost-ask` reaches another conversation, whose file the
-  ghost does not follow and the build may be of, or run again from its
-  own buffer after that. One that started before the summon, or ends
-  after dismissal or in a buffer killed meanwhile, is not told.
+  ghost is summoned, from a directory of the project: where Emacs
+  started it, not where a `cd` in its command leads. Mode and directory
+  are looked at first, so that no other job has the CLI asked anything.
+- **Whose.** A build is of the conversation `ghost-ask` reaches from the
+  buffer it was started in, judged as it starts and again as it ends,
+  and is told to that conversation alone. An agent or KB set for that
+  buffer stays with the buffer of the build, also when the build is run
+  again from there with `g`: such a build may be of that one file, which
+  the summoned ghost does not follow. An agent or KB set for all buffers
+  counts as it is when the build starts and ends, so a build of an
+  earlier summon, run again under the next, is told to the next. One
+  that started before the summon, or ends after dismissal or in a
+  buffer killed meanwhile, is not told.
 - **An event.** One for each job when it ends, however many steps its
   command has: the command, of which 1,000 characters are kept, how Emacs
   says it ended, as `finished` or `exited abnormally with code 1`, and its
@@ -386,12 +392,11 @@ listed as `observe` as it comes.
   below`; it stays in its place, with its command and what it found. A
   failure not run again and every build that finished stay whole, odd
   output and all. The cut counts all of the output that is left out,
-  also what the event had left out already. Builds in a row are counted, `2 times alike`, when the batch
-  says the same of each: the same command and output, also past what is
-  kept of them, the same files found, all of them known, and run again
-  or not alike. That is judged as the batch is made, so until then each
-  build is one of the 20 pending events. A build run again unchanged
-  after the ghost saw the changes has its result and no diff.
+  also what the event had left out already. Every build is told on its
+  own, also one that ends as the last did: two results alike may be of
+  files that differ where Emacs did not see, so none is counted with
+  another, and each is one of the 20 pending events. A build run again
+  unchanged after the ghost saw the changes has its result and no diff.
 
 ### The setup as it comes
 

@@ -127,7 +127,7 @@ is over is omitted, and said to be.")
   "Pending events that are kept; older ones are omitted.")
 
 (defconst ghost-companion--summary-limit 400
-  "Characters kept of a failed build that was run again.")
+  "Characters kept of the output of a failed build that was run again.")
 
 (defconst ghost-companion--command-limit 1000
   "Characters of the command of a build that are kept.")
@@ -183,10 +183,10 @@ came in a row, and DIGEST tells apart texts that were cut alike, nil for
 a whole one.  DETAILS is a plist of what a build has more: `:saved', the
 files as saved when it started, from `ghost-companion--saved', the
 digest of its whole `:command', how it `:failed', nil when it did not,
-the length of the `:head' of TEXT, which its output follows, and the
-`:rest' of the output, which TEXT leaves out, as (COUNT DIGEST): how
-many characters, and a digest of all of it.  Each build is
-an event of its own: those alike are counted as the batch is made.")
+the length of the `:head' of TEXT, which its output follows, and how
+many characters are the `:rest' of the output, which TEXT leaves out.
+Each build is an event of its own, also one alike to the last: what
+either found of the files is not for a count to tell.")
 
 (defvar ghost-companion--omitted 0
   "How many pending events were dropped to keep within the bounds.")
@@ -411,7 +411,7 @@ DETAILS is what a build has more, as in `ghost-companion--events'."
                ;; Two long results may differ only in what is cut.
                (digest (and (not (eq text whole)) (secure-hash 'md5 whole)))
                (last (car ghost-companion--events)))
-          ;; Not builds: whether two are alike is for the batch to tell.
+          ;; Not builds, each of which found the files in its own way.
           (if (and (equal (take 3 last) (list name origin text))
                    (equal (nth 4 last) digest)
                    (not (or details (nthcdr 5 last))))
@@ -506,42 +506,54 @@ EMIT is of the source that saw it start, in DIR.  Its output starts at
 START, and SAVED is the followed files as saved when it started.")
 
 (defvar ghost-companion--from nil
-  "The buffer `compile' was called in, as a build starts.")
+  "As a build starts, (BUFFER . SET) of the buffer `compile' was called in.
+SET has a (VARIABLE . VALUE) for the agent and for the KB, where BUFFER
+sets its own.")
 
-(defvar-local ghost-companion--apart nil
-  "Non-nil in the buffer of a build that was started from another conversation.
-It stays so for a build that is run again from its own buffer.")
-(put 'ghost-companion--apart 'permanent-local t)
+(defvar-local ghost-companion--set nil
+  "The agent and KB set in the buffer this buffer's build was started from.
+Each as (VARIABLE . VALUE).  They stay for a build that is run again
+from its own buffer.")
+(put 'ghost-companion--set 'permanent-local t)
 
 (defun ghost-companion--start-from (start &rest args)
-  "Call START, `compilation-start', with ARGS, keeping the buffer it is called in.
+  "Call START, `compilation-start', with ARGS, keeping where it is called.
 `compilation-start-hook' runs in the buffer of the build, which does not
 tell where it was started."
-  (let ((ghost-companion--from (current-buffer)))
+  (let ((ghost-companion--from
+         (cons (current-buffer)
+               (cl-loop for variable in '(ghost-agent ghost-kb)
+                        when (local-variable-p variable)
+                        collect (cons variable (symbol-value variable))))))
     (apply start args)))
+
+(defun ghost-companion--build-here-p ()
+  "Non-nil when the build of this buffer is of the summoned conversation.
+That is the one `ghost-ask' would reach where the build was started,
+with the agent and KB set there: such a build may be of the file of that
+buffer alone, which another conversation follows."
+  (cl-progv (mapcar #'car ghost-companion--set) (mapcar #'cdr ghost-companion--set)
+    (ignore-errors (ghost-companion--here-p))))
 
 (defun ghost-companion--compilation (emit)
   "Report the builds that end in the project to EMIT: `compilation-finished'.
 A build is a job of `compile': one in `compilation-mode' itself, not grep
 or another mode made from it, nor one started in Comint, where what is
 typed to it is in the buffer with what it prints.  Only one seen to
-start is reported, with the files as they were saved then, and not one
-started in a buffer `ghost-ask' answers in another conversation, which
-may be of the file of that buffer alone."
+start is reported, with the files as they were saved then, and only one
+of the summoned conversation, as `ghost-companion--build-here-p' has it."
   (let ((started
          (lambda (_process)
            ;; An error here would stop the build.
            (with-demoted-errors "ghost: %S"
-             (let ((dir (expand-file-name default-directory))
-                   (from ghost-companion--from))
-               (when (and (buffer-live-p from) (not (eq from (current-buffer))))
-                 (setq ghost-companion--apart
-                       (not (with-current-buffer from
-                              (ignore-errors (ghost-companion--here-p))))))
+             (let ((dir (expand-file-name default-directory)))
+               ;; Before the conversation, which may take asking the CLI.
                (when (and (eq major-mode 'compilation-mode)
-                          (not ghost-companion--apart)
                           (ghost-companion--within-p dir)
-                          (ignore-errors (ghost-companion--here-p)))
+                          (pcase-let ((`(,from . ,set) ghost-companion--from))
+                            (when (and from (not (eq from (current-buffer))))
+                              (setq ghost-companion--set set))
+                            (ghost-companion--build-here-p)))
                  (setq ghost-companion--job
                        (list emit dir (car compilation-arguments) (point-max)
                              (ghost-companion--saved))))))))
@@ -553,9 +565,9 @@ may be of the file of that buffer alone."
                  (setq ghost-companion--job nil)
                  ;; Its own callback: one of an earlier summon is dead.  An
                  ;; agent or KB set as it ran names another conversation.
-                 (when (and own (ignore-errors (ghost-companion--here-p)))
+                 (when (and own (ghost-companion--build-here-p))
                    (let ((outcome (string-trim outcome)))
-                     (pcase-let ((`(,text ,head . ,rest)
+                     (pcase-let ((`(,text ,head ,rest)
                                   (ghost-companion--result command outcome start)))
                        (funcall own dir text
                                 :saved saved
@@ -578,9 +590,8 @@ HEAD characters.  OUTCOME is how Emacs says it ended, of the command as
 a whole: which of its steps ran is for the output to tell.  The output
 starts at START and ends where Emacs wrote that it ended; colours are
 left out of it.  Of a long one TEXT has the start, as much as an event
-holds, and REST is (COUNT DIGEST): how many characters more there are,
-and a digest of all of it.  No more of it is copied, however much was
-printed."
+holds, and REST is how many characters more there are.  No more of it is
+copied, however much was printed."
   (save-restriction
     (widen)
     (let* ((start (min start (point-max)))
@@ -598,20 +609,7 @@ printed."
        ;; A blank line is output.
        ((= start end) (list (concat head ", without output") (length head)))
        ((<= more 0) (list (concat head "\n" output) (length head)))
-       (t (list (concat head "\n" output) (length head)
-                more (ghost-companion--digest-from start end)))))))
-
-(defun ghost-companion--digest-from (start end)
-  "A digest of the text of this buffer from START to END, a piece at a time."
-  (let ((coding-system-for-write 'utf-8-emacs-unix)
-        (digest ""))
-    (while (< start end)
-      (let ((next (min end (+ start 65536))))
-        (setq digest (secure-hash 'md5 (concat digest
-                                               (secure-hash 'md5 (current-buffer)
-                                                            start next)))
-              start next)))
-    digest))
+       (t (list (concat head "\n" output) (length head) more))))))
 
 (ghost-companion-register-source 'buffer-edit #'ghost-companion--buffer-edit)
 (ghost-companion-register-source 'file-saved #'ghost-companion--file-saved)
@@ -1098,86 +1096,69 @@ farthest from point."
 (defun ghost-companion--activity (shown)
   "The pending events, oldest first, or nil without one.
 A failed build that was run again, the same command in the same place
-started later, has its output cut to its start.  Under a build
-is said which followed files were saved otherwise when it started than
-the batch has them: SHOWN, from `ghost-companion--changes', else their
-baselines.  Builds in a row of which the same is said, of files that are
-all known, are counted like other events alike."
+started later, has its output cut to its start.  Under a build is said
+which followed files were saved otherwise when it started than the batch
+has them: SHOWN, from `ghost-companion--changes', else their baselines."
   (when ghost-companion--events
     (let* ((events (reverse ghost-companion--events))
            (files (and (seq-some (lambda (event) (plist-get (nthcdr 5 event) :saved))
                                  events)
                        (mapcar (pcase-lambda (`(,file . ,entry))
                                  (list file entry (ghost-companion--base entry)))
-                               (ghost-companion--followed))))
-           ;; Each (KEY COUNT TEXT), newest first: KEY is what tells two
-           ;; events apart.
-           said)
-      (cl-loop
-       for (event . later) on events do
-       (pcase-let* ((`(,name ,origin ,text ,count ,digest . ,details) event)
-                    (saved (plist-get details :saved))
-                    (failed (plist-get details :failed))
-                    (rest (plist-get details :rest))
-                    ;; How it failed, when it was run again.
-                    (again (and (seq-some
-                                 (lambda (other)
-                                   (and (eq (car other) name)
-                                        (equal (nth 1 other) origin)
-                                        (equal (plist-get (nthcdr 5 other) :command)
-                                               (plist-get details :command))
-                                        ;; Not one that only ended later.
-                                        (time-less-p
-                                         (car saved)
-                                         (car (plist-get (nthcdr 5 other) :saved)))))
-                                 (and failed later))
-                                failed))
-                    (found (mapcar (pcase-lambda (`(,file ,entry ,_))
-                                     (ghost-companion--saved-digest saved file entry))
-                                   (and saved files)))
-                    (key (list name origin text digest (plist-get details :command)
-                               rest again found)))
-         (if (and (equal key (car (car said))) (not (memq nil found)))
-             (cl-incf (nth 1 (car said)) count)
-           (push (list key count
-                       (concat
-                        (ghost-companion--block
-                         (cond (again
-                                (let ((head (plist-get details :head)))
-                                  ;; The command and how it ended stay
-                                  ;; whole: what is cut is counted.
-                                  (concat (substring text 0 head)
-                                          (ghost-companion--cut
-                                           (substring text head)
-                                           ghost-companion--summary-limit (car rest)))))
-                               (rest (ghost-companion--cut text (length text) (car rest)))
-                               (t text)))
-                        (and saved (ghost-companion--then found files shown))))
-                 said))))
+                               (ghost-companion--followed)))))
       (concat
        "Activity in Emacs, oldest first:\n\n"
        (when (> ghost-companion--omitted 0)
          (format "[Omitted: %d earlier events.]\n\n" ghost-companion--omitted))
-       (mapconcat
-        (pcase-lambda (`(,key ,count ,text))
-          (format "%s, at %s%s%s:\n\n%s"
-                  (car key) (ghost--where (nth 1 key))
-                  (if (> count 1) (format ", %d times alike" count) "")
-                  (if (nth 6 key) (format ", %s, run again below" (nth 6 key)) "")
-                  text))
-        (reverse said) "\n")))))
+       (string-join
+        (cl-loop
+         for (event . later) on events
+         collect
+         (pcase-let* ((`(,name ,origin ,text ,count ,_ . ,details) event)
+                      (saved (plist-get details :saved))
+                      (failed (plist-get details :failed))
+                      (head (plist-get details :head))
+                      (rest (plist-get details :rest))
+                      (again (and failed
+                                  (seq-some
+                                   (lambda (other)
+                                     (and (eq (car other) name)
+                                          (equal (nth 1 other) origin)
+                                          (equal (plist-get (nthcdr 5 other) :command)
+                                                 (plist-get details :command))
+                                          ;; Not one that only ended later.
+                                          (time-less-p
+                                           (car saved)
+                                           (car (plist-get (nthcdr 5 other) :saved)))))
+                                   later))))
+           (concat
+            (format "%s, at %s%s%s:\n\n%s"
+                    name (ghost--where origin)
+                    (if (> count 1) (format ", %d times alike" count) "")
+                    (if again (format ", %s, run again below" failed) "")
+                    (ghost-companion--block
+                     (cond
+                      ;; The command and how it ended stay whole: what
+                      ;; is cut is counted.
+                      (again (concat (substring text 0 head)
+                                     (ghost-companion--cut
+                                      (substring text head)
+                                      ghost-companion--summary-limit rest)))
+                      (rest (ghost-companion--cut text (length text) rest))
+                      (t text))))
+            (and saved (ghost-companion--then saved files shown)))))
+        "\n")))))
 
-(defun ghost-companion--then (found files shown)
-  "Say which of FILES a build found saved otherwise than the batch has them.
+(defun ghost-companion--then (saved files shown)
+  "Say which of FILES were saved otherwise, as SAVED has them, than the batch does.
 FILES has a (FILE ENTRY BASE) for each followed file, BASE the digest of
-its baseline, and FOUND the digest of each as the build found it, nil
-when that is not known.  SHOWN has the digest of what the batch shows of
-a changed one.  No more than `ghost-companion--otherwise-limit' files
-are named."
+its baseline, and SHOWN the digest of what the batch shows of a changed
+one.  No more than `ghost-companion--otherwise-limit' files are named."
   (let ((said (delq nil
-                    (cl-mapcar
-                     (pcase-lambda (then `(,file ,_ ,base))
-                       (let ((where (ghost--where file)))
+                    (mapcar
+                     (pcase-lambda (`(,file ,entry ,base))
+                       (let ((then (ghost-companion--saved-digest saved file entry))
+                             (where (ghost--where file)))
                          (cond
                           ((equal then (alist-get file shown base nil #'equal)) nil)
                           ((not then)
@@ -1188,7 +1169,7 @@ are named."
                                    where))
                           (t (format "When it started, another text of %s was saved.\n"
                                      where)))))
-                     found files))))
+                     files))))
     (concat (string-join (take ghost-companion--otherwise-limit said))
             (when (> (length said) ghost-companion--otherwise-limit)
               (format "[Omitted: %d more files that were saved otherwise.]\n"
