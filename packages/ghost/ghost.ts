@@ -186,13 +186,20 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		// A note that fails keeps this generation, so its context is there for the next try.
 		const { requests, ...next } = await current.retire()
 		if (closed) return
-		// Before the switch, so a retry during it, and every one after, finds its outcome.
-		await rememberRequests(db, requests, REQUESTS_KEPT)
-		await switchTo(next)
+		// The outcomes go to the ledger first, so a retry during the switch, and every one after,
+		// finds its own; a close waits for both.
+		await switchTo(next, requests)
 	}
 
-	async function switchTo(next: Carried): Promise<void> {
+	async function switchTo(next: Carried, requests: readonly Request[]): Promise<void> {
 		switching = true
+		try {
+			// A ledger that fails keeps this generation, and the rotation for the next check.
+			await rememberRequests(db, requests, REQUESTS_KEPT)
+		} catch (error) {
+			switching = false
+			throw error
+		}
 		unwatch()
 		try {
 			await current.close()
@@ -594,6 +601,8 @@ async function open(
 	let noting = noteNewestReset(alive.context).catch(() => {})
 	// Admissions run one at a time, so two asks that open a day start one session, not two.
 	let admitting: Promise<unknown> = Promise.resolve()
+	// The request ids of the admissions waiting or under way.
+	const admissions: string[] = []
 
 	/** Start a new context, with `handoff` as its first message when given, and note the old one. */
 	async function renew(handoff?: string): Promise<void> {
@@ -623,10 +632,25 @@ async function open(
 	 * retry check through a new day's reset to pi's admission, so no input slips between an
 	 * observation finding the ghost idle and its reset: that would end the turn it started.
 	 */
-	function exclusive<T>(admission: () => Promise<T>): Promise<T> {
-		const next = admitting.then(admission)
+	function exclusive<T>(id: string, admission: () => Promise<T>): Promise<T> {
+		admissions.push(id)
+		const next = admitting.then(admission).finally(() => {
+			admissions.splice(admissions.indexOf(id), 1)
+		})
 		admitting = next.catch(() => {})
 		return next
+	}
+
+	/**
+	 * The request `id` names an input already, of `kind`; else whether the ghost is busy: a turn
+	 * running or queued, or another request's input on its way in. One of its own is a retry.
+	 */
+	async function standing(id: string): Promise<{ known?: string; busy: boolean }> {
+		const read = await root.commit(
+			async (tx) => ({ known: await requested(tx, root.id, id), busy: await occupied(tx) }),
+			context
+		)
+		return { ...read, busy: read.busy || admissions.some((other) => other !== id) }
 	}
 
 	/**
@@ -702,7 +726,7 @@ async function open(
 
 	return {
 		async ask(input, { id, whenBusy = 'queue', cwd, context: about }) {
-			const submission = await exclusive(async () => {
+			const submission = await exclusive(id, async () => {
 				// A retry answers from its record, and a steer belongs to the run it interrupts;
 				// a new queued ask may open the day first.
 				const known = await root.commit((tx) => requested(tx, root.id, id), context)
@@ -741,7 +765,12 @@ async function open(
 		},
 		async observe(batch, { id, cwd }) {
 			if (batch.trim() === '') throw new Error('an observation needs something observed')
-			const submission = await exclusive(async () => {
+			// Turned away at once, not after the admissions ahead of it: a new day's reset and its
+			// notes can take as long as a turn.
+			const first = await standing(id)
+			if (first.known !== undefined && first.known !== OBSERVE) throw named(id, OBSERVE)
+			if (first.known === undefined && first.busy) return { id, status: 'busy' }
+			const submission = await exclusive(id, async () => {
 				// Read together, so a retry of one already admitted is never mistaken for busy.
 				const { known, busy } = await root.commit(
 					async (tx) => ({ known: await requested(tx, root.id, id), busy: await occupied(tx) }),

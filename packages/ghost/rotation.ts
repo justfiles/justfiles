@@ -1,3 +1,4 @@
+import { ASK, OBSERVE } from './transcript.ts'
 import type { Observed, Settled, StateDatabase } from './types.ts'
 
 // The state database holds one generation of pi's tables at a time, each under its own
@@ -87,9 +88,25 @@ export async function currentGeneration(
 	const row = await db.get<{ generation: number; carried: string }>(
 		`SELECT generation, carried FROM ${META}`
 	)
-	return row === undefined
-		? { generation: 0, carried: {} }
-		: { generation: Number(row.generation), carried: JSON.parse(row.carried) }
+	if (row === undefined) return { generation: 0, carried: {} }
+	const generation = Number(row.generation)
+	const { asked, observed, ...carried }: Carried & Legacy = JSON.parse(row.carried)
+	if (asked !== undefined || observed !== undefined) {
+		// Handed on by a version before the ledger: its outcomes move there, older than any since.
+		const requests = [
+			...Object.entries(asked ?? {}).map(([id, outcome]) => ({ id, kind: ASK, outcome })),
+			...Object.entries(observed ?? {}).map(([id, outcome]) => ({ id, kind: OBSERVE, outcome }))
+		].map((request) => ({ ...request, seq: 0 }))
+		await rememberRequests(db, requests, requests.length)
+		await useGeneration(db, generation, carried)
+	}
+	return { generation, carried }
+}
+
+/** What a generation handed on before the request ledger: its latest outcomes, by request id. */
+interface Legacy {
+	asked?: Record<string, Settled>
+	observed?: Record<string, Observed>
 }
 
 /**

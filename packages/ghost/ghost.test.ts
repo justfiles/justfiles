@@ -1642,6 +1642,27 @@ describe('daily consolidation', () => {
 		expect(requests[0]).toContain('- Older.')
 	})
 
+	it('keeps the retry records a rotation handed on before the request ledger', async () => {
+		const state = await openNodeSqliteState(':memory:')
+		await state.exec(
+			'CREATE TABLE ghost_state (singleton INTEGER PRIMARY KEY, generation INTEGER NOT NULL, carried TEXT NOT NULL)'
+		)
+		const carried = {
+			from: '2026-10-17',
+			asked: { a: { id: 'a', status: 'done', text: 'Asked before.' } },
+			observed: { o: { id: 'o', status: 'silent' } }
+		}
+		await state.run('INSERT INTO ghost_state VALUES (1, 1, ?)', JSON.stringify(carried))
+		const ghost = await openBounded(state, volume(memStore()), Number.POSITIVE_INFINITY)
+
+		expect(await ghost.ask('again', { id: 'a' })).toEqual(carried.asked.a)
+		expect(await ghost.observe('again', { id: 'o' })).toEqual(carried.observed.o)
+		await expect(ghost.observe('again', { id: 'a' })).rejects.toThrow(/request a/)
+		expect(faux.state.callCount).toBe(0)
+		const row = await state.get<{ carried: string }>('SELECT carried FROM ghost_state')
+		expect(JSON.parse(row?.carried ?? '')).toEqual({ from: '2026-10-17' })
+	})
+
 	it('rotates state that outgrew its bound after the run', async () => {
 		const world = volume(memStore())
 		const state = await openNodeSqliteState(':memory:')
@@ -1998,6 +2019,34 @@ describe('a new session each day', () => {
 		expect(await observed).toMatchObject({ status: 'remark', text: 'Try x.' })
 		expect(await steered).toEqual({ id: '2', status: 'done', text: 'Because.' })
 		expect(kinds(ghost)).toEqual(['reset', 'assistant', 'user', 'assistant'])
+	})
+
+	it("turns an observation away at once while an ask's new day is still taking notes", async () => {
+		const ghost = await openOn(':memory:')
+		let release!: () => void
+		const noting = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		faux.setResponses([
+			fauxAssistantMessage('noted'),
+			async () => {
+				await noting
+				return fauxAssistantMessage('- The secret is 42.')
+			},
+			fauxAssistantMessage('Next.')
+		])
+		await ghost.ask('The secret is 42.', { id: '1' })
+
+		vi.setSystemTime(new Date('2026-10-20T04:00:00Z'))
+		const asked = ghost.ask('And now?', { id: '2' })
+		await vi.waitFor(() => expect(faux.state.callCount).toBe(2))
+		const late = new Promise((resolve) => setTimeout(() => resolve('waited'), 1000))
+		expect(await Promise.race([ghost.observe('saved a.c', { id: 'o' }), late])).toEqual({
+			id: 'o',
+			status: 'busy'
+		})
+		release()
+		expect(await asked).toEqual({ id: '2', status: 'done', text: 'Next.' })
 	})
 
 	it('keeps the session until the boundary hour', async () => {
