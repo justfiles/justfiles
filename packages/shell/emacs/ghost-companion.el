@@ -144,8 +144,9 @@ longer that table.")
 (defvar ghost-companion--since nil
   "What the first diff of a file is since: \"summon\", or a reset.")
 
-(defvar ghost-companion--began nil
-  "When the companion was summoned, or the session last seen to be reset.")
+(defvar ghost-companion--seen nil
+  "The id of the newest entry `*ghost*' had when collecting began.
+A reset after it is one since.  Nil until a snapshot shows the entries.")
 
 (defvar ghost-companion--origin nil
   "The origin of the last event as (ORIGIN . WITHIN), WITHIN whether it was taken.
@@ -163,7 +164,8 @@ row, and DIGEST tells apart texts that were cut alike, nil for a whole one.")
   "When the first pending activity came, or nil without any.")
 
 (defvar ghost-companion--eligible nil
-  "Non-nil when a source listed as `observe' reported pending activity.")
+  "Where the sources listed as `observe' reported pending activity, newest first.
+The origins of the last few events, any of which is cause for a batch.")
 
 (defvar ghost-companion--timer nil
   "The timer that sends the pending activity when it may go, or nil.")
@@ -244,7 +246,7 @@ A batch in flight stays with the conversation it was sent to."
         ghost-companion--origin nil
         ghost-companion--files (make-hash-table :test #'equal)
         ghost-companion--since since
-        ghost-companion--began (current-time)))
+        ghost-companion--seen ghost--last-id))
 
 (defun ghost-companion--summoned-p ()
   "Non-nil while the companion is summoned."
@@ -275,14 +277,15 @@ Killing the buffer ends its watch."
 (defun ghost-companion--snapshot (transcript)
   "Forget what the ghost saw when TRANSCRIPT has a reset of its session since.
 The new session knows of no earlier batch."
-  (when (seq-some (lambda (entry)
-                    (let-alist entry
-                      (and (equal .kind "reset") .at
-                           (ignore-errors
-                             (time-less-p ghost-companion--began
-                                          (encode-time (iso8601-parse .at t)))))))
-                  (alist-get 'entries transcript))
-    (ghost-companion--forget "the session was reset")))
+  (let ((seen ghost-companion--seen))
+    (when (and seen
+               (seq-some (lambda (entry)
+                           (let-alist entry
+                             (and (equal .kind "reset") (> .id seen))))
+                         (alist-get 'entries transcript)))
+      (ghost-companion--forget "the session was reset")))
+  ;; A transcript without an entry is seen too.
+  (setq ghost-companion--seen (or ghost--last-id 0)))
 
 ;;;; Sources
 
@@ -351,29 +354,49 @@ not know when a batch is sent, nor to whom."
       (cond
        ;; Taken off the list in place, which no watcher sees.
        ((not mode) (ghost-companion--stop-sources ghost-companion-sources))
-       ((and origin
-             ;; Edits come from one file, keystroke after keystroke.
-             (cdr (if (equal origin (car ghost-companion--origin))
-                      ghost-companion--origin
-                    (setq ghost-companion--origin
-                          (cons origin (ghost-companion--within-p origin))))))
-        (when (and (stringp text) (not (string-blank-p text)))
-          (let* ((whole (string-trim text))
-                 (text (ghost-companion--cut whole ghost-companion--event-limit))
-                 ;; Two long results may differ only in what is cut.
-                 (digest (and (not (eq text whole)) (secure-hash 'md5 whole)))
-                 (last (car ghost-companion--events)))
-            (if (and (equal (take 3 last) (list name origin text))
-                     (equal (nth 4 last) digest))
-                (cl-incf (nth 3 last))
-              (push (list name origin text 1 digest) ghost-companion--events)
-              (ghost-companion--bound))))
-        (unless ghost-companion--start
-          (setq ghost-companion--start (ghost-companion--now)))
-        (when (eq mode 'observe) (setq ghost-companion--eligible t))
-        ;; A timer already set is not too late: more activity never
-        ;; brings a batch forward.
-        (unless ghost-companion--timer (ghost-companion--schedule)))))))
+       ((not origin))
+       ((not (and (stringp text) (not (string-blank-p text))))
+        ;; Edits come from one file, keystroke after keystroke.  Nothing
+        ;; of them is sent, and a batch looks again at what caused it.
+        (when (cdr (if (equal origin (car ghost-companion--origin))
+                       ghost-companion--origin
+                     (setq ghost-companion--origin
+                           (cons origin (ghost-companion--within-p origin)))))
+          (ghost-companion--pend origin mode)))
+       ((ghost-companion--within-p origin)
+        (let* ((whole text)
+               (text (ghost-companion--cut whole ghost-companion--event-limit))
+               ;; Two long results may differ only in what is cut.
+               (digest (and (not (eq text whole)) (secure-hash 'md5 whole)))
+               (last (car ghost-companion--events)))
+          (if (and (equal (take 3 last) (list name origin text))
+                   (equal (nth 4 last) digest))
+              (cl-incf (nth 3 last))
+            (push (list name origin text 1 digest) ghost-companion--events)
+            (ghost-companion--bound)))
+        (ghost-companion--pend origin mode))))))
+
+(defun ghost-companion--pend (origin mode)
+  "Count an event at ORIGIN, of a source listed as MODE, as pending activity."
+  (unless ghost-companion--start
+    (setq ghost-companion--start (ghost-companion--now)))
+  (when (and (eq mode 'observe) (not (equal origin (car ghost-companion--eligible))))
+    (setq ghost-companion--eligible
+          (take ghost-companion--event-count
+                (cons origin (remove origin ghost-companion--eligible)))))
+  ;; A timer already set is not too late: more activity never brings a
+  ;; batch forward.
+  (unless ghost-companion--timer (ghost-companion--schedule)))
+
+(defun ghost-companion--recheck ()
+  "Drop the pending events, and causes for a batch, no longer of the project.
+Where one came from may lead elsewhere by now."
+  (setq ghost-companion--origin nil
+        ghost-companion--events
+        (seq-filter (lambda (event) (ghost-companion--within-p (nth 1 event)))
+                    ghost-companion--events)
+        ghost-companion--eligible
+        (seq-filter #'ghost-companion--within-p ghost-companion--eligible)))
 
 (defun ghost-companion--within-p (origin)
   "Non-nil when ORIGIN, an absolute file name, is of the summoned project.
@@ -680,6 +703,7 @@ Not while one is in flight: its end sets the timer for the next."
 (defun ghost-companion--tick ()
   "Send the batch that may go now, else wait on."
   (setq ghost-companion--timer nil)
+  (ghost-companion--recheck)
   (cond ((not (and (ghost-companion--due-p) (<= (ghost-companion--wait) 0)))
          (ghost-companion--schedule))
         (ghost-companion--again
@@ -714,6 +738,7 @@ silent."
     (let ((look (ghost-companion--excerpt))
           (dir (ghost--local-dir (file-name-directory (buffer-file-name)))))
       (deactivate-mark)
+      (ghost-companion--recheck)
       (ghost-companion--flush look dir))))
 
 (defun ghost-companion--excerpt ()
@@ -784,11 +809,6 @@ the pending activity with it: what comes now is of the next."
   (unless ghost-companion--session
     (user-error "The ghost companion was dismissed; nothing was sent"))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
-  ;; Where an event came from may be of another project by now.
-  (setq ghost-companion--origin nil
-        ghost-companion--events
-        (seq-filter (lambda (event) (ghost-companion--within-p (nth 1 event)))
-                    ghost-companion--events))
   (let* ((activity (ghost-companion--activity))
          (changes (ghost-companion--changes (or look activity)))
          (parts (delq nil (list look activity (car changes))))
@@ -929,7 +949,9 @@ it from the watch.  Only a look says silence or busy."
 Its window starts again, so the ghost is not asked more often than that."
   (setq ghost-companion--events (append ghost-companion--events (plist-get batch :events))
         ghost-companion--omitted (+ ghost-companion--omitted (plist-get batch :omitted))
-        ghost-companion--eligible (or ghost-companion--eligible (plist-get batch :eligible)))
+        ghost-companion--eligible
+        (take ghost-companion--event-count
+              (seq-uniq (append ghost-companion--eligible (plist-get batch :eligible)))))
   (when (or ghost-companion--events ghost-companion--eligible)
     (setq ghost-companion--start (ghost-companion--now)))
   (ghost-companion--bound))

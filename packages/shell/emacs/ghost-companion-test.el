@@ -1266,7 +1266,7 @@ Return the batch, once its outcome is taken."
 
 (ert-deftest ghost-companion-test-reads-no-file-that-leads-out-of-the-project ()
   (ghost-companion-test--with
-    (setq ghost-companion-sources '((buffer-edit . observe)))
+    (setq ghost-companion-sources '((buffer-edit . observe) (test . observe)))
     (let ((file (expand-file-name "wc.c" root))
           (outside (make-temp-file "ghost-outside" nil ".c" "secret\n")))
       (unwind-protect
@@ -1278,8 +1278,15 @@ Return the batch, once its outcome is taken."
             (make-symbolic-link outside file)
             (revert-buffer t t)
             (should (equal (buffer-string) "secret\n"))
+            ;; Edits there are no cause for a batch.
             (ghost-companion-test--at 100)
             (should-not ghost-companion--process)
+            (should-not ghost-companion--eligible)
+            (funcall ghost-companion-test--emit root "$ make")
+            (should (equal (ghost-companion-test--deliver
+                            110 :reply ghost-companion-test--silent)
+                           (concat "Activity in Emacs, oldest first:\n\n"
+                                   "test, at /:\n\n```\n$ make\n```\n")))
             (should (eq (gethash file ghost-companion--files) 'other))
             (kill-buffer))
         (delete-file outside)))))
@@ -1408,6 +1415,50 @@ Return the batch, once its outcome is taken."
                              "test, at /:\n\n```\n$ make\n```\n\n"
                              "/long.c changed.  It is too long to read back.\n"))))))
 
+(ert-deftest ghost-companion-test-sends-nothing-for-a-cause-that-left-the-project ()
+  (ghost-companion-test--with
+    (let ((sub (expand-file-name "sub" root))
+          (outside (make-temp-file "ghost-outside" t)))
+      (make-directory sub)
+      (unwind-protect
+          (cl-letf (((symbol-function 'project-current)
+                     (lambda (&rest _) (cons 'transient root))))
+            ;; An edit as context, and a result without words there.
+            (with-current-buffer source
+              (ghost-companion-test--type 0 "one "))
+            (funcall ghost-companion-test--emit sub)
+            (should (equal ghost-companion--eligible (list sub)))
+            (delete-directory sub)
+            (make-symbolic-link outside sub)
+            (ghost-companion-test--at 100)
+            (should-not ghost-companion--process)
+            (should-not ghost-companion--eligible)
+            ;; With words, it is looked at each time it reports.
+            (delete-file sub)
+            (make-directory sub)
+            (funcall ghost-companion-test--emit sub "$ ls")
+            (delete-directory sub)
+            (make-symbolic-link outside sub)
+            (funcall ghost-companion-test--emit sub "$ cat secret")
+            (should (= (length ghost-companion--events) 1))
+            (delete-file sub)
+            (make-directory sub)
+            (should (string-prefix-p
+                     (concat "Activity in Emacs, oldest first:\n\n"
+                             "test, at /sub:\n\n```\n$ ls\n```\n\n/count.c changed")
+                     (ghost-companion-test--deliver 200 :reply ghost-companion-test--silent))))
+        (delete-directory outside t)))))
+
+(ert-deftest ghost-companion-test-keeps-results-that-differ-in-blanks ()
+  (ghost-companion-test--with
+    (funcall ghost-companion-test--emit root "value")
+    (funcall ghost-companion-test--emit root "  value")
+    (funcall ghost-companion-test--emit root "  value")
+    (should (equal (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)
+                   (concat "Activity in Emacs, oldest first:\n\n"
+                           "test, at /:\n\n```\nvalue\n```\n\n"
+                           "test, at /, 2 times alike:\n\n```\n  value\n```\n")))))
+
 (ert-deftest ghost-companion-test-fits-an-excerpt-in-what-is-left-for-changes ()
   (ghost-companion-test--with
     (setq ghost-companion-sources '((buffer-edit . observe)))
@@ -1432,21 +1483,19 @@ Return the batch, once its outcome is taken."
 (ert-deftest ghost-companion-test-forgets-what-it-collected-at-a-reset ()
   (ghost-companion-test--with
     (with-current-buffer source
-      (let ((reset (lambda (seconds)
-                     (ghost-test--snapshot
-                      (ghost-test--entry
-                       :id 7 :kind "reset"
-                       :at (format-time-string "%Y-%m-%dT%H:%M:%S.%3NZ"
-                                               (time-add nil seconds) t))))))
-        (setq ghost-companion--began (time-subtract nil 100))
+      ;; A reset has no time of its own, unless it hands something over.
+      (let ((reset (lambda (id)
+                     (ghost-test--snapshot (ghost-test--entry :id id :kind "reset")
+                                           (ghost-test--entry :id (1+ id) :kind "user"
+                                                              :text "hello")))))
         (ghost-companion-test--type 0 "one ")
         (funcall ghost-companion-test--emit root "before")
-        ;; A reset from before the summon changes nothing.
-        (ghost--event (funcall reset -200))
+        ;; A reset from before the summon, in the first snapshot, changes nothing.
+        (ghost--event (funcall reset 7))
         (should ghost-companion--eligible)
         (should (= (length ghost-companion-test--timers) 1))
         ;; One since drops the unsent activity and the baselines.
-        (ghost--event (funcall reset -50))
+        (ghost--event (funcall reset 9))
         (should-not ghost-companion--events)
         (should-not ghost-companion--eligible)
         (should-not ghost-companion-test--timers)
@@ -1454,7 +1503,7 @@ Return the batch, once its outcome is taken."
         ;; Seen again in the same snapshot, it is not a new one.
         (ghost-companion-test--type 1 "two ")
         (funcall ghost-companion-test--emit root "after")
-        (ghost--event (funcall reset -50))
+        (ghost--event (funcall reset 9))
         (should ghost-companion--eligible)
         (let ((batch (ghost-companion-test--deliver 11 :reply ghost-companion-test--silent)))
           (should (equal batch
@@ -1468,7 +1517,7 @@ Return the batch, once its outcome is taken."
         (ghost-companion-test--type 20 "three ")
         (let ((proc (ghost-companion-test--look :reply ghost-companion-test--silent
                                                 :wait (expand-file-name "go" bin))))
-          (ghost--event (funcall reset 1))
+          (ghost--event (funcall reset 12))
           (setq ghost-companion-test--messages nil)
           (write-region "" nil (expand-file-name "go" bin))
           (ghost-companion-test--wait proc)
