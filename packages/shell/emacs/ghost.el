@@ -137,18 +137,10 @@ image on the right.  Nil keeps a single row without an image.
 The avatar is `avatar.png' in the selected agent directory; a new
 one shows when the watch starts again."
   :type '(choice (const portrait) (const compact) (const banner) (const :tag "None" nil))
-  :set (lambda (symbol value)
-         (set-default symbol value)
-	 (when (and (fboundp 'ghost--setup-header) (get-buffer "*ghost*"))
-	   (with-current-buffer "*ghost*"
-	     (when (derived-mode-p 'ghost-transcript-mode) (ghost--setup-header))))
-         (force-mode-line-update t)))
+  :set #'set-default)
 
 (defface ghost-agent-name '((t :inherit ghost-label :height 1.26))
   "The name beside the portrait.")
-
-(defface ghost-workspace '((t :inherit font-lock-keyword-face :weight bold))
-  "The workspace in the transcript header.")
 
 (defface ghost-model '((t :inherit font-lock-doc-face))
   "The model in the transcript header.")
@@ -505,14 +497,13 @@ HOW is `ask', `steer', or a function called with the answer."
         (ghost--ask text dir how context)))))
 
 (defun ghost--prompt-window ()
-  "Return the narrow transcript window above this frame's minibuffer."
+  "Return the narrow transcript window on the selected graphical frame."
   (when-let* ((window (get-buffer-window "*ghost*" (selected-frame)))
 	      (mini (minibuffer-window)))
     (and (display-graphic-p)
 	 (not (active-minibuffer-window))
 	 (eq (window-frame mini) (selected-frame))
 	 (< (window-pixel-width window) (window-pixel-width mini))
-	 (= (nth 3 (window-pixel-edges window)) (cadr (window-pixel-edges mini)))
 	 window)))
 
 (defconst ghost--prompt-max-lines 3
@@ -522,30 +513,33 @@ HOW is `ask', `steer', or a function called with the answer."
   "Below this many text columns, use the short header and prompt.")
 
 (defun ghost--fit-prompt (child window)
-  "Grow CHILD up from the echo area under WINDOW, then scroll at the cap."
+  "Grow CHILD upward at the foot of WINDOW, then scroll at the cap."
   (when (and (frame-live-p child) (window-live-p window))
-    (let* ((mini (minibuffer-window (window-frame window)))
-           (prompt (minibuffer-window child))
-           (line (frame-char-height child))
-           (width (window-pixel-width window))
-           (frame-resize-pixelwise t)
-           (rows 1))
+    (let* ((mini (window-pixel-edges (minibuffer-window (window-frame window))))
+	   (edges (window-pixel-edges window))
+	   ;; Share the echo area only when it directly borders the transcript.
+	   (bottom (if (= (nth 3 edges) (cadr mini)) (nth 3 mini) (nth 3 edges)))
+	   (prompt (minibuffer-window child))
+	   (line (frame-char-height child))
+	   (width (window-pixel-width window))
+	   (frame-resize-pixelwise t)
+	   (rows 1))
       ;; Measure wrapping at the new width, including a final empty row.
       (unless (= width (frame-pixel-width child))
-        (set-frame-size child width (frame-pixel-height child) t))
+	(set-frame-size child width (frame-pixel-height child) t))
       (when (eq prompt (active-minibuffer-window))
-        (with-selected-window prompt
-          (save-excursion
-            (goto-char (point-min))
-            (setq rows (1+ (vertical-motion (1- ghost--prompt-max-lines) prompt))))
-          (save-excursion
-            (vertical-motion (- 1 rows) prompt)
-            (set-window-start prompt (point) t))))
+	(with-selected-window prompt
+	  (save-excursion
+	    (goto-char (point-min))
+	    (setq rows (1+ (vertical-motion (1- ghost--prompt-max-lines) prompt))))
+	  (save-excursion
+	    (vertical-motion (- 1 rows) prompt)
+	    (set-window-start prompt (point) t))))
       (let* ((height (* rows line))
-	     (x (car (window-pixel-edges window)))
-	     (y (- (nth 3 (window-pixel-edges mini)) height)))
-        (unless (= height (frame-pixel-height child))
-          (set-frame-size child width height t))
+	     (x (car edges))
+	     (y (- bottom height)))
+	(unless (= height (frame-pixel-height child))
+	  (set-frame-size child width height t))
 	(unless (equal (frame-position child) (cons x y))
 	  (set-frame-position child x y))))))
 
@@ -1192,7 +1186,7 @@ or point moves away; a line at the end says when a turn is done.
 `ghost-clear' hides what it shows so far, from this view only: the
 ghost keeps it in its context.
 \\{ghost-transcript-mode-map}"
-  (ghost--setup-header)
+  (ghost--setup-header ghost-avatar)
   (setq-local mode-line-format
 	      '("  " (:eval (string-replace "%" "%%" (ghost--mode-line)))
 		mode-line-format-right-align "  %p  "))
@@ -1262,10 +1256,10 @@ The window stays through `delete-other-windows', as a sidebar does."
    ((< (or (window-end) (point-max)) (point-max)) "n Next    p Previous    y Copy")
    (t "RET Ask    y Copy    TAB Toggle")))
 
-(defun ghost--setup-header ()
-  "Use the tab line above the header for the top half of the portrait."
+(defun ghost--setup-header (style)
+  "Install the transcript header for avatar STYLE."
   ;; A nil result from :eval would still reserve a blank tab line.
-  (if (eq ghost-avatar 'portrait)
+  (if (eq style 'portrait)
       (progn
 	(setq-local tab-line-format '(:eval (ghost--portrait-row t))
 		    header-line-format '(:eval (ghost--portrait-row nil)))
@@ -1274,6 +1268,19 @@ The window stays through `delete-other-windows', as a sidebar does."
       (face-remap-reset-base 'tab-line)
       (kill-local-variable 'tab-line-format))
     (setq-local header-line-format '(:eval (string-replace "%" "%%" (ghost--header-line))))))
+
+(defun ghost--avatar-changed (_symbol style operation where)
+  "Update an open transcript when `ghost-avatar' changes to STYLE."
+  ;; Watchers run before assignment, so pass the new style explicitly.
+  (when-let* ((buffer (get-buffer "*ghost*"))
+	      ((or (null where) (eq where buffer)))
+	      ((memq operation '(set let unlet))))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'ghost-transcript-mode)
+	(ghost--setup-header style)
+	(force-mode-line-update)))))
+
+(add-variable-watcher 'ghost-avatar #'ghost--avatar-changed)
 
 (defun ghost--tokens (n)
   "Show N tokens to the nearest tenth of a thousand."
@@ -1306,32 +1313,32 @@ The window stays through `delete-other-windows', as a sidebar does."
 	      (propertize (format (if short " +%d" " · %d queued") .queued)
 			  'face 'ghost-busy 'help-echo (format "%d queued" .queued))))))
 
-(defun ghost--identity (width &optional lite)
-  "Show the agent, workspace and knowledge base in WIDTH columns."
-  (let-alist ghost--selection
-    (if lite
-	(propertize (ghost--name) 'face 'ghost-label
-		    'help-echo (and .root (ghost--selection-label)))
-      (concat (propertize (ghost--name) 'face (if (> (frame-char-height) 36)
-						  'ghost-label 'ghost-agent-name))
-	      (when (and .agent (> width 30))
-		(propertize (concat " @" .agent) 'face 'shadow))
-	      (when .root
-		(propertize (concat "   " (file-name-nondirectory (directory-file-name .root)))
-			    'face 'ghost-workspace))
-	      (when .root
-		(propertize (concat " · " (or .kbName (and .kb (file-name-nondirectory .kb)) "no KB"))
-			    'face 'shadow))))))
+(defun ghost--fit-header-text (text pixels)
+  "Fit styled TEXT into PIXELS without changing windows during redisplay."
+  (cond
+   ((<= pixels 0) "")
+   ((<= (string-pixel-width text) pixels) text)
+   ((not (display-graphic-p)) (truncate-string-to-width text pixels nil nil "…"))
+   (t
+    ;; `truncate-string-pixelwise' temporarily replaces the window buffer.
+    (let ((low 0) (high (length text))
+	  (budget (- pixels (string-pixel-width "…"))))
+      (while (< low high)
+	(let ((mid (/ (+ low high 1) 2)))
+	  (if (<= (string-pixel-width (substring text 0 mid)) budget)
+	      (setq low mid)
+	    (setq high (1- mid)))))
+      (if (< budget 0) "" (concat (substring text 0 low) "…"))))))
 
-(defun ghost--model-and-date (width)
-  "Show the model and, when it fits in WIDTH, the last reply date."
-  (let* ((model (or (let-alist ghost--status .context.model) ""))
+(defun ghost--model-and-date (pixels)
+  "Show the model and, when it fits in PIXELS, the last reply date."
+  (let* ((model (propertize (or (let-alist ghost--status .context.model) "") 'face 'ghost-model))
 	 (date (and ghost--reply-date
-		    (propertize ghost--reply-date 'face 'shadow 'help-echo "Last reply"))))
-    (if (string-empty-p model) (or date "")
-      (concat (propertize model 'face 'ghost-model)
-	      (when (and date (<= (+ (string-width model) 5 (string-width date)) width))
-		(concat (propertize "  ·  " 'face 'shadow) date))))))
+		    (propertize ghost--reply-date 'face 'shadow 'help-echo "Last reply")))
+	 (both (and date (concat model (propertize "  ·  " 'face 'shadow) date))))
+    (cond ((string-empty-p model) (or date ""))
+	  ((and both (<= (string-pixel-width both) pixels)) both)
+	  (t model))))
 
 (defun ghost--portrait-row (top)
   "Build the TOP or bottom row, keeping status and input visible on the right."
@@ -1339,13 +1346,16 @@ The window stays through `delete-other-windows', as a sidebar does."
 	 (lite (< columns ghost--lite-columns))
 	 (half (max (/ ghost--portrait-size 2) (frame-char-height)))
 	 (size (* 2 half))
-	 (image-columns (ceiling size (frame-char-width)))
-	 (image (and (>= (- columns image-columns) 22) (ghost--avatar)))
+	 (cell (frame-char-width))
+	 (image (and (>= (- columns (ceiling size cell)) 22) (ghost--avatar)))
 	 (right (if top (ghost--state lite) (ghost--input-count lite)))
 	 (margin (if lite 1 2))
-	 (width (max 0 (- columns (1+ (* 2 margin)) (string-width (or right ""))
-			  (if image image-columns 0))))
-	 (left (if top (ghost--identity width lite) (ghost--model-and-date width))))
+	 (reserved (+ (* margin cell) (if right (string-pixel-width right) 0)))
+	 (pixels (- (* columns cell) reserved (* (1+ margin) cell) (if image size 0)))
+	 (left (if top
+		   (propertize (ghost--name) 'face (if (or lite (> (frame-char-height) 36))
+						       'ghost-label 'ghost-agent-name))
+		 (ghost--model-and-date pixels))))
     (when (and image (> size ghost--portrait-size))
       (setq image (copy-sequence image))
       (setf (image-property image :height) size))
@@ -1355,21 +1365,22 @@ The window stays through `delete-other-windows', as a sidebar does."
      (concat (when image
 	       (propertize " " 'display `((slice 0 ,(if top 0 half) ,size ,half) ,image)))
 	     (make-string margin ?\s)
-	     (when (> width 0) (truncate-string-to-width left width nil nil "…"))
+	     (ghost--fit-header-text left pixels)
 	     (when right
-	       (propertize " " 'display `(space :align-to (- right ,(+ margin (string-width right))))))
+	       (propertize " " 'display `(space :align-to (- right (,reserved)))))
 	     right))))
 
 (defun ghost--header-line ()
-  "The header line of `*ghost*': the status, and the avatar at its right.
-In `banner' mode, see `ghost-avatar', the agent's name comes first."
-  (let ((left (cond (ghost--selection
-                     (concat (ghost--selection-label) " · " (ghost--status-line)))
-                    ((eq ghost-avatar 'banner)
-                     (concat (propertize (ghost--name) 'face 'ghost-label)
-                             "  " (ghost--status-line)))
-                    (t (ghost--status-line))))
-        (avatar (ghost--avatar)))
+  "Build the single-row header, reserving space for status and avatar."
+  (let* ((status (ghost--status-line))
+	 (avatar (ghost--avatar))
+	 (name (when (or ghost--selection (eq ghost-avatar 'banner))
+		 (ghost--fit-header-text
+		  (propertize (ghost--name) 'face 'ghost-label)
+		  (- (window-body-width nil t) (string-pixel-width status)
+		     (if (and avatar (display-graphic-p)) (car (image-size avatar t)) 0)
+		     (* 3 (frame-char-width))))))
+	 (left (if (string-empty-p (or name "")) status (concat name "  " status))))
     (if (null avatar)
         left
       (concat left
