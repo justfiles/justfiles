@@ -269,10 +269,6 @@ Read from `ghost-clear-file' when the watch starts.")
 (defvar ghost--last-id nil
   "The id of the newest entry `*ghost*' was drawn from; nil before one.")
 
-(defvar ghost--seen-id nil
-  "The id of the newest entry drawn while `*ghost*' showed; nil before one.
-Entries up to it have been in view.")
-
 ;;;; Selection
 
 (defcustom ghost-home (or (getenv "GHOST_HOME") "~/.ghost")
@@ -290,7 +286,11 @@ Entries up to it have been in view.")
 (defvar ghost--pinned nil)
 (defvar ghost--selection nil "Context of the current transcript.")
 (defvar ghost-selection-change-hook nil
-  "Run after `*ghost*' switched to another selection, `ghost--selection'.")
+  "Run when `*ghost*' switches to another selection, `ghost--selection'.
+It runs before the new watch starts, which may fail.")
+(defvar ghost-snapshot-hook nil
+  "Run after `*ghost*' was drawn from the snapshot a watch starts with.
+From then on, the watch brings each new entry as it comes.")
 (defvar ghost--selection-key nil)
 (defvar-local ghost--draft-selection nil)
 
@@ -346,6 +346,7 @@ Entries up to it have been in view.")
       (setq ghost--selection selection
             ghost--name nil ghost--mark nil ghost--activity-overlay nil
             ghost-root (file-name-as-directory (alist-get 'root selection)))
+      (run-hooks 'ghost-selection-change-hook)
       (when-let* ((buffer (get-buffer "*ghost*")))
         (with-current-buffer buffer
 	  (setq default-directory ghost-root ghost--reply-date nil)
@@ -353,8 +354,7 @@ Entries up to it have been in view.")
           (remove-overlays)))
       (ghost--install-lighter)
       (when visible (ghost--ensure-watch))
-      (force-mode-line-update t)
-      (run-hooks 'ghost-selection-change-hook))))
+      (force-mode-line-update t))))
 
 (defun ghost--restore (selection)
   "Return to a draft's original SELECTION without changing the user's defaults."
@@ -1143,7 +1143,6 @@ The header line names LABEL, the region, when non-nil."
 
 (defun ghost--seen ()
   "Clear the unseen mark, and stop counting idle time."
-  (setq ghost--seen-id ghost--last-id)
   (when ghost--unseen
     (setq ghost--unseen nil)
     (force-mode-line-update t))
@@ -1211,7 +1210,7 @@ The next watch starts with a snapshot, which draws a new `*ghost*'."
   (ghost--stop-watch)
   (when ghost--partial (set-marker ghost--partial nil))
   (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
-        ghost--last-id nil ghost--seen-id nil ghost--turn nil)
+        ghost--last-id nil ghost--turn nil)
   (clrhash ghost--calls))
 
 ;;;###autoload
@@ -1524,7 +1523,8 @@ nothing to show until its remark."
       ("snapshot"
        (setq ghost--status .status ghost--running nil
              ghost--turn (and (ghost--working-p) (list (current-time))))
-       (ghost--render-snapshot .transcript))
+       (ghost--render-snapshot .transcript)
+       (run-hooks 'ghost-snapshot-hook))
       ("entry"
        (when (equal .entry.kind "tool")
          (setf (alist-get .entry.callId ghost--running nil t #'equal) nil))
@@ -1538,7 +1538,6 @@ nothing to show until its remark."
        (unless (ghost--visible-p) (ghost--arm-idle)))
       ("error" (message "ghost: %s" .message)))
     (when (ghost--working-p) (setq ghost--sending nil)))
-  (when (ghost--visible-p) (setq ghost--seen-id ghost--last-id))
   (ghost--update-activity)
   (force-mode-line-update t))
 

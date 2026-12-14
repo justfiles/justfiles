@@ -42,6 +42,9 @@ and its outcome is dropped when this is no longer that list.")
 (defvar ghost-companion--process nil
   "The `ghost observe' process of the look in flight, or nil.")
 
+(defvar ghost-companion--pending nil
+  "A look waiting for the watch to connect, as (SESSION TEXT DIR), or nil.")
+
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
   "Summon the ghost to the project of the current buffer, or dismiss it.
@@ -52,7 +55,9 @@ KB; switching to another dismisses it.  Summoning calls no model:
   :group 'ghost
   :lighter " Companion"
   (remove-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
-  (setq ghost-companion--session nil ghost-companion--process nil)
+  (remove-hook 'ghost-snapshot-hook #'ghost-companion--connected)
+  (setq ghost-companion--session nil ghost-companion--process nil
+        ghost-companion--pending nil)
   (when ghost-companion-mode
     (condition-case err
         (progn
@@ -84,18 +89,20 @@ remark on it in `*ghost*', or stay silent."
   (unless (ghost-companion--source-p)
     (user-error "Not a file of the summoned project, %s"
                 (alist-get 'root (car ghost-companion--session))))
-  (when (process-live-p ghost-companion--process)
+  (when (or (process-live-p ghost-companion--process)
+            (and ghost-companion--pending (process-live-p ghost--watch)))
     (user-error "The ghost is still looking"))
-  (if (or (> ghost--asks 0) (alist-get 'busy ghost--status))
+  (if (ghost-companion--busy-p)
       (ghost-companion--busy)
     (let ((session ghost-companion--session)
-          (text (ghost-companion--batch)))
+          (text (ghost-companion--batch))
+          (dir (ghost--local-dir (file-name-directory (buffer-file-name)))))
       (deactivate-mark)
       ;; Hooks ran meanwhile, of `ghost-context' and the mark; one may
       ;; have dismissed the companion or switched the selection.
       (unless (eq session ghost-companion--session)
         (user-error "The ghost companion was dismissed; nothing was sent"))
-      (ghost-companion--observe session text))))
+      (ghost-companion--send session text dir))))
 
 (defun ghost-companion--source-p ()
   "Non-nil when the current buffer visits a local file of the summoned project.
@@ -150,10 +157,39 @@ what is left out: the end of a region, or what lies farthest from point."
                 (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
                         ghost-companion--limit))))))
 
-(defun ghost-companion--observe (session text)
-  "Send TEXT with `ghost observe' in the selection of SESSION.
-It runs from the directory of the current buffer's file."
-  (let* ((default-directory (ghost--local-dir (file-name-directory (buffer-file-name))))
+(defun ghost-companion--busy-p ()
+  "Non-nil while an ask from Emacs is out or the ghost is busy."
+  (or (> ghost--asks 0) (alist-get 'busy ghost--status)))
+
+(defun ghost-companion--send (session text dir)
+  "Send TEXT from DIR in SESSION once the watch has connected.
+The remark then comes to the watch as a new entry, which marks it
+unseen when `*ghost*' is hidden; drawn in the snapshot of a watch that
+started after it, it would not be."
+  (if ghost--status
+      (ghost-companion--observe session text dir)
+    (condition-case err
+        (progn
+          (ghost--ensure-watch)
+          (setq ghost-companion--pending (list session text dir))
+          (add-hook 'ghost-snapshot-hook #'ghost-companion--connected))
+      (file-error
+       (ghost-companion--unavailable err)))))
+
+(defun ghost-companion--connected ()
+  "Send the look that waited for the watch, unless the ghost is busy now.
+Summoning or dismissing drops a waiting look, so it is still current."
+  (remove-hook 'ghost-snapshot-hook #'ghost-companion--connected)
+  (pcase-let ((`(,session ,text ,dir) ghost-companion--pending))
+    (setq ghost-companion--pending nil)
+    (when session
+      (if (ghost-companion--busy-p)
+          (ghost-companion--busy)
+        (ghost-companion--observe session text dir)))))
+
+(defun ghost-companion--observe (session text dir)
+  "Send TEXT with `ghost observe' from DIR in the selection of SESSION."
+  (let* ((default-directory dir)
          (process-environment (ghost--environment (car session)))
          (proc (condition-case err
                    (make-process
@@ -166,17 +202,17 @@ It runs from the directory of the current buffer's file."
                               (ghost--lines proc chunk
                                             (lambda (line) (ghost-companion--line proc line))))
                     :sentinel #'ghost-companion--ended)
-                 (file-error
-                  (message "ghost: cannot look: %s is unavailable (%s)"
-                           ghost-program (error-message-string err))
-                  nil))))
+                 (file-error (ghost-companion--unavailable err) nil))))
     (when proc
       (process-put proc 'ghost-companion session)
       (setq ghost-companion--process proc)
       (process-send-string proc text)
-      (process-send-eof proc)
-      ;; A remark arrives through the watch, in `*ghost*', shown or not.
-      (ghost--ensure-watch))))
+      (process-send-eof proc))))
+
+(defun ghost-companion--unavailable (err)
+  "Say the ghost CLI could not run, as ERR says."
+  (message "ghost: cannot look: %s is unavailable (%s)"
+           ghost-program (error-message-string err)))
 
 (defun ghost-companion--line (proc line)
   "Keep the outcome in LINE of the observe PROC, or its last line on stderr."
@@ -194,19 +230,12 @@ It runs from the directory of the current buffer's file."
 
 (defun ghost-companion--report (proc)
   "Say how the look PROC ended: silence, busy, a failure or an old CLI.
-A remark says nothing here: `*ghost*' shows it from the watch, and a
-hidden one gets the unseen mark."
+A remark says nothing here: `*ghost*' shows it from the watch."
   (let-alist (process-get proc 'ghost-reply)
     (pcase .type
       ("observed"
        (pcase .status
-         ;; Shown by the watch, which marks it when it comes live while
-         ;; `*ghost*' is hidden, but not when it comes in the snapshot of
-         ;; a watch that started after it: mark what was drawn unseen.
-         ("remark" (when (and (not (ghost--visible-p)) ghost--last-id
-                              (> ghost--last-id (or ghost--seen-id -1)))
-                     (setq ghost--unseen t)
-                     (force-mode-line-update t)))
+         ("remark")
          ("silent" (message "ghost: looked, nothing to say"))
          ("busy" (ghost-companion--busy))
          (_ (message "ghost: the look failed: %s: %s" .failure.kind .failure.message))))

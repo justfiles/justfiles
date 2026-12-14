@@ -154,10 +154,10 @@ from the directory of ghost.el on `load-path`:
   at most 16,000 characters: the start of a long region, or the text
   nearest point. Unsaved text is said to be unsaved and a cut to be cut. No question is added. One look is in flight at a time;
   an ask outstanding from Emacs or a busy ghost turns it away unsent.
-- A remark comes through the watch as an ordinary answer, the only copy:
-  the watch starts hidden if it isn't running. A remark that arrives while
-  the sidebar is hidden sets the unseen mark, also one the watch only
-  caught in its first snapshot. The echo area says silence, busy, a
+- A remark comes through the watch as an ordinary answer, the only copy.
+  Without a watch, the look starts one hidden and sends once its snapshot
+  is in, so the remark arrives live and, hidden, sets the unseen mark as
+  any answer does. The echo area says silence, busy, a
   failure, or a CLI that can't observe. A look outlives the companion it
   was sent from: dismissed or summoned again, its outcome isn't reported,
   and its remark stays with the conversation it was sent to.
