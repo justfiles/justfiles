@@ -180,12 +180,14 @@ describe('openGhost', () => {
 		const path = join(dir, 'history.sqlite')
 		const world = volume(memStore())
 		const first = await openOn(path, undefined, world)
-		faux.setResponses(Array.from({ length: 52 }, () => fauxAssistantMessage('ok')))
-		for (let i = 0; i < 52; i++) {
+		// Each turn adds two visible entries. Exceed Pi's 100-entry watch window.
+		const turns = 52
+		faux.setResponses(Array.from({ length: turns }, () => fauxAssistantMessage('ok')))
+		for (let i = 0; i < turns; i++) {
 			const answer = await first.ask('hello', { id: String(i) })
 			expect(answer.status).toBe('done')
 		}
-		await vi.waitFor(() => expect(snapshotOf(first).transcript.entries).toHaveLength(104))
+		await vi.waitFor(() => expect(snapshotOf(first).transcript.entries).toHaveLength(turns * 2))
 		const before = snapshotOf(first).transcript
 		await first.close()
 		const second = await openOn(path, undefined, world)

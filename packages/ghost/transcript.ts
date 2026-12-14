@@ -1,5 +1,6 @@
 import type {
 	ConversationView,
+	EntryId,
 	EntryRecord,
 	InboxState,
 	LiveState,
@@ -17,9 +18,13 @@ type Content = readonly { type: string; text?: string }[] | string
 
 // Pi publishes a sliding window of entries and the current state of the run.
 // Keep the active transcript across window shifts, emitting only changes to clients.
-export function createTranscript(initial: readonly EntryRecord[], view: ConversationView) {
+export function createTranscript(
+	initial: readonly EntryRecord[],
+	view: ConversationView,
+	loadAt: (at: EntryId) => Promise<readonly EntryRecord[]>
+) {
 	let records = [...initial]
-	let newest = view.entries.at(-1)?.id ?? 0
+	let newest = view.entries.at(-1)?.id ?? view.before ?? 0
 	let live = view.docs['pi.live'] as LiveState | undefined
 	let partial = streamingText(live)
 	let status: GhostStatus = { ...activity(view, live), ...lastInput(records) }
@@ -36,7 +41,18 @@ export function createTranscript(initial: readonly EntryRecord[], view: Conversa
 		return { type: 'snapshot', transcript, status }
 	}
 
-	function apply(next: ConversationView): TranscriptEvent[] {
+	async function apply(next: ConversationView): Promise<TranscriptEvent[]> {
+		// A folded watch update can skip past a reset or compaction. Recover the active
+		// context at this revision so a later commit cannot appear twice.
+		if (next.before !== undefined && next.before > newest) {
+			const at = next.entries.at(-1)?.id ?? next.before
+			records = [...(await loadAt(at))]
+			newest = at
+			live = next.docs['pi.live'] as LiveState | undefined
+			partial = streamingText(live)
+			status = { ...status, ...activity(next, live), ...lastInput(records) }
+			return [current()]
+		}
 		const out: TranscriptEvent[] = []
 		const before = JSON.stringify(status)
 		let snapshot = false

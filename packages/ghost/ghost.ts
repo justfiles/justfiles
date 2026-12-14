@@ -452,7 +452,8 @@ async function open(
 	// One pi stream feeds every watcher; each starts from the transcript's current snapshot.
 	// Before resume, seed the whole active context. The watch only holds a recent window.
 	const stream = await root.watch(context)
-	const transcript = createTranscript((await root.context(context)).entries, stream.value)
+	const loadAt = async (at?: EntryId) => (await root.context(context, { at })).entries
+	const transcript = createTranscript(await loadAt(), stream.value, loadAt)
 	const listeners = new Set<(event: TranscriptEvent) => void>()
 	let busy = transcript.current().status.busy
 	const emit = (events: TranscriptEvent[]) => {
@@ -470,7 +471,7 @@ async function open(
 	await prompt.preview()
 	stream.start(async (call) => {
 		if (call.kind !== 'value') return
-		const changes = transcript.apply(call.value)
+		const changes = await transcript.apply(call.value)
 		for (const event of changes) {
 			if (event.type === 'entry' || event.type === 'snapshot') void mirror.sync()
 			const status = event.type === 'status' || event.type === 'snapshot' ? event.status : undefined
