@@ -57,7 +57,9 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
   carries the working directory as a Volume path and a fresh request ID.
   A retry after the daemon goes away reuses both, so an accepted batch is
   observed once, also across a restart and a move to a fresh store; a
-  retry never reports `busy` for its own batch.
+  retry never reports `busy` for its own batch. Of the batches before
+  the latest move to a fresh store, the ghost remembers the newest 50, as
+  it does asks: retry an older one and it is a new batch.
 - **Outcome.** A remark goes to stdout, exit 0. Silence prints nothing,
   exit 0. Busy prints `ghost: busy` on stderr, exit 3: nothing was
   admitted, so keep the batch and merge it with later events. A turn

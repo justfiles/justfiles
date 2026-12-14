@@ -2086,6 +2086,21 @@ describe('a new session each day', () => {
 		expect(faux.state.callCount).toBe(4)
 	})
 
+	it('reports an observation answer cut off at its token limit as failed, not silent', async () => {
+		const ghost = await openOn(':memory:')
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall('bash', { command: 'rm -rf /' })], {
+				stopReason: 'length'
+			})
+		])
+
+		expect(await ghost.observe('saved a.c', { id: 'o' })).toEqual({
+			id: 'o',
+			status: 'failed',
+			failure: { kind: 'error', message: 'length' }
+		})
+	})
+
 	it('keeps the session until the boundary hour', async () => {
 		const ghost = await openOn(':memory:')
 		faux.setResponses([fauxAssistantMessage('one'), fauxAssistantMessage('two')])

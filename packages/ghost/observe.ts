@@ -128,6 +128,13 @@ export async function observedOf(
 	const entry = record.type === 'input' ? await tx.entry(record.answer) : undefined
 	const message = entry?.model?.[0]
 	if (message?.role !== 'assistant') return { id, status: 'silent' }
+	// Cut off or failed, its tool calls never ran: that is no silence, nor its text a remark.
+	if (message.stopReason !== 'stop' && message.stopReason !== 'toolUse')
+		return {
+			id,
+			status: 'failed',
+			failure: classifyFailure(message.stopReason, message.errorMessage)
+		}
 	// A run that `stay_silent` ended answers with the call, whatever text came with it.
 	const said = text(message.content)
 	return said.trim() === '' || message.content.some((block) => block.type === 'toolCall')
