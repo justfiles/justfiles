@@ -49,6 +49,9 @@
 ;; In a graphical sidebar, asks use a temporary minibuffer-only child
 ;; frame under the transcript.  At full width the usual minibuffer fits.
 ;;
+;; ghost-companion.el, beside this file, summons the ghost to a project
+;; and invites it to look; see its commentary.
+;;
 ;; `ghost-define-command' defines commands that use the model as a function,
 ;; through `ghost quick': one completion outside the conversation, with the
 ;; command's prompt as the system prompt.  The answer is echoed, and kept in
@@ -282,6 +285,9 @@ Read from `ghost-clear-file' when the watch starts.")
 
 (defvar ghost--pinned nil)
 (defvar ghost--selection nil "Context of the current transcript.")
+(defvar ghost-selection-change-hook nil
+  "Run when `*ghost*' switches to another selection, `ghost--selection'.
+It runs before the new watch starts, which may fail.")
 (defvar ghost--selection-key nil)
 (defvar-local ghost--draft-selection nil)
 
@@ -337,6 +343,7 @@ Read from `ghost-clear-file' when the watch starts.")
       (setq ghost--selection selection
             ghost--name nil ghost--mark nil ghost--activity-overlay nil
             ghost-root (file-name-as-directory (alist-get 'root selection)))
+      (run-hooks 'ghost-selection-change-hook)
       (when-let* ((buffer (get-buffer "*ghost*")))
         (with-current-buffer buffer
 	  (setq default-directory ghost-root ghost--reply-date nil)
@@ -647,10 +654,11 @@ Every ask carries it beside its text.  A method for a mode says more:
   (or (ghost--volume-path file)
       (format "%s (on this machine, outside the Volume)" (expand-file-name file))))
 
-(defun ghost--region-context ()
-  "The active region as (LABEL . TEXT): a header line and a fenced block."
-  (let* ((beg (region-beginning))
-         (end (region-end))
+(defun ghost--region-context (&optional beg end)
+  "The text from BEG to END, by default the region, as (LABEL . TEXT).
+TEXT is a header line and a fenced block."
+  (let* ((beg (or beg (region-beginning)))
+         (end (or end (region-end)))
          (file (buffer-file-name))
          (path (and file (ghost--volume-path file)))
          (name (cond (path path)
