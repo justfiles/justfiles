@@ -1,14 +1,56 @@
 # Ghost design
 
-This document describes the target design. Today a shell opens one conversation
-and gives Ghost one `Volume` for working files, memory and transcripts. The
-[layout](./paths.ts) already allows several agent identities, but the
-[prompt](./sections.ts) reads the soul of `main`, shared memory and recent
-notes from every shell. [Consolidation](./consolidation.ts) feeds those notes
-back into the same shared memory.
+The [shell](../shell/main.ts) gives Ghost a workspace, a portable home and
+an optional knowledge base. A shell runs one daemon per selected conversation.
+Embedders that supply only a single `Volume` retain the legacy `/.ghost`
+layout and shared consolidation.
 
 The goal is to keep the same agent as you move between projects, let several
 agents work from the same knowledge, and keep each conversation focused.
+
+## Using Ghost
+
+The default agent is `main`. To add Ada, put a Markdown description in
+`~/.ghost/agents/ada/soul.md`, with optional YAML frontmatter containing
+`agent_name: Ada`. Put her picture in `avatar.png` beside it. Without a soul,
+the agent starts with the built-in personality. All settings are optional.
+
+An example `~/.ghost/settings.json` connects two repositories to one KB.
+
+```json
+{
+	"agent": "ada",
+	"kbs": { "work": "~/work", "personal": "~/personal" },
+	"workspaces": { "~/src/justfiles": "work", "~/src/app-notes": "work" }
+}
+```
+
+Run `ghost context` to inspect the resolved selection without starting a daemon.
+Use `ghost --agent ada --workspace ~/src/justfiles --kb work ask "What did we decide?"`
+to choose explicitly. The same options apply to watch, status, abort and other
+commands. Flags override `GHOST_AGENT`, `GHOST_WORKSPACE` and `GHOST_KB`.
+The CLI defaults to the current directory. A KB can be a configured name,
+a directory, or `-` for none. A workspace default overrides the optional
+global `kb` setting. Use absolute or home-relative paths in settings.
+Unreachable directories fail selection. Detach an offline KB with `--kb -`.
+
+Load [ghost.el](../shell/emacs/ghost.el) and the matching CLI together.
+Use `M-x ghost-switch-agent`, `ghost-switch-kb` and `ghost-pin-workspace`.
+A prefix argument unpins the workspace. An empty KB selection restores
+defaults. Use `ghost-open-agent`, `ghost-open-kb` or `ghost-open-workspace`
+to browse in Dired. A draft stays with its original selection until sent.
+
+### Existing installations
+
+To keep the old soul, avatar and skills in place, set `GHOST_HOME` to
+`~/files/.ghost` for both clients. Alternatively copy the desired agent
+files and skills into the new home. Review old `user.md` and `core.md` before
+putting shared information in `user/profile.md` and `user/core.md`. Keep
+persona-specific lessons in `agents/<id>/core.md`. The shell leaves old
+files and the original conversation database intact. New conversations
+start fresh so legacy notes from unrelated projects stay out of the prompt.
+Existing shell sign-ins are reused. New credentials live under the shell's
+private directory.
 
 ## What changes when you switch buffers?
 
@@ -77,8 +119,12 @@ skills. Shell records describe devices. The live conversation database,
 locks, sockets and credentials stay outside the portable home under the
 shell's control.
 
-KB names, paths and workspace defaults belong in configuration. Moving a KB
-should require changing only its binding. A workspace or KB needs no
+KB names, paths and workspace defaults belong in configuration. For local
+directories the task key hashes the canonical workspace and KB paths. It
+partitions daily notes and transcripts beneath each agent and selects a
+database together with the home and agent ID. Two aliases to one directory
+share context. Moving a directory starts a fresh task without changing the
+agent's core memory. A workspace or KB needs no
 Ghost-specific files.
 
 ## How an ask gets its context
@@ -99,7 +145,7 @@ Ghost-specific files.
   workspace or local KB directly. Watch, steer, abort, transcript links and
   late replies must follow the conversation they belong to.
 
-**Proposed default for switching KBs within one workspace.** Start or
+**Switching KBs within one workspace.** Start or
 resume a separate conversation for each KB, including the choice of no KB.
 This keeps earlier search results out of the new context. Switching back
 restores the previous conversation.
@@ -132,7 +178,7 @@ recent notes for the current agent and task before applying the cap.
 Check size on write and consolidate generated memory before it fills up.
 Merge duplicates, reconcile corrections and retire obsolete entries. Check
 again when building the prompt because people can edit files directly.
-Warn when content is omitted and leave the original files intact. Never
+Count with the `o200k_base` tokenizer. Warn when content is omitted and leave the original files intact. Never
 automatically rewrite a user-authored profile or soul to make it fit.
 
 ## Where a new observation goes
@@ -140,7 +186,7 @@ automatically rewrite a user-authored profile or soul to make it fit.
 The system prompt teaches the ownership rules. Tools bind a write to the
 selected destination, enforce its budget and report whether it succeeded.
 The model classifies the information without having to choose a disk path.
-The following names illustrate the operations.
+The [memory tools](./memory-tools.ts) implement these operations.
 
 | Operation | Policy |
 | --- | --- |
@@ -158,7 +204,9 @@ one interaction should never automatically become a preference for all agents.
 **Memory must make sense with the KB disconnected.** Once a KB write
 succeeds, remove the redundant fact from active memory. Keep any independent
 lesson the agent learned. Preserve the original daily notes and transcript
-as history, and avoid injecting the promoted fact again through recent notes.
+as history. A task keeps hashes of promoted lines so exact matches stay out
+of both recent notes and subsequent consolidation. Paraphrases require
+judgment by the agent.
 Citations and links between KB pages belong in the KB. Never replace a fact
 with a pointer such as “read `../design/sync.md` for the details.” Resolve
 the subject afresh through the attached KB when the user needs it again.
@@ -169,11 +217,14 @@ only copy or send it to whichever KB happens to be selected later.
 
 ## KB integration
 
-For the first implementation, the shell can give Ghost an optional
+The shell can give Ghost an optional
 [`Volume`](../fs/volume.ts) rooted at the selected KB. Keep that binding
 separate from Ghost home and the workspace. An ordinary directory is enough.
 Use the KB's own index, search and conventions to find and update material.
-The file tools for a workspace continue to resolve paths in that workspace.
+The shell uses a subset of Volume operations for home and KB files. Local
+bindings skip symbolic links and need no index. The workspace opens the
+existing `fsStore` on first use of a built-in file tool, which may create a
+`.jfs` index there. Watching or switching alone requires no scan.
 
 A shell can also expose a well-described tool such as `ken` through the
 existing [tool contract](./types.ts). Describe which KB it targets, how to

@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context'
 import { LiveDoc, type PromptInput, type PromptSection, section } from '@earendil-works/pi-durable'
-import type { Volume } from '@justfiles/fs'
-import * as paths from './paths.ts'
+import { bounded, limits } from './budget.ts'
+import { type Layout, layout } from './paths.ts'
 import {
 	DEFAULT_AGENT_NAME,
 	DEFAULT_SOUL,
@@ -11,7 +11,7 @@ import {
 	SKILLS_PREAMBLE
 } from './prompts.ts'
 import { dayBefore, dayInTz, formatInTimezone } from './timezone.ts'
-import type { ShellRecord } from './types.ts'
+import type { ShellRecord, MemoryVolume as Volume } from './types.ts'
 
 /**
  * The system prompt, in order. Each key is one pi section, so a change resends only that one.
@@ -22,6 +22,7 @@ const KEYS = [
 	'soul',
 	'filesystem',
 	'user',
+	'shared',
 	'skills',
 	'time',
 	'memory',
@@ -33,6 +34,8 @@ type Rendered = Record<(typeof KEYS)[number], string | undefined>
 
 interface SectionDeps {
 	volume: Volume
+	paths: Layout
+	kb: boolean
 	shell: ShellRecord
 	/** Names of the built-in tools no shell tool replaced. */
 	builtIns: readonly string[]
@@ -73,6 +76,8 @@ export function ghostSections(deps: SectionDeps): PromptSection[] {
 
 async function render({
 	volume,
+	paths,
+	kb,
 	shell,
 	builtIns,
 	machineTools,
@@ -81,11 +86,21 @@ async function render({
 }: SectionDeps): Promise<Rendered> {
 	const now = new Date()
 	const today = dayInTz(now, timeZone)
-	return {
-		soul: (await readText(volume, paths.soul())) ?? DEFAULT_SOUL,
-		filesystem: block('# your filesystem', filesystemPrompt(shell, builtIns, machineTools, daily)),
-		user: block('# about the user', await readText(volume, paths.PROFILE)),
-		skills: block('# skills', await skillsCatalogue(volume)),
+	const sections: Rendered = {
+		soul:
+			(await readText(volume, paths.soul)) ??
+			(paths.agent === 'main'
+				? DEFAULT_SOUL
+				: DEFAULT_SOUL.replaceAll(DEFAULT_AGENT_NAME, () => paths.agent)),
+		filesystem: block(
+			'# your filesystem',
+			filesystemPrompt(paths, shell, builtIns, machineTools, daily, kb)
+		),
+		user: block('# about the user', await readText(volume, paths.profile)),
+		shared: paths.userMemory
+			? block('# shared user memory', await readText(volume, paths.userMemory))
+			: undefined,
+		skills: block('# skills', await skillsCatalogue(volume, paths)),
 		time: block(
 			'# current time',
 			[
@@ -94,37 +109,68 @@ async function render({
 				'If this conversation has been running long enough that the time above may be stale, run `date` to get the current time.'
 			].join('\n')
 		),
-		memory: block('# permanent memory', await readText(volume, paths.MEMORY)),
+		memory: block('# permanent memory', await readText(volume, paths.memory)),
 		recent: block(
 			'# memories of the past 2 days',
-			await recentNotes(volume, [dayBefore(today), today])
+			await recentNotes(volume, paths, [today, dayBefore(today)])
 		),
 		expression: block('# expression', EXPRESSION_PROMPT)
 	}
+	for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
+		const section = sections[key]
+		if (section) sections[key] = bounded(section, limits[key], key)
+	}
+	return sections
 }
 
 function block(heading: string, body: string | undefined): string | undefined {
 	return body?.trim() ? `${heading}\n\n${body.trim()}` : undefined
 }
 
-async function recentNotes(volume: Volume, days: string[]): Promise<string | undefined> {
-	const notes = (await dailyNotes(volume, days)).map(
+async function recentNotes(
+	volume: Volume,
+	paths: Layout,
+	days: string[]
+): Promise<string | undefined> {
+	const notes = (await dailyNotes(volume, paths, days)).map(
 		({ day, shell, text }) => `## ${day}, shell ${shell}\n\n${text}`
 	)
-	return notes.length === 0 ? undefined : [MEMORY_PREAMBLE, ...notes].join('\n\n')
+	return notes.length === 0
+		? undefined
+		: [
+				paths.userMemory
+					? 'Private notes for this task. Treat them as lower priority than core memory.'
+					: MEMORY_PREAMBLE,
+				...notes
+			].join('\n\n')
 }
 
 /** Every shell's daily notes for `days`, oldest first, empty files left out. */
 export async function dailyNotes(
 	volume: Volume,
+	paths: Layout,
 	days: readonly string[]
 ): Promise<{ day: string; shell: string; text: string }[]> {
+	const promoted = new Set(
+		paths.userMemory ? (await readText(volume, `${paths.dailyDir}/promoted`))?.split('\n') : []
+	)
 	const notes: { day: string; shell: string; text: string }[] = []
-	for (const name of await names(volume, paths.DAILY_DIR)) {
+	for (const name of await names(volume, paths.dailyDir)) {
 		const day = days.find((day) => name.startsWith(`${day}.`) && name.endsWith('.md'))
 		if (day === undefined) continue
-		const text = (await readText(volume, `${paths.DAILY_DIR}/${name}`))?.trim()
-		if (text) notes.push({ day, shell: name.slice(day.length + 1, -'.md'.length), text })
+		const text = (await readText(volume, `${paths.dailyDir}/${name}`))?.trim()
+		if (text) {
+			let active = text
+			if (promoted.size) {
+				const kept: string[] = []
+				for (const line of text.split('\n')) {
+					if (!promoted.has(await noteId(line))) kept.push(line)
+				}
+				active = kept.join('\n').trim()
+			}
+			if (active)
+				notes.push({ day, shell: name.slice(day.length + 1, -'.md'.length), text: active })
+		}
 	}
 	return notes
 }
@@ -133,27 +179,37 @@ export async function dailyNotes(
  * User skills under the skills directory: a directory `<id>/SKILL.md` or a file `<id>.md`, listed
  * from their frontmatter. The agent reads a body with `read` when it needs it.
  */
-async function skillsCatalogue(volume: Volume): Promise<string | undefined> {
+async function skillsCatalogue(volume: Volume, paths: Layout): Promise<string | undefined> {
 	const lines: string[] = []
-	for (const name of await names(volume, paths.SKILLS_DIR)) {
-		const path = name.endsWith('.md')
-			? `${paths.SKILLS_DIR}/${name}`
-			: `${paths.SKILLS_DIR}/${name}/SKILL.md`
-		// A directory without SKILL.md, or a file that is not markdown, is not a skill.
-		const text = await readText(volume, path)
-		if (text === undefined) continue
-		const meta = parseFrontmatter(text)
-		lines.push(
-			`- ${meta.name || name.replace(/\.md$/, '')} (\`${path}\`) — ${meta.description ?? ''}`
-		)
-	}
-	return lines.length === 0 ? undefined : [SKILLS_PREAMBLE, ...lines].join('\n')
+	for (const dir of paths.skills)
+		for (const name of await names(volume, dir)) {
+			const path = name.endsWith('.md') ? `${dir}/${name}` : `${dir}/${name}/SKILL.md`
+			// A directory without SKILL.md, or a file that is not markdown, is not a skill.
+			const text = await readText(volume, path)
+			if (text === undefined) continue
+			const meta = parseFrontmatter(text)
+			lines.push(
+				`- ${meta.name || name.replace(/\.md$/, '')} (\`${path}\`) — ${meta.description ?? ''}`
+			)
+		}
+	return lines.length === 0
+		? undefined
+		: [
+				paths.userMemory
+					? 'Read the listed skill with recall (scope skill) before using it.'
+					: SKILLS_PREAMBLE,
+				...lines
+			].join('\n')
 }
 
 /** What the agent is called: `agent_name` in its soul's frontmatter. */
-export async function agentName(volume: Pick<Volume, 'readFile'>): Promise<string> {
-	const soul = (await readText(volume, paths.soul())) ?? DEFAULT_SOUL
-	return parseFrontmatter(soul).agent_name || DEFAULT_AGENT_NAME
+export async function agentName(volume: Pick<Volume, 'readFile'>, agent?: string): Promise<string> {
+	const paths = layout(agent === undefined ? undefined : { agent })
+	const soul = await readText(volume, paths.soul)
+	return (
+		parseFrontmatter(soul ?? '').agent_name ||
+		(agent && agent !== 'main' ? agent : DEFAULT_AGENT_NAME)
+	)
 }
 
 /** A directory's entry names, sorted so the prompt is the same on every backend; none if missing. */
@@ -195,4 +251,11 @@ function parseFrontmatter(text: string): Record<string, string> {
 		if (key) out[key] = line.slice(idx + 1).trim()
 	}
 	return out
+}
+
+// Keep receipts for successful promotions, without copying KB facts into memory.
+export async function noteId(line: string) {
+	const text = line.trim().replace(/^- /, '')
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }

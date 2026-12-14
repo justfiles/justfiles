@@ -1,19 +1,19 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
 import { agentName, type TranscriptEntry } from '@justfiles/ghost'
 import { connectOrStart, exchange, Lost } from './client.ts'
+import { files } from './files.ts'
 import { withHtml } from './html.ts'
 import { main } from './main.ts'
-import { rulesFile, shellDir, volumeCwd } from './paths.ts'
+import { rulesFile, volumeCwd } from './paths.ts'
 import { type Reply, THINKING_LEVELS } from './protocol.ts'
-import { readSettings, volumeRoot } from './settings.ts'
+import { selection } from './selection.ts'
 
 const USAGE = `usage:
+  ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
+  ghost context
   ghost ask "<text>" [--context <text>] [--steer] [--json]
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
   ghost watch [--json [--html]]
@@ -28,11 +28,16 @@ const USAGE = `usage:
 const RETRIES = 3
 
 async function run(argv: string[]): Promise<number> {
-	const [command, ...rest] = argv
-	const { values, positionals } = parseArgs({
-		args: rest,
+	const {
+		values,
+		positionals: [command, ...positionals]
+	} = parseArgs({
+		args: argv,
 		allowPositionals: true,
 		options: {
+			agent: { type: 'string' },
+			workspace: { type: 'string' },
+			kb: { type: 'string' },
 			json: { type: 'boolean' },
 			html: { type: 'boolean' },
 			steer: { type: 'boolean' },
@@ -44,17 +49,26 @@ async function run(argv: string[]): Promise<number> {
 			device: { type: 'boolean' }
 		}
 	})
-	const dir = shellDir()
+	const selected = selection(values)
+	const { runtime: dir, home, agent, root } = selected
+	// Keep serve on the same selection when the client supplied flags.
+	process.env.GHOST_HOME = home
+	process.env.GHOST_AGENT = agent
+	process.env.GHOST_WORKSPACE = root
+	process.env.GHOST_KB = selected.kb ?? '-'
+	if (selected.kbName) process.env.GHOST_KB_ID = selected.kbName
+	else delete process.env.GHOST_KB_ID
 	// With --html, each answer also comes as HTML, for a client that draws it.
 	const print = (reply: Reply) => json(values.html ? withHtml(reply) : reply)
 	switch (command) {
 		case 'ask': {
 			const text = positionals.join(' ')
 			if (text === '') break
-			const root = volumeRootOnDisk(dir)
+
 			const here = process.cwd()
 			// The rules of where the ask is from join the context, the way Emacs names its file.
-			const rules = rulesFile(here)
+			const origin = here === root || volumeCwd(here, root) !== '/' ? here : root
+			const rules = rulesFile(origin, undefined, root)
 			const context = [
 				...(values.context ? [values.context] : []),
 				...(rules === undefined ? [] : [`the rules there are in ${where(rules, root)}`])
@@ -179,28 +193,19 @@ async function run(argv: string[]): Promise<number> {
 				return true
 			})
 			return 0
+		case 'context':
+			console.log(JSON.stringify(selected))
+			return 0
 		case 'name': {
-			// The Volume's files are on disk under its root, so no daemon is needed to read the soul.
-			const root = volumeRoot(readSettings(dir))
-			console.log(await agentName({ readFile: (path) => readFile(join(root, path)) }))
+			console.log(await agentName(files(home), agent))
 			return 0
 		}
 		case 'serve':
-			await main()
+			await main(selected)
 			return 0
 	}
 	console.error(USAGE)
 	return 2
-}
-
-/** The Volume's root as a real path, resolved when it exists. */
-function volumeRootOnDisk(dir: string): string {
-	const root = volumeRoot(readSettings(dir))
-	try {
-		return realpathSync(root)
-	} catch {
-		return root
-	}
 }
 
 /** A real path as the ghost reaches it: its Volume path, else its path on this machine. */

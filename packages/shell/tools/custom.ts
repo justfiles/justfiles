@@ -12,7 +12,7 @@ import type { Tool } from '@justfiles/ghost'
 
 const EXTENSIONS = ['.ts', '.js', '.mjs']
 
-type Context = { root: string }
+type Context = { root: string; kb?: string; agent?: string; home?: string }
 
 type Export = Tool | Tool[] | ((ctx: Context) => Tool | Tool[] | Promise<Tool | Tool[]>)
 

@@ -31,8 +31,10 @@ import {
 } from './consolidation.ts'
 import { volumeEnv } from './env.ts'
 import { classifyFailure } from './failure.ts'
+import { memoryTools } from './memory-tools.ts'
 import { createMirror, writeShellRecord } from './mirror.ts'
 import { createNotes } from './notes.ts'
+import { layout } from './paths.ts'
 import {
 	type Carried,
 	currentGeneration,
@@ -255,7 +257,18 @@ interface GenerationOptions {
 
 /** The ghost on one generation of its state. */
 async function openOn(deps: GhostDeps, opts: GenerationOptions): Promise<Generation> {
-	const env = volumeEnv(deps.volume, deps.deny)
+	// A watch, status or memory-only conversation must not scan a checkout or
+	// create a filesystem index. Open the workspace on its first file tool.
+	let workspace: ReturnType<typeof volumeEnv> | undefined
+	const env: ReturnType<typeof volumeEnv> = {
+		at(cwd) {
+			workspace ??= volumeEnv(deps.volume, deps.deny)
+			return workspace.at(cwd)
+		},
+		async close() {
+			await workspace?.close()
+		}
+	}
 	return open(deps, env, opts).catch(async (error) => {
 		await env.close()
 		throw error
@@ -270,8 +283,11 @@ async function open(
 	const model = deps.settings?.model
 	const timeZone = deps.settings?.timeZone ?? DEFAULT_TIMEZONE
 	const dayBoundary = deps.settings?.dayBoundary ?? DAY_BOUNDARY
+	const paths = layout(deps.home)
+	const volume = deps.home?.volume ?? deps.volume
 	const notes = createNotes({
-		volume: deps.volume,
+		volume,
+		paths,
 		models: deps.models,
 		model,
 		shellId: deps.shell.id,
@@ -282,7 +298,9 @@ async function open(
 	// Consolidation waiting for the conversation to go idle after an ask.
 	const idleWaiters = new Set<() => void>()
 	const consolidation = consolidationTask({
-		volume: deps.volume,
+		withMemoryLock: deps.withMemoryLock,
+		volume,
+		paths,
 		models: deps.models,
 		model,
 		timeZone,
@@ -314,7 +332,10 @@ async function open(
 		createEditTool(),
 		createBashTool()
 	])
-	const ownTools = builtIn([transcriptTool(deps.volume, timeZone)])
+	const ownTools = builtIn([
+		transcriptTool(volume, paths, timeZone),
+		...memoryTools(deps, paths, notes.append)
+	])
 	const capabilities = [...volumeTools, ...ownTools, ...shellTools].map((tool) => tool.name)
 	registry.install(
 		defineExtension({
@@ -324,7 +345,9 @@ async function open(
 				...[...ownTools, ...shellTools].map(toPiTool)
 			],
 			sections: ghostSections({
-				volume: deps.volume,
+				kb: !!deps.kb,
+				volume,
+				paths,
 				shell: deps.shell,
 				builtIns: [...volumeTools, ...ownTools].map((tool) => tool.name),
 				machineTools: shellTools.map((tool) => tool.name),
@@ -369,7 +392,8 @@ async function open(
 	// The mirror reads pi's entries, not the stream, so it also has those a reset or compaction
 	// hides; the stream only says when to look.
 	const mirror = createMirror({
-		volume: deps.volume,
+		volume,
+		paths,
 		shellId: deps.shell.id,
 		timeZone,
 		async *scan(after) {
@@ -391,7 +415,7 @@ async function open(
 	let recording = Promise.resolve()
 	const record = () => {
 		recording = recording
-			.then(() => writeShellRecord(deps.volume, deps.shell, capabilities))
+			.then(() => writeShellRecord(volume, paths, deps.shell, capabilities))
 			.catch(() => {})
 		return recording
 	}

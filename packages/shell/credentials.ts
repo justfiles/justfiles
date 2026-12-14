@@ -9,15 +9,18 @@ import type { Volume } from '@justfiles/fs'
 type Credentials = Record<string, Credential>
 
 /**
- * pi-ai's credentials, one per provider, in one JSON file at `path` on `volume`. One daemon
- * per machine owns the file, so serializing writes in this process is the whole lock.
+ * pi-ai's credentials, one per provider, in one JSON file at `path` on `volume`. The shell supplies a device lock when multiple daemons share it.
  */
-export function volumeCredentials(volume: Volume, path: string): CredentialStore {
+export function volumeCredentials(
+	volume: Pick<Volume, 'readFile' | 'writeFile' | 'mkdir' | 'chmod' | 'rename'>,
+	path: string,
+	lock: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn()
+): CredentialStore {
 	let last: Promise<unknown> = Promise.resolve()
 	const serialized = <T>(fn: () => Promise<T>, options?: AuthOperationOptions): Promise<T> => {
 		const turn = last.then(() => {
 			options?.signal?.throwIfAborted()
-			return fn()
+			return lock(fn)
 		})
 		last = turn.catch(() => {})
 		return turn

@@ -7,19 +7,18 @@ import {
 	type Harness,
 	type TaskRuntime
 } from '@earendil-works/pi-durable'
-import type { Volume } from '@justfiles/fs'
-import * as paths from './paths.ts'
-import { MEMORY_CONSOLIDATION_PROMPT } from './prompts.ts'
+import { fits, limits } from './budget.ts'
+import type { Layout } from './paths.ts'
+import { MEMORY_CONSOLIDATION_PROMPT, PRIVATE_CONSOLIDATION_PROMPT } from './prompts.ts'
 import { dailyNotes, readText } from './sections.ts'
 import { dayBefore, dayInTz } from './timezone.ts'
 import { text } from './transcript.ts'
-import type { GhostStatus } from './types.ts'
+import type { GhostDeps, GhostStatus, MemoryVolume as Volume } from './types.ts'
 
 /** The task's kind in the state database. */
 const KIND = 'ghost.consolidation'
 /** At most this many days of notes go into one consolidation; older ones stay on disk only. */
 const MAX_DAYS = 7
-const TEMP = `${paths.MEMORY}.tmp`
 
 /**
  * `from` is the first day whose notes are not in core.md yet. A `write` holds the rewrite of
@@ -35,6 +34,8 @@ export type ConsolidationState = NonNullable<GhostStatus['consolidation']>
 
 interface ConsolidationDeps {
 	volume: Volume
+	paths: Layout
+	withMemoryLock?: GhostDeps['withMemoryLock']
 	models: Models
 	model: { provider: string; modelId: string } | undefined
 	timeZone: string
@@ -118,7 +119,8 @@ export function consolidationTask(deps: ConsolidationDeps) {
 				deps.onState({ from, running: true })
 				let written = false
 				try {
-					written = await replaceIfUnchanged(volume, base, next)
+					const write = () => replaceIfUnchanged(volume, deps.paths, base, next)
+					written = await (deps.withMemoryLock?.(write) ?? write())
 				} catch (error) {
 					if (runtime.signal.aborted) throw error
 					runtime.report(error)
@@ -178,14 +180,19 @@ async function rewriteOf(
 	days: string[],
 	signal: AbortSignal
 ): Promise<{ base: string; next: string } | undefined> {
-	const notes = await dailyNotes(deps.volume, days)
+	const { paths } = deps
+	const notes = await dailyNotes(deps.volume, paths, days)
 	if (notes.length === 0) return undefined
-	const core = (await readText(deps.volume, paths.MEMORY)) ?? ''
+	const core = (await readText(deps.volume, paths.memory)) ?? ''
 	const additions = await consolidate(deps, core, notes, signal)
 	if (additions === '') return undefined
 	const label = days.length === 1 ? days[0] : `${days[0]} to ${days.at(-1)}`
 	const separator = core === '' ? '' : core.endsWith('\n') ? '\n' : '\n\n'
-	return { base: await sha256(core), next: `${core}${separator}## ${label}\n\n${additions}\n` }
+	let next = `${core}${separator}## ${label}\n\n${additions}\n`
+	if (paths.userMemory && !fits(next, limits.memory - 100)) {
+		next = await compactMemory(deps, next, signal)
+	}
+	return { base: await sha256(core), next }
 }
 
 /** The day the live consolidation task on `conversation` starts its next night at, if any. */
@@ -220,7 +227,7 @@ function liveTasks(conversation: Conversation, context: Context) {
 
 /** The consolidation prompt over core.md and the notes: the bullets to append, '' when none. */
 async function consolidate(
-	{ models, model }: ConsolidationDeps,
+	{ models, model, paths }: ConsolidationDeps,
 	core: string,
 	notes: { day: string; shell: string; text: string }[],
 	signal: AbortSignal
@@ -241,7 +248,7 @@ async function consolidate(
 	const answer = await models.complete(
 		resolved,
 		{
-			systemPrompt: MEMORY_CONSOLIDATION_PROMPT,
+			systemPrompt: paths.userMemory ? PRIVATE_CONSOLIDATION_PROMPT : MEMORY_CONSOLIDATION_PROMPT,
 			messages: [{ role: 'user', content: prompt, timestamp: Date.now() }]
 		},
 		{ signal }
@@ -256,19 +263,27 @@ async function consolidate(
  * `base`. True when core.md holds `next`, also from an earlier attempt; false when it
  * changed meanwhile, and then it is left alone.
  */
-async function replaceIfUnchanged(volume: Volume, base: string, next: string): Promise<boolean> {
-	const current = async () => sha256((await readText(volume, paths.MEMORY)) ?? '')
+async function replaceIfUnchanged(
+	volume: Volume,
+	paths: Layout,
+	base: string,
+	next: string
+): Promise<boolean> {
+	const temp = paths.userMemory
+		? `${paths.memory}.${crypto.randomUUID()}.tmp`
+		: `${paths.memory}.tmp`
+	const current = async () => sha256((await readText(volume, paths.memory)) ?? '')
 	const now = await current()
 	if (now === (await sha256(next))) return true
 	if (now !== base) return false
-	await volume.mkdir(paths.MEMORY.slice(0, paths.MEMORY.lastIndexOf('/')), { recursive: true })
-	await volume.writeFile(TEMP, new TextEncoder().encode(next))
+	await volume.mkdir(paths.memory.slice(0, paths.memory.lastIndexOf('/')), { recursive: true })
+	await volume.writeFile(temp, new TextEncoder().encode(next))
 	// Checked again after the slow part, the write, so a change made during it is kept too.
 	if ((await current()) !== base) {
-		await volume.rm(TEMP, { force: true })
+		await volume.rm(temp, { force: true })
 		return false
 	}
-	await volume.rename(TEMP, paths.MEMORY)
+	await volume.rename(temp, paths.memory)
 	return true
 }
 
@@ -285,4 +300,26 @@ function daysFrom(first: string, end: string): string[] {
 async function sha256(text: string): Promise<string> {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export async function compactMemory(
+	{ models, model }: Pick<ConsolidationDeps, 'model' | 'models'>,
+	input: string,
+	signal: AbortSignal
+) {
+	const resolved = model && models.getModel(model.provider, model.modelId)
+	if (!resolved) throw new Error('No model to condense memory')
+	const answer = await models.complete(
+		resolved,
+		{
+			systemPrompt:
+				'Condense the following memory into at most 1400 tokens of self-contained Markdown bullets. Keep durable facts and lessons. Merge duplicates, prefer later corrections and retire obsolete details. Omit links and paths. Return only the complete new memory.',
+			messages: [{ role: 'user', content: input, timestamp: Date.now() }]
+		},
+		{ signal }
+	)
+	const next = text(answer.content).trim()
+	if (answer.stopReason !== 'stop' || !next || !fits(next, limits.memory - 100))
+		throw new Error('Could not condense memory safely. Original kept.')
+	return `${next}\n`
 }

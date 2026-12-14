@@ -19,7 +19,7 @@
 
 (defmacro ghost-test--with-transcript (&rest body)
   "Run BODY with a fresh `*ghost*' and no watch."
-  `(let ((ghost--watch nil) (ghost--status nil) (ghost--unseen nil)
+  `(let ((ghost--selection nil) (ghost--selection-key nil) (ghost--watch nil) (ghost--status nil) (ghost--unseen nil)
          (ghost--idle-timer nil) (ghost--restart-timer nil) (ghost--asks 0) (ghost--partial nil)
          (ghost--answering nil) (ghost--last-answer nil) (ghost--name "ghost") (ghost--avatar nil)
          (ghost--calls (make-hash-table :test #'equal))
@@ -647,6 +647,7 @@
     (write-region
      (concat "#!/bin/sh\n"
              "printf '%s\\n' \"$(pwd -P)\" \"$@\" > \"$(dirname \"$0\")/$1.args\"\n"
+             "[ \"$1\" = context ] && printf '{\"runtime\":\"/test\",\"agent\":\"main\",\"root\":\"%s\",\"home\":\"/test\"}\\n' \"$GHOST_WORKSPACE\" && exit\n"
              "[ \"$1\" = name ] && echo ghost && exit\n"
              "echo '{\"type\":\"snapshot\",\"transcript\":{\"entries\":[]},"
              "\"status\":{\"busy\":true,\"queued\":0}}'\n"
@@ -911,6 +912,70 @@
            (should (string-match-p "\\`[0-9:]+ you › One\n[0-9:]+ ghost › Two\n"
                                    (ghost-test--text))))
         (delete-directory dir t)))))
+
+
+(ert-deftest ghost-test-selection-follows-project-and-preserves-drafts ()
+  (let* ((dir (file-name-as-directory (make-temp-file "ghost-selection" t)))
+         (default-directory dir)
+         (ghost-root dir)
+         (ghost-home dir)
+         (ghost-agent "ada")
+         (ghost-kb "work")
+         (ghost--pinned nil)
+         (ghost-program (ghost-test--program dir))
+         sent)
+    (unwind-protect
+        (ghost-test--with-transcript
+         (cl-letf (((symbol-function 'process-lines)
+                    (lambda (_program command)
+                      (should (equal command "context"))
+                      (list (json-encode
+                             `((runtime . ,(concat "/run/" (getenv "GHOST_AGENT")))
+                               (agent . ,(getenv "GHOST_AGENT"))
+                               (root . ,(getenv "GHOST_WORKSPACE"))
+                               (home . ,(getenv "GHOST_HOME"))
+                               (kbName . ,(getenv "GHOST_KB"))
+                               (kb . ,(concat dir "kb")))))))
+                   ((symbol-function 'project-current) (lambda (&rest _) nil))
+                   ((symbol-function 'ghost--ask)
+                    (lambda (&rest _)
+                      (let ((process-environment (ghost--environment ghost--selection)))
+                        (setq sent (mapcar #'getenv '("GHOST_AGENT" "GHOST_KB_ID" "GHOST_WORKSPACE")))))))
+           (ghost--select)
+           (let ((mark (ghost--clear-path))
+                 (root (alist-get 'root ghost--selection)))
+             (ghost--compose nil "context" dir 'ask)
+             (insert "Ada's draft")
+             (ghost-switch-agent "alice")
+             (ghost-switch-kb "personal")
+             (should-not (equal (ghost--clear-path) mark))
+             (should (string-match-p "alice.*personal" (ghost--header-line)))
+             (ghost-compose-send)
+             (should (equal sent (list "ada" "work" root)))
+             (with-current-buffer (ghost--buffer)
+               (ghost--select)
+               (should (equal (alist-get 'agent ghost--selection) "ada")))
+             (should (equal ghost-agent "alice"))
+             (should (equal ghost-kb "personal")))))
+      (delete-directory dir t))))
+
+(ert-deftest ghost-test-resets-view-on-workspace-change ()
+  (ghost-test--with-transcript
+   (let ((ghost-root default-directory)
+         (first `((agent . "ada") (root . ,default-directory) (runtime . "/one")))
+         (next `((agent . "ada") (root . ,temporary-file-directory) (runtime . "/two"))))
+     (ghost--activate first)
+     (setq ghost--name "Ada")
+     (ghost--event (ghost-test--snapshot
+                    (ghost-test--entry :id 1 :kind "assistant" :text "Old." :toolCalls [])))
+     (should (string-match-p "Old" (ghost-test--text)))
+     (ghost--activate next)
+     (should-not ghost--last-answer)
+     (should-not ghost--last-id)
+     (should-not ghost--name)
+     (should (equal "" (ghost-test--text)))
+     (should (equal (buffer-local-value 'default-directory (ghost--buffer))
+                    temporary-file-directory)))))
 
 (provide 'ghost-test)
 ;;; ghost-test.el ends here

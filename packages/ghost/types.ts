@@ -4,10 +4,23 @@ import type { Volume } from '@justfiles/fs'
 // The contract of `@justfiles/ghost`. Every type a caller sees is defined here; pi-ai's
 // `Models` is the one external type, and no pi-durable type crosses this boundary.
 
+// The portable files need ordinary file operations only. A shell can serve these
+// directly from a directory without indexing it or opening a sync store.
+export type MemoryVolume = Pick<
+	Volume,
+	'readFile' | 'writeFile' | 'appendFile' | 'mkdir' | 'readdir' | 'rename' | 'rm' | 'exists'
+>
+
 /** Everything the ghost needs, handed in by the shell. */
 export interface GhostDeps {
-	/** The ghost's whole world: files, memory, transcripts. */
+	/** Workspace files. Also holds legacy /.ghost when home is omitted. */
 	volume: Volume
+	/** Fixed for the life of this conversation and its state database. */
+	home?: { volume: MemoryVolume; agent: string; task: string }
+	/** Optional, independent knowledge base for this task. */
+	kb?: MemoryVolume
+	/** Serialize shared home writes across daemons on this device. */
+	withMemoryLock?: <T>(write: () => Promise<T>) => Promise<T>
 	/**
 	 * Where the harness keeps conversation state. The ghost owns every table in it: rotating
 	 * the state drops all but its own. Closed by `Ghost.close`.
@@ -27,7 +40,7 @@ export interface GhostDeps {
 	/**
 	 * Volume paths no built-in file tool or `bash` command reads or writes, each a file or a
 	 * whole directory; none by default. For a host that leaves something in the Volume the
-	 * agent must not reach. The ghost's own footprint on a Volume is `/.ghost`.
+	 * agent must not reach. The separate home and KB have their own bindings.
 	 */
 	deny?: readonly string[]
 	settings?: GhostSettings
@@ -46,7 +59,7 @@ export interface GhostSettings {
 	/** Names the day of the daily notes and the time in the prompt. Default `UTC`. */
 	timeZone?: string
 	/**
-	 * Consolidation of every shell's daily notes into core.md, once a day in `timeZone` after
+	 * Consolidation of this task's daily notes into agent memory, once a day in `timeZone` after
 	 * an ask; on unless `false`. One shell per Volume has it on.
 	 */
 	consolidate?: boolean

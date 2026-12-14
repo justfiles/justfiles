@@ -1,13 +1,14 @@
 import type { Message, Models } from '@earendil-works/pi-ai'
-import type { Volume } from '@justfiles/fs'
-import * as paths from './paths.ts'
+import type { Layout } from './paths.ts'
 import { NOTE_TAKING_PROMPT } from './prompts.ts'
 import { readText } from './sections.ts'
 import { dayInTz } from './timezone.ts'
 import { text } from './transcript.ts'
+import type { MemoryVolume as Volume } from './types.ts'
 
 interface NoteDeps {
 	volume: Volume
+	paths: Layout
 	models: Models
 	model: { provider: string; modelId: string } | undefined
 	shellId: string
@@ -15,7 +16,7 @@ interface NoteDeps {
 }
 
 /** Notes taken before entries leave the model's context, kept in this shell's daily file. */
-export function createNotes({ volume, models, model, shellId, timeZone }: NoteDeps) {
+export function createNotes({ volume, paths, models, model, shellId, timeZone }: NoteDeps) {
 	let appending: Promise<void> = Promise.resolve()
 	return { take, append }
 
@@ -27,7 +28,10 @@ export function createNotes({ volume, models, model, shellId, timeZone }: NoteDe
 		const answer = await models.complete(
 			resolved,
 			{
-				systemPrompt: NOTE_TAKING_PROMPT,
+				systemPrompt: paths.userMemory
+					? NOTE_TAKING_PROMPT +
+						'\nKeep private notes self-contained. Omit KB links, paths, and facts already recorded in the KB.'
+					: NOTE_TAKING_PROMPT,
 				messages: [{ role: 'user', content: conversation, timestamp: Date.now() }]
 			},
 			{ signal }
@@ -54,7 +58,7 @@ export function createNotes({ volume, models, model, shellId, timeZone }: NoteDe
 			return true
 		})
 		if (fresh.length === 0) return
-		await volume.mkdir(paths.DAILY_DIR, { recursive: true })
+		await volume.mkdir(paths.dailyDir, { recursive: true })
 		const separator = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
 		await volume.appendFile(path, new TextEncoder().encode(`${separator}${fresh.join('\n\n')}\n`))
 	}

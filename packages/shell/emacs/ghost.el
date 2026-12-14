@@ -10,9 +10,14 @@
 ;; `ghost watch --json'.  Starting the daemon, retrying a lost connection and
 ;; mapping the cwd to the Volume are the CLI's.
 ;;
-;; There is one conversation per shell, shared with the CLI, so the buffer is
+;; Each agent, workspace and KB selection has a conversation shared with the CLI.
+;; The buffer is
 ;; a view and the minibuffer is the input:
 ;;
+;;   `ghost-switch-agent' choose a persona, retained across projects.
+;;   `ghost-switch-kb'    choose a KB or detach it with -.
+;;   `ghost-pin-workspace' override the current project or directory.
+;;   `ghost-open-agent', `ghost-open-workspace', `ghost-open-kb' visit each.
 ;;   `ghost-ask'          ask from any buffer; with an active region, the ask
 ;;                        carries it.  With C-u, compose it in a buffer.
 ;;   `ghost-ask-insert'   the same, with the answer inserted at point.
@@ -51,6 +56,8 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+(require 'project)
 (require 'iso8601)
 (require 'seq)
 (require 'shr)
@@ -67,7 +74,7 @@
   :type 'string)
 
 (defcustom ghost-root "~/files"
-  "The root of the ghost's Volume on disk, which Volume paths are under."
+  "Current workspace for transcript paths.  Use `ghost-pin-workspace' to override."
   :type 'directory)
 
 (defcustom ghost-watch-idle-time 300
@@ -124,7 +131,7 @@ Nil keeps the line still, with only its time counting."
   "How `*ghost*' shows the agent's avatar, at the right of its header line.
 `compact' adds a small one to the status; `banner' makes a taller
 header line, with the agent's name before the status; nil shows none.
-The avatar is `.ghost/agents/main/avatar.png' under `ghost-root'; a new
+The avatar is `avatar.png' in the selected agent directory; a new
 one shows when the watch starts again."
   :type '(choice (const compact) (const banner) (const :tag "None" nil))
   :set (lambda (symbol value)
@@ -240,6 +247,177 @@ Read from `ghost-clear-file' when the watch starts.")
 (defvar ghost--last-id nil
   "The id of the newest entry `*ghost*' was drawn from; nil before one.")
 
+;;;; Selection
+
+(defcustom ghost-home (or (getenv "GHOST_HOME") "~/.ghost")
+  "Directory containing the user profile, agents and settings."
+  :type 'directory)
+
+(defcustom ghost-agent nil
+  "Selected agent ID, or nil for the shell default."
+  :type '(choice string (const nil)))
+
+(defcustom ghost-kb nil
+  "KB name, directory, \"-\" to detach, or nil for the workspace default."
+  :type '(choice string (const nil)))
+
+(defvar ghost--pinned nil)
+(defvar ghost--selection nil "Context of the current transcript.")
+(defvar ghost--selection-key nil)
+(defvar-local ghost--draft-selection nil)
+
+(defun ghost--workspace ()
+  "Resolve the source project, keeping transcript and compose buffers anchored."
+  (cond (ghost--draft-selection (alist-get 'root ghost--draft-selection))
+        ((and (derived-mode-p 'ghost-transcript-mode) ghost--selection)
+         (alist-get 'root ghost--selection))
+        (ghost--pinned ghost--pinned)
+        ((file-remote-p default-directory) (user-error "Pin a local Ghost workspace first"))
+        (t (or (when-let* ((project (project-current nil)))
+                 (project-root project))
+               default-directory))))
+
+(defun ghost--environment (&optional selection)
+  "Give every subprocess the same SELECTION, including its resolved KB."
+  (let ((process-environment (copy-sequence process-environment)))
+    (setenv "GHOST_HOME" (expand-file-name (or (alist-get 'home selection) ghost-home)))
+    (when-let* ((base (alist-get 'base selection))) (setenv "GHOST_SHELL_DIR" base))
+    (when-let* ((agent (or (alist-get 'agent selection) ghost-agent)))
+      (setenv "GHOST_AGENT" agent))
+    (when (or selection ghost-kb)
+      (setenv "GHOST_KB" (if selection (or (alist-get 'kb selection) "-") ghost-kb)))
+    (setenv "GHOST_KB_ID" (alist-get 'kbName selection))
+    (setenv "GHOST_WORKSPACE" (or (alist-get 'root selection) (expand-file-name ghost-root)))
+    process-environment))
+
+(defun ghost--resolve ()
+  "Ask the CLI for canonical paths when the selection or settings change."
+  (or ghost--draft-selection
+      (let* ((ghost-root (file-truename (ghost--workspace)))
+             (default-directory (file-name-as-directory ghost-root))
+             (process-environment (ghost--environment))
+             (settings (expand-file-name "settings.json" ghost-home))
+             (key (list ghost-root ghost-home (getenv "GHOST_AGENT") (getenv "GHOST_KB")
+                        (getenv "GHOST_SHELL_DIR") (file-attributes settings))))
+        (if (and ghost--selection (equal key ghost--selection-key))
+            ghost--selection
+          (let ((selection (ghost--parse (car (process-lines ghost-program "context")))))
+            (unless (alist-get 'runtime selection)
+              (user-error "Upgrade the ghost CLI for workspace support"))
+            (setq ghost--selection-key key)
+            selection)))))
+
+(defun ghost--activate (selection)
+  "Switch views without aborting any outstanding asks."
+  (unless (equal ghost--selection selection)
+    (let ((visible (ghost--visible-p)))
+      (setq ghost--asks 0 ghost--sending nil ghost--unseen nil)
+      (ghost--killed)
+      (ghost--seen)
+      (ghost--drop-avatar)
+      (setq ghost--selection selection
+            ghost--name nil ghost--mark nil ghost--activity-overlay nil
+            ghost-root (file-name-as-directory (alist-get 'root selection)))
+      (when-let* ((buffer (get-buffer "*ghost*")))
+        (with-current-buffer buffer
+          (setq default-directory ghost-root)
+          (let ((inhibit-read-only t)) (erase-buffer))
+          (remove-overlays)))
+      (ghost--install-lighter)
+      (when visible (ghost--ensure-watch))
+      (force-mode-line-update t))))
+
+(defun ghost--restore (selection)
+  "Return to a draft's original SELECTION without changing the user's defaults."
+  (unless (equal selection ghost--selection)
+    (setq ghost--selection-key nil)
+    (ghost--activate selection)))
+
+(defun ghost--select ()
+  "Follow the source buffer before starting a command."
+  (unless (and ghost--selection (derived-mode-p 'ghost-transcript-mode))
+    (ghost--activate (ghost--resolve))))
+
+(defun ghost--selection-label ()
+  (let-alist ghost--selection
+    (string-join (list .agent (file-name-nondirectory (directory-file-name .root))
+                       (or .kbName (and .kb (file-name-nondirectory .kb)) "no KB"))
+                 " · ")))
+
+(defun ghost--switch (symbol value)
+  "Validate VALUE for SYMBOL before switching the active view."
+  (let ((selection (cl-progv (list symbol) (list value)
+                     (let ((ghost--draft-selection nil)
+                           (ghost--selection (unless (eq symbol 'ghost--pinned)
+                                              ghost--selection)))
+                       (ghost--resolve)))))
+    (set symbol value)
+    (ghost--activate selection)
+    (message "Ghost: %s" (ghost--selection-label))))
+
+;;;###autoload
+(defun ghost-switch-agent (agent)
+  "Choose AGENT from the directories under Ghost home."
+  (interactive
+   (let ((dir (expand-file-name "agents" ghost-home)))
+     (list (completing-read "Agent: "
+                            (when (file-directory-p dir)
+                              (seq-filter (lambda (id) (file-directory-p (expand-file-name id dir)))
+                                          (directory-files dir nil "^[^.]")))))))
+  (ghost--switch 'ghost-agent agent))
+
+;;;###autoload
+(defun ghost-switch-kb (kb)
+  "Select KB by name or directory, - for none, empty for the default."
+  (interactive
+   (let* ((file (expand-file-name "settings.json" ghost-home))
+          (settings (when (file-readable-p file)
+                      (with-temp-buffer
+                        (insert-file-contents file)
+                        (json-parse-buffer :object-type 'alist))))
+          (names (mapcar (lambda (pair) (symbol-name (car pair))) (alist-get 'kbs settings))))
+     (list (completing-read "KB (name, directory, - for none, empty for default): "
+                            (cons "-" names)))))
+  (ghost--switch 'ghost-kb
+                 (cond ((string-empty-p kb) nil)
+                       ((string-match-p "/" kb) (expand-file-name kb))
+                       (t kb))))
+
+;;;###autoload
+(defun ghost-pin-workspace (dir)
+  "Pin Ghost to DIR.  With a prefix, follow projects again."
+  (interactive (list (unless current-prefix-arg (read-directory-name "Pin workspace: "))))
+  (ghost--switch 'ghost--pinned (and dir (expand-file-name dir))))
+
+;;;###autoload
+(defun ghost-open-agent ()
+  "Open the selected agent's directory in Dired."
+  (interactive)
+  (ghost--select)
+  (let-alist ghost--selection
+    (let ((dir (expand-file-name (concat "agents/" .agent) .home)))
+      (make-directory dir t)
+      (dired dir))))
+
+;;;###autoload
+(defun ghost-open-kb ()
+  "Open the active knowledge base in Dired."
+  (interactive)
+  (ghost--select)
+  (dired (or (alist-get 'kb ghost--selection) (user-error "No KB attached"))))
+
+;;;###autoload
+(defun ghost-open-workspace ()
+  "Open the working root in Dired."
+  (interactive)
+  (dired (ghost--workspace)))
+
+(defun ghost--clear-path ()
+  (if ghost--selection
+      (concat ghost-clear-file "-" (file-name-nondirectory (alist-get 'runtime ghost--selection)))
+    ghost-clear-file))
+
+
 ;;;; Asking
 
 ;;;###autoload
@@ -269,12 +447,14 @@ With COMPOSE, write the ask in a buffer instead."
 (defun ghost-abort ()
   "Stop the turn in progress."
   (interactive)
+  (ghost--select)
   (ghost--run '("abort") "aborted"))
 
 ;;;###autoload
 (defun ghost-new (handoff)
   "Start a new session that opens with HANDOFF; empty lets the ghost write it."
   (interactive (list (read-string "Handoff (empty: the ghost writes it): ")))
+  (ghost--select)
   (ghost--run (if (string-blank-p handoff)
                   '("new")
                 (list "new" (concat "--handoff=" handoff)))
@@ -283,7 +463,9 @@ With COMPOSE, write the ask in a buffer instead."
 (defun ghost--start (compose how)
   "Read an ask, in a compose buffer when COMPOSE, and send it as HOW says.
 HOW is `ask', `steer', or a function called with the answer."
-  (let* ((region (and (use-region-p) (ghost--region-context)))
+  (ghost--select)
+  (let* ((selection ghost--selection)
+         (region (and (use-region-p) (ghost--region-context)))
          (context (ghost--join (ghost-context) (cdr region)))
          (dir default-directory))
     (deactivate-mark)
@@ -293,6 +475,7 @@ HOW is `ask', `steer', or a function called with the answer."
       (let ((text (read-string (ghost--prompt (car region) how)
                                nil 'ghost-history)))
         (when (string-blank-p text) (user-error "Nothing to ask"))
+        (ghost--restore selection)
         (ghost--ask text dir how context)))))
 
 (defun ghost--prompt (label how)
@@ -394,7 +577,9 @@ Only the answer's `settled' and errors are read here: `*ghost*' draws the
 rest from the watch, which may have ended while the ask was written."
   (ghost--ensure-watch)
   (when (memq how '(ask steer)) (ghost--show))
-  (let ((default-directory (ghost--local-dir dir)))
+  (let ((default-directory (ghost--local-dir dir))
+        (selection ghost--selection)
+        (process-environment (ghost--environment ghost--selection)))
     (make-process
      :name "ghost-ask"
      :command `(,ghost-program "ask" "--json"
@@ -407,7 +592,10 @@ rest from the watch, which may have ended while the ask was written."
      :filter (lambda (proc chunk)
                (ghost--lines proc chunk
                              (lambda (line) (ghost--ask-line proc line how))))
-     :sentinel #'ghost--ask-ended))
+     :sentinel (lambda (proc event)
+                 (if (eq selection ghost--selection)
+                     (ghost--ask-ended proc event)
+                   (unless (process-live-p proc) (ghost--failed proc))))))
   (setq ghost--asks (1+ ghost--asks)
         ghost--sending t)
   (ghost--update-activity))
@@ -463,7 +651,9 @@ rest from the watch, which may have ended while the ask was written."
 
 (defun ghost--run (args done)
   "Run the CLI with ARGS, and say DONE when it succeeds."
-  (let ((buffer (generate-new-buffer " *ghost-run*")))
+  (let ((buffer (generate-new-buffer " *ghost-run*"))
+        (default-directory (ghost--local-dir nil))
+        (process-environment (ghost--environment ghost--selection)))
     (make-process
      :name "ghost" :buffer buffer :command (cons ghost-program args)
      :connection-type 'pipe :coding 'utf-8 :noquery t
@@ -481,7 +671,8 @@ rest from the watch, which may have ended while the ask was written."
 \"ghost\" when that fails.  Asked once, and again after the watch starts."
   (or ghost--name
       (setq ghost--name
-            (or (let ((default-directory (ghost--local-dir nil)))
+            (or (let ((default-directory (ghost--local-dir nil))
+                      (process-environment (ghost--environment ghost--selection)))
                   (condition-case nil
                       (car (process-lines ghost-program "name"))
                     (error nil)))
@@ -537,7 +728,9 @@ reasoning effort, over `ghost-quick-model' and `ghost-quick-effort';
   "Ask PROMPT about the region, or about a line read in the minibuffer.
 A quick ask with MODEL and EFFORT, answered in the echo area; with
 TO-GHOST, an ask to the ghost that joins PROMPT and the text."
-  (let* ((region (and (use-region-p)
+  (ghost--select)
+  (let* ((selection ghost--selection)
+         (region (and (use-region-p)
                       (buffer-substring-no-properties (region-beginning)
                                                       (region-end))))
          (default (unless region (thing-at-point 'symbol t)))
@@ -547,13 +740,17 @@ TO-GHOST, an ask to the ghost that joins PROMPT and the text."
                                  nil 'ghost-history default)))))
     (deactivate-mark)
     (when (string-empty-p text) (user-error "Nothing to ask"))
+    (ghost--restore selection)
     (if to-ghost
         (ghost--ask (ghost--join prompt text) default-directory 'ask
                     (ghost-context))
       (message "ghost: thinking…")
-      (ghost--quick text prompt
-                    (lambda (answer html) (ghost--quick-answer text answer html))
-                    model effort))))
+      (let ((name (ghost--name)))
+        (ghost--quick text prompt
+                      (lambda (answer html)
+                        (let ((ghost--name name))
+                          (ghost--quick-answer text answer html)))
+                      model effort)))))
 
 (defun ghost--quick (text system callback &optional model effort)
   "Run `ghost quick' on TEXT with the SYSTEM prompt; call CALLBACK with the answer.
@@ -561,6 +758,7 @@ CALLBACK gets the answer and, with `ghost-render-markdown', its HTML.
 MODEL and EFFORT, else `ghost-quick-model' and `ghost-quick-effort', go
 along when set."
   (let ((default-directory (ghost--local-dir default-directory))
+        (process-environment (ghost--environment ghost--selection))
         (model (or model ghost-quick-model))
         (effort (or effort ghost-quick-effort)))
     (make-process
@@ -698,10 +896,11 @@ The header line names LABEL, the region, when non-nil."
     (with-current-buffer buffer
       (if (fboundp 'markdown-mode) (markdown-mode) (text-mode))
       (ghost-compose-mode)
-      (setq ghost--compose-args (list dir how context))
+      (setq ghost--draft-selection ghost--selection
+            ghost--compose-args (list dir how context))
       (setq header-line-format
             (substitute-command-keys
-             (concat (if (eq how 'steer) "Steer the ghost" "Ask the ghost")
+             (concat (if (eq how 'steer) "Steer " "Ask ") (ghost--selection-label)
                      (when label (format " about %s" label))
                      ": \\[ghost-compose-send] sends, "
                      "\\[ghost-compose-cancel] cancels"))))
@@ -711,9 +910,11 @@ The header line names LABEL, the region, when non-nil."
   "Send the ask in this buffer."
   (interactive)
   (let ((text (string-trim (buffer-string)))
-        (args ghost--compose-args))
+        (args ghost--compose-args)
+        (selection ghost--draft-selection))
     (when (string-empty-p text) (user-error "Nothing to ask"))
     (quit-window t)
+    (ghost--restore selection)
     (apply #'ghost--ask text args)))
 
 (defun ghost-compose-cancel ()
@@ -727,12 +928,15 @@ The header line names LABEL, the region, when non-nil."
   "The ghost's part of the mode line: idle, busy, or an unseen answer.")
 (put 'ghost-mode-line 'risky-local-variable t)
 
+(defun ghost--install-lighter ()
+  (unless (listp global-mode-string)
+    (setq global-mode-string (list global-mode-string)))
+  (add-to-list 'global-mode-string 'ghost-mode-line t))
+
 (defun ghost--ensure-watch ()
   "Start the watch unless it runs."
   (unless (process-live-p ghost--watch)
-    (unless (listp global-mode-string)
-      (setq global-mode-string (list global-mode-string)))
-    (add-to-list 'global-mode-string 'ghost-mode-line t)
+    (ghost--install-lighter)
     (add-hook 'window-buffer-change-functions #'ghost--windows-changed)
     (ghost--buffer)
     ;; A new watch may follow an edit of the soul.
@@ -740,7 +944,8 @@ The header line names LABEL, the region, when non-nil."
           ghost--mark (ghost--read-mark))
     (ghost--drop-avatar)
     (setq ghost--watch
-          (let ((default-directory (ghost--local-dir nil)))
+          (let ((default-directory (ghost--local-dir nil))
+                (process-environment (ghost--environment ghost--selection)))
             (make-process
              :name "ghost-watch"
              :command `(,ghost-program "watch" "--json"
@@ -751,7 +956,8 @@ The header line names LABEL, the region, when non-nil."
              :filter (lambda (proc chunk)
                        (ghost--lines proc chunk
                                      (lambda (line)
-                                       (ghost--watch-line proc line))))
+                                       (when (eq proc ghost--watch)
+                                         (ghost--watch-line proc line)))))
              :sentinel #'ghost--watch-ended)))
     (ghost--arm-idle)))
 
@@ -776,11 +982,11 @@ The header line names LABEL, the region, when non-nil."
 
 (defun ghost--watch-ended (proc _event)
   "Start the watch PROC again when it lost a daemon it was connected to."
-  (unless (or (process-live-p proc) (process-get proc 'ghost-stopping))
-    (when (eq proc ghost--watch)
-      (setq ghost--watch nil ghost--status nil ghost--running nil)
-      (ghost--update-activity)
-      (force-mode-line-update t))
+  (unless (or (not (eq proc ghost--watch)) (process-live-p proc)
+              (process-get proc 'ghost-stopping))
+    (setq ghost--watch nil ghost--status nil ghost--running nil)
+    (ghost--update-activity)
+    (force-mode-line-update t)
     (if (process-get proc 'ghost-connected)
         ;; The daemon went away, killed or restarting after a login; the CLI
         ;; starts the next one.
@@ -829,9 +1035,11 @@ The header line names LABEL, the region, when non-nil."
 
 (defun ghost--lighter ()
   "The mode-line lighter: idle, busy, or an unseen answer."
-  (when (or ghost--watch ghost--unseen)
-    (let ((busy (alist-get 'busy ghost--status)))
-      (propertize (concat " " (ghost--name)
+  (when (or ghost--selection ghost--watch ghost--unseen)
+    (let ((avatar (and ghost--selection (eq ghost-avatar 'compact) (ghost--avatar)))
+          (busy (alist-get 'busy ghost--status)))
+      (propertize (concat " " (when avatar (propertize " " 'display avatar))
+                          (ghost--name)
                           (cond (ghost--unseen "●") (busy "…")))
                   'face (cond (ghost--unseen 'ghost-unseen) (busy 'ghost-busy))
                   'help-echo "mouse-1: show or hide *ghost*"
@@ -874,13 +1082,15 @@ The next watch starts with a snapshot, which draws a new `*ghost*'."
 (defun ghost-transcript ()
   "Show `*ghost*' in a side window, or hide it when it shows."
   (interactive)
-  (let ((windows (and (get-buffer "*ghost*")
-                      (get-buffer-window-list "*ghost*" nil t))))
-    (if (null windows)
-        (progn (ghost--ensure-watch)
-               (ghost--show))
-      (dolist (window windows) (quit-window nil window))
-      (ghost--arm-idle))))
+  (let ((previous ghost--selection))
+    (ghost--select)
+    (if (and (equal previous ghost--selection) (ghost--visible-p))
+        (progn
+          (dolist (window (get-buffer-window-list "*ghost*" nil t))
+            (quit-window nil window))
+          (ghost--arm-idle))
+      (ghost--ensure-watch)
+      (ghost--show))))
 
 (defun ghost--buffer ()
   "The `*ghost*' buffer, made when there is none."
@@ -912,10 +1122,12 @@ The window stays through `delete-other-windows', as a sidebar does."
 (defun ghost--header-line ()
   "The header line of `*ghost*': the status, and the avatar at its right.
 In `banner' mode, see `ghost-avatar', the agent's name comes first."
-  (let ((left (if (eq ghost-avatar 'banner)
-                  (concat (propertize (ghost--name) 'face 'ghost-label)
-                          "  " (ghost--status-line))
-                (ghost--status-line)))
+  (let ((left (cond (ghost--selection
+                     (concat (ghost--selection-label) " · " (ghost--status-line)))
+                    ((eq ghost-avatar 'banner)
+                     (concat (propertize (ghost--name) 'face 'ghost-label)
+                             "  " (ghost--status-line)))
+                    (t (ghost--status-line))))
         (avatar (ghost--avatar)))
     (if (null avatar)
         left
@@ -949,7 +1161,10 @@ Built once per mode, and kept until the watch starts again."
       (setq ghost--avatar
             (cons ghost-avatar
                   (ghost--avatar-image
-                   (expand-file-name ".ghost/agents/main/avatar.png" ghost-root)
+                   (if ghost--selection
+                       (let-alist ghost--selection
+                         (expand-file-name (concat "agents/" .agent "/avatar.png") .home))
+                     (expand-file-name ".ghost/agents/main/avatar.png" ghost-root))
                    (if (eq ghost-avatar 'banner) 3 1.5)))))
     (cdr ghost--avatar)))
 
@@ -1264,23 +1479,23 @@ restarts, as `ghost-clear-file' keeps it."
   (interactive "P")
   (cond (all (ghost--drop-mark))
         ((null ghost--last-id) (user-error "Nothing to clear"))
-        (t (with-temp-file ghost-clear-file
+        (t (with-temp-file (ghost--clear-path)
              (insert (format "%d\n" ghost--last-id)))))
   (ghost--stop-watch)
   (ghost--ensure-watch))
 
 (defun ghost--read-mark ()
   "The id in `ghost-clear-file'; nil when there is none."
-  (when (file-readable-p ghost-clear-file)
+  (when (file-readable-p (ghost--clear-path))
     (with-temp-buffer
-      (insert-file-contents ghost-clear-file)
+      (insert-file-contents (ghost--clear-path))
       (let ((id (ignore-errors (read (current-buffer)))))
         (and (integerp id) id)))))
 
 (defun ghost--drop-mark ()
   "Show every entry again, from the next snapshot on."
   (setq ghost--mark nil)
-  (when (file-exists-p ghost-clear-file) (delete-file ghost-clear-file)))
+  (when (file-exists-p (ghost--clear-path)) (delete-file (ghost--clear-path))))
 
 (defun ghost--drop-stale-mark (entries)
   "Drop the mark when ENTRIES are all older than it: the log was replaced.

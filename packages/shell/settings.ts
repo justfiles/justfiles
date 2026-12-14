@@ -4,6 +4,10 @@ import { join, resolve } from 'node:path'
 
 /** `settings.json` in the shell directory. Every key is optional; there may be no file at all. */
 export interface Settings {
+	agent?: string
+	kb?: string
+	kbs?: Record<string, string>
+	workspaces?: Record<string, string>
 	/** A model id on the provider in use; every one is on `openai`. */
 	model?: string
 	/** `false` in every shell but one on the same Volume: one shell consolidates the notes. */

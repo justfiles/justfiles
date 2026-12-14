@@ -53,6 +53,13 @@ describe('rulesFile', () => {
 		expect(rulesFile('/Users/me/ws/', has('/Users/me/ws/AGENTS.md'))).toBe('/Users/me/ws/AGENTS.md')
 	})
 
+	it('stops at the workspace boundary', () => {
+		expect(rulesFile('/work/app/src', has('/work/AGENTS.md'), '/work/app')).toBeUndefined()
+		expect(rulesFile('/work/app/src', has('/work/app/AGENTS.md'), '/work/app')).toBe(
+			'/work/app/AGENTS.md'
+		)
+	})
+
 	it('is undefined when no directory up to the root has one', () => {
 		expect(rulesFile('/Users/me', has('/Users/me/ws/AGENTS.md'))).toBeUndefined()
 		expect(rulesFile('/', has())).toBeUndefined()

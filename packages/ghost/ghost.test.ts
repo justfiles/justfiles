@@ -2028,3 +2028,128 @@ describe('a new session each day', () => {
 		)
 	})
 })
+
+describe('independent agent home, workspace and KB', () => {
+	const start = async (home: Volume, agent: string, task: string, kb?: Volume) => {
+		const world = volume(memStore())
+		const ghost = await openGhost({
+			...depsOn(await openNodeSqliteState(':memory:'), world),
+			home: { volume: home, agent, task },
+			kb
+		})
+		open.push(ghost)
+		return { ghost, world }
+	}
+	it('shares user facts, keeps private lessons per agent and recent notes per task', async () => {
+		const home = volume(memStore())
+		await put(home, '/agents/ada/soul.md', '---\nagent_name: Ada\n---\nPrivate soul')
+		await put(home, '/agents/ada/core.md', 'Private lesson')
+		await put(home, '/user/profile.md', 'Shared profile')
+		await put(home, '/skills/general.md', '---\nname: general\n---\nshared skill')
+		await put(home, '/agents/ada/skills/special.md', '---\nname: special\n---\nprivate skill')
+		expect(await agentName(home, 'ada')).toBe('Ada')
+		const { ghost, world } = await start(home, 'ada', 'work')
+		faux.setResponses([
+			...calls(
+				['remember', { text: 'Private task' }],
+				['rememberUser', { text: 'Shared fact' }],
+				['write', { path: '/file', content: 'workspace only' }]
+			),
+			fauxAssistantMessage('ok')
+		])
+		await ghost.ask('work', { id: 'a' })
+		expect(dec(await world.readFile('/file'))).toBe('workspace only')
+		expect(await world.exists('/.ghost')).toBe(false)
+		expect(await home.exists('/file')).toBe(false)
+		const prompts = capturePrompts()
+		await ghost.ask('again', { id: 'b' })
+		const other = await start(home, 'ada', 'personal')
+		const personal = capturePrompts()
+		await other.ghost.ask('personal', { id: 'c' })
+		const alice = await start(home, 'alice', 'work')
+		const review = capturePrompts()
+		await alice.ghost.ask('review', { id: 'd' })
+		prompts.push(...personal, ...review)
+		expect(prompts).toHaveLength(3)
+		for (const prompt of prompts) {
+			expect(prompt).toContain('Shared profile')
+			expect(prompt).toContain('Shared fact')
+			expect(prompt).toContain('/skills/general.md')
+		}
+		expect(prompts[0]).toContain('Private task')
+		expect(prompts[1]).not.toContain('Private task')
+		expect(prompts[1]).toContain('Private lesson')
+		expect(prompts[1]).toContain('Private soul')
+		expect(prompts[1]).toContain('/agents/ada/skills/special.md')
+		expect(prompts[2]).not.toMatch(/Private|special.md/)
+	})
+	it('retains history but retires promoted notes only after a KB write succeeds', async () => {
+		const home = volume(memStore()),
+			kb = volume(memStore())
+		const { ghost } = await start(home, 'ada', 'work', kb)
+		const text = 'The team chose SQLite.'
+		const fact = { path: 'db.md', text, source: 'Decision 12' }
+		await put(home, '/agents/ada/core.md', `- Lesson\n- ${text}`)
+		faux.setResponses([
+			...calls(['remember', { text }], ['recordFact', { ...fact, path: '../lost.md' }]),
+			fauxAssistantMessage('done')
+		])
+		await ghost.ask('first', { id: 'first' })
+		expect(toolResults(ghost).at(-1)?.isError).toBe(true)
+		const daily = `/agents/ada/daily/work/${today()}.test.md`
+		expect(dec(await home.readFile(daily))).toContain(text)
+		expect(dec(await home.readFile('/agents/ada/core.md'))).toContain(text)
+		faux.setResponses([
+			...calls(
+				['recordFact', fact],
+				['recordFact', fact],
+				['recall', { scope: 'kb', path: '/db.md' }]
+			),
+			fauxAssistantMessage('done')
+		])
+		await ghost.ask('second', { id: 'second' })
+		expect(toolResults(ghost).at(-1)?.text).toContain('Decision 12')
+		expect(dec(await kb.readFile('/db.md'))).toBe(
+			'- The team chose SQLite. (source: Decision 12)\n'
+		)
+		expect(dec(await home.readFile(daily))).toContain(text)
+		expect(dec(await home.readFile('/agents/ada/core.md'))).toBe('- Lesson')
+		const prompts = capturePrompts()
+		await ghost.ask('third', { id: 'third' })
+		expect(prompts[0]).not.toContain(text)
+		expect(prompts[0]).not.toContain('Decision 12')
+	})
+	it('keeps user-authored profile text intact when condensing a full shared core', async () => {
+		const home = volume(memStore())
+		await put(home, '/user/profile.md', 'Hand written')
+		await put(home, '/user/core.md', 'Earlier preference. '.repeat(1200))
+		const { ghost } = await start(home, 'ada', 'work')
+		faux.setResponses([
+			...calls(['rememberUser', { text: 'New preference' }]),
+			fauxAssistantMessage('- Earlier preference'),
+			fauxAssistantMessage('ok')
+		])
+		await ghost.ask('remember', { id: 'one' })
+		expect(dec(await home.readFile('/user/core.md'))).toBe(
+			'- Earlier preference\n- New preference\n'
+		)
+		expect(dec(await home.readFile('/user/profile.md'))).toBe('Hand written')
+	})
+	it('caps manually edited files without rewriting them', async () => {
+		const home = volume(memStore())
+		const body = `${'中文🙂 <|endoftext|> '.repeat(2000)}secret tail`
+		await put(home, '/agents/ada/soul.md', body)
+		const { ghost } = await start(home, 'ada', 'work')
+		const prompts = capturePrompts()
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			await ghost.ask('ok', { id: 'a' })
+			expect(prompts[0]).toContain('Section truncated')
+			expect(prompts[0]).not.toContain('secret tail')
+			expect(warn).toHaveBeenCalled()
+			expect(dec(await home.readFile('/agents/ada/soul.md'))).toBe(body)
+		} finally {
+			warn.mockRestore()
+		}
+	})
+})

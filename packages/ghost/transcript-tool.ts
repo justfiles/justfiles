@@ -1,9 +1,8 @@
-import type { Volume } from '@justfiles/fs'
 import { type MirroredEntry, parseLines } from './mirror.ts'
-import * as paths from './paths.ts'
+import type { Layout } from './paths.ts'
 import { names, readText } from './sections.ts'
 import { formatInTimezone } from './timezone.ts'
-import type { Tool } from './types.ts'
+import type { Tool, MemoryVolume as Volume } from './types.ts'
 
 /** Of the matches, the newest this many are shown. */
 const SEARCH_LIMIT = 30
@@ -22,10 +21,10 @@ interface Params {
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 
 /** Every shell's mirrored transcript, searched and shown as text with times in `timeZone`. */
-export function transcriptTool(volume: Volume, timeZone: string): Tool<Params> {
+export function transcriptTool(volume: Volume, paths: Layout, timeZone: string): Tool<Params> {
 	return {
 		name: 'transcript',
-		description: `Read the conversations of every shell, this one included, from their mirrored transcripts under ${paths.transcriptsDir()}.
+		description: `Read the conversations of every shell, this one included, from their mirrored transcripts under ${paths.transcriptsDir}.
 - search: the newest ${SEARCH_LIMIT} entries holding every word of \`query\`, oldest first, optionally only from \`shell\` and from \`since\` (YYYY-MM-DD) on.
 - show: one shell's day (\`shell\`, \`date\` YYYY-MM-DD), optionally a \`range\` of entry numbers as search and show print them, "12" or "12-30".
 Each tool call is one line, its name and the start of its input; what a tool returned is not kept.`,
@@ -57,7 +56,7 @@ Each tool call is one line, its name and the start of its input; what a tool ret
 			throw new Error(`since is not YYYY-MM-DD: ${since}`)
 		const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
 		const matches: { shell: string; day: string; n: number; entry: MirroredEntry }[] = []
-		const shells = shell === undefined ? await names(volume, paths.transcriptsDir()) : [shell]
+		const shells = shell === undefined ? await names(volume, paths.transcriptsDir) : [shell]
 		for (const id of shells)
 			for (const file of await names(volume, paths.shellTranscripts(id))) {
 				const day = file.slice(0, -'.jsonl'.length)

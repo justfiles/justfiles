@@ -33,11 +33,12 @@ export function devicePath(path: string, root: string): string {
  */
 export function rulesFile(
 	dir: string,
-	exists: (path: string) => boolean = existsSync
+	exists: (path: string) => boolean = existsSync,
+	root?: string
 ): string | undefined {
 	for (let at = resolve(dir); ; at = dirname(at)) {
 		const file = join(at, 'AGENTS.md')
 		if (exists(file)) return file
-		if (dirname(at) === at) return undefined
+		if (at === root || dirname(at) === at) return undefined
 	}
 }

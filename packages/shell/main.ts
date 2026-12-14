@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
@@ -15,8 +16,10 @@ import { openGhost, type ShellRecord } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
 import { volumeCredentials } from './credentials.ts'
 import { type Login, serve } from './daemon.ts'
-import { shellDir, socketPath } from './paths.ts'
+import { files } from './files.ts'
+import { socketPath, volumeCwd } from './paths.ts'
 import { createQuick } from './quick.ts'
+import type { Selection } from './selection.ts'
 import { readSettings, volumeRoot } from './settings.ts'
 import { bashTool } from './tools/bash.ts'
 import { loadCustomTools, withCustomTools } from './tools/custom.ts'
@@ -28,28 +31,49 @@ import { openTool } from './tools/open.ts'
 registerBunOAuthFlows()
 
 /** Run the daemon until it goes idle. Returns at once when another daemon holds the lock. */
-export async function main(): Promise<void> {
-	const dir = shellDir()
+export async function main({
+	base,
+	home,
+	agent,
+	root,
+	kb,
+	task,
+	runtime: dir
+}: Selection): Promise<void> {
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const release = lock(join(dir, 'lock'))
 	if (release === undefined) return
 	try {
 		const path = await loginPath()
 		if (path !== undefined) process.env.PATH = path
-		const shell = await shellRecord(join(dir, 'shell.json'))
-		const settings = readSettings(dir)
+		await mkdir(home, { recursive: true, mode: 0o700 })
+		const shell = await exclusive(join(base, 'identity.lock'))(() =>
+			shellRecord(join(base, 'shell.json'))
+		)
+		const settings = { ...readSettings(base), ...readSettings(home) }
 		const {
 			model: modelId = DEFAULT_MODEL,
 			consolidate,
 			timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 			dayBoundary
 		} = settings
-		// The credentials live in the Volume's private mount, which the ghost's Volume leaves
-		// unbound: the agent's files never include them.
-		const privateRoot = join(volumeRoot(settings), 'private')
-		await mkdir(privateRoot, { recursive: true, mode: 0o700 })
+		// Reuse existing sign-ins without moving or copying any credentials.
+		const legacy = join(volumeRoot(readSettings(base)), 'private')
+		const storage = existsSync(join(legacy, 'ghost', 'credentials.json'))
+			? legacy
+			: join(base, 'private')
+		await mkdir(storage, { recursive: true, mode: 0o700 })
+		const privateRoot = await realpath(storage)
+		if ([home, root, kb].some((p) => p && (p === privateRoot || p.startsWith(`${privateRoot}/`))))
+			throw new Error('Cannot use credential storage as a root')
+		const homeFiles = files(home, privateRoot)
+		await homeFiles.mkdir(`/agents/${agent}`, { recursive: true })
 		const models = createModels({
-			credentials: volumeCredentials(volume(fsStore(privateRoot)), '/ghost/credentials.json')
+			credentials: volumeCredentials(
+				files(privateRoot),
+				'/ghost/credentials.json',
+				exclusive(join(base, 'credentials.lock'))
+			)
 		})
 		models.setProvider(openaiProvider())
 		models.setProvider(openaiCodexProvider())
@@ -60,22 +84,25 @@ export async function main(): Promise<void> {
 				`${provider} has no model ${modelId}; settings.json can name ${offered.join(', ')}`
 			)
 		}
-		// Resolved, so that `bash` sees the same paths `pwd` prints.
-		const root = await realpath(volumeRoot(settings))
+		const denied = volumeCwd(privateRoot, root)
 		const ghost = await openGhost({
 			volume: volume(
 				fsStore(root, {
-					mounts: ['private'],
-					warn: (message) => console.warn(`volume: ${message}`)
+					mounts: denied === '/private' ? ['private'] : [],
+					warn: (message) => console.warn(message)
 				})
 			),
+			deny: denied === '/' ? [] : [denied],
+			home: { volume: homeFiles, agent, task },
+			kb: kb ? files(kb, privateRoot) : undefined,
+			withMemoryLock: exclusive(join(base, 'memory.lock')),
 			state: await openNodeSqliteState(join(dir, 'state.sqlite')),
 			models,
 			shell,
 			// The user's own tools, from `tools/` beside settings.json, take the place of these by name.
 			tools: withCustomTools(
-				[bashTool({ root, denied: await realpath(privateRoot) }), emacsTool(root), openTool(root)],
-				await loadCustomTools(join(dir, 'tools'), { root })
+				[bashTool({ root, denied: privateRoot }), emacsTool(root), openTool(root)],
+				await loadCustomTools(join(base, 'tools'), { root, kb, agent, home })
 			),
 			settings: { model: { provider, modelId }, consolidate, timeZone, dayBoundary }
 		})
@@ -183,5 +210,23 @@ async function readJson<T>(path: string): Promise<T | undefined> {
 		return JSON.parse(await readFile(path, 'utf8'))
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+	}
+}
+
+/** Queue within the process before taking the cross-process SQLite lock. */
+function exclusive(path: string) {
+	let last: Promise<unknown> = Promise.resolve()
+	return <T>(fn: () => Promise<T>): Promise<T> => {
+		const next = last.then(async () => {
+			const release = lock(path)
+			if (!release) throw new Error('Shared file busy, retry')
+			try {
+				return await fn()
+			} finally {
+				release()
+			}
+		})
+		last = next.catch(() => {})
+		return next
 	}
 }

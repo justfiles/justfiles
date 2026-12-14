@@ -1,10 +1,9 @@
 import type { EntryRecord } from '@earendil-works/pi-durable'
-import type { Volume } from '@justfiles/fs'
-import * as paths from './paths.ts'
+import type { Layout } from './paths.ts'
 import { names, readText } from './sections.ts'
 import { dayInTz } from './timezone.ts'
 import { toEntry } from './transcript.ts'
-import type { ShellRecord, TranscriptEntry } from './types.ts'
+import type { ShellRecord, TranscriptEntry, MemoryVolume as Volume } from './types.ts'
 
 /**
  * One line of a mirrored transcript: an entry and when it was said, as an ISO time. The
@@ -29,6 +28,7 @@ const INPUT_LIMIT = 120
 
 interface MirrorDeps {
 	volume: Volume
+	paths: Layout
 	shellId: string
 	timeZone: string
 	/** The conversation's entries after `id`, or all of them, oldest first. */
@@ -42,7 +42,7 @@ interface MirrorDeps {
  * newest entry. That is read back at open, and a reopened ghost carries on from it. `sync` runs one pass at a time; calls during a pass
  * share the one queued after it.
  */
-export function createMirror({ volume, shellId, timeZone, scan }: MirrorDeps) {
+export function createMirror({ volume, paths, shellId, timeZone, scan }: MirrorDeps) {
 	const dir = paths.shellTranscripts(shellId)
 	// Read from the files by the first pass; passes run one at a time.
 	let loaded = false
@@ -165,10 +165,11 @@ function digest({
 /** Write this shell's record: who it is, the tools it has, and now as when it was last seen. */
 export async function writeShellRecord(
 	volume: Volume,
+	paths: Layout,
 	shell: ShellRecord,
 	capabilities: readonly string[]
 ): Promise<void> {
-	await volume.mkdir(paths.shellsDir(), { recursive: true })
+	await volume.mkdir(paths.shellsDir, { recursive: true })
 	const record = { ...shell, capabilities, lastSeen: new Date().toISOString() }
 	await volume.writeFile(
 		paths.shellFile(shell.id),
