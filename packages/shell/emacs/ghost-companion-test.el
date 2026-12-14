@@ -1628,6 +1628,21 @@ Return the batch, once its outcome is taken."
           (should-not ghost-companion-test--messages)
           (should (= (hash-table-count ghost-companion--files) 0)))))))
 
+(ert-deftest ghost-companion-test-knows-the-first-reset-of-an-empty-transcript ()
+  (ghost-companion-test--with
+    ;; The watch showed a transcript without an entry before the summon.
+    (ghost-companion-mode -1)
+    (ghost--event (ghost-test--snapshot))
+    (should-not ghost--last-id)
+    (with-current-buffer source
+      (ghost-companion-mode 1)
+      (ghost-companion-test--type 0 "one ")
+      (funcall ghost-companion-test--emit root "before")
+      (ghost--event (ghost-test--snapshot (ghost-test--entry :id 1 :kind "reset")))
+      (should-not ghost-companion--events)
+      (should-not ghost-companion--eligible)
+      (should (= (hash-table-count ghost-companion--files) 0)))))
+
 (ert-deftest ghost-companion-test-a-look-sends-what-is-pending-now ()
   (ghost-companion-test--with
     (setq ghost-companion-sources '((buffer-edit . context) (test . context)))

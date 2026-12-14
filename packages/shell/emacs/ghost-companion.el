@@ -147,7 +147,7 @@ longer that table.")
   "What the first diff of a file is since: \"summon\", or a reset.")
 
 (defvar ghost-companion--seen nil
-  "The id of the newest entry `*ghost*' had when collecting began.
+  "The id of the newest entry `*ghost*' had when collecting began, 0 for none.
 A reset after it is one since.  Nil until a snapshot shows the entries.")
 
 (defvar ghost-companion--origin nil
@@ -249,7 +249,9 @@ A batch in flight stays with the conversation it was sent to."
         ghost-companion--origin nil
         ghost-companion--files (make-hash-table :test #'equal)
         ghost-companion--since since
-        ghost-companion--seen ghost--last-id))
+        ;; A watch that has its snapshot may show a transcript without an
+        ;; entry.
+        ghost-companion--seen (or ghost--last-id (and ghost--status 0))))
 
 (defun ghost-companion--summoned-p ()
   "Non-nil while the companion is summoned."

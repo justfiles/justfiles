@@ -312,7 +312,9 @@ nothing else is listed, so nothing is sent without a look.
     noticed, and a batch that is made, whether held, out or to be sent
     again, is not judged again. An event of a source of your own is
     placed by its ORIGIN alone: an agent or KB set for the buffer that
-    reports it is not looked at, as it is for an edit or a look.
+    reports it is not looked at. For an edited file it is, when the
+    file is first followed and, while its buffer is open, as the batch
+    is made; a look checks it each time.
   - *The ghost is not said to have seen what it did not.* A baseline
     moves only when the ghost remarked on, or stayed silent to, a batch
     with the file's change in it. The one change that counts as seen in
