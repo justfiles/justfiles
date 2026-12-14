@@ -224,6 +224,13 @@ Return the look's process."
         (should-not ghost-companion--process)
         (should-not (file-exists-p (expand-file-name "observe.in" bin)))
         (ghost-companion-mode 1)
+        ;; Dismissed by a hook as the watch makes `*ghost*': nothing is sent.
+        (kill-buffer "*ghost*")
+        (let ((ghost-transcript-mode-hook (list (lambda () (ghost-companion-mode -1)))))
+          (should-error (ghost-companion-look) :type 'user-error))
+        (should-not ghost-companion--process)
+        (should-not (file-exists-p (expand-file-name "observe.in" bin)))
+        (ghost-companion-mode 1)
         ;; A region too long for a look is cut at a line, and says so.
         (goto-char (point-max))
         (dotimes (_ 400) (insert (make-string 79 ?x) "\n"))

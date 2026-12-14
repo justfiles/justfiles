@@ -92,10 +92,6 @@ remark on it in `*ghost*', or stay silent."
           (text (ghost-companion--batch))
           (dir (ghost--local-dir (file-name-directory (buffer-file-name)))))
       (deactivate-mark)
-      ;; Hooks ran meanwhile, of `ghost-context' and the mark; one may
-      ;; have dismissed the companion or switched the selection.
-      (unless (eq session ghost-companion--session)
-        (user-error "The ghost companion was dismissed; nothing was sent"))
       (ghost-companion--send session text dir))))
 
 (defun ghost-companion--source-p ()
@@ -161,10 +157,15 @@ The remark is an ordinary answer: one the watch brings live while
 `*ghost*' is hidden is marked unseen; one already written when a watch
 it started connects is in its snapshot, unmarked, as any answer there."
   (condition-case err
-      (progn
-        (ghost--ensure-watch)
-        (ghost-companion--observe session text dir))
-    (file-error (ghost-companion--unavailable err))))
+      (ghost--ensure-watch)
+    (file-error (ghost-companion--unavailable err) (setq session nil)))
+  ;; Hooks ran since the look was checked, of `ghost-context', the mark
+  ;; and a new `*ghost*'; one may have dismissed the companion or
+  ;; switched the selection.
+  (cond ((null session))
+        ((not (eq session ghost-companion--session))
+         (user-error "The ghost companion was dismissed; nothing was sent"))
+        (t (ghost-companion--observe session text dir))))
 
 (defun ghost-companion--observe (session text dir)
   "Send TEXT with `ghost observe' from DIR in the selection of SESSION."
