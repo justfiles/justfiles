@@ -219,9 +219,6 @@ one shows when the watch starts again."
 (defvar ghost--answering nil
   "Non-nil while the entries coming in answer an ask.")
 
-(defvar ghost--answers 0
-  "How many answers the watch brought live, `*ghost*' shown or hidden.")
-
 (defvar ghost--last-answer nil
   "The text of the newest answer, for `ghost-copy-answer'.")
 
@@ -271,6 +268,10 @@ Read from `ghost-clear-file' when the watch starts.")
 
 (defvar ghost--last-id nil
   "The id of the newest entry `*ghost*' was drawn from; nil before one.")
+
+(defvar ghost--seen-id nil
+  "The id of the newest entry drawn while `*ghost*' showed; nil before one.
+Entries up to it have been in view.")
 
 ;;;; Selection
 
@@ -1142,6 +1143,7 @@ The header line names LABEL, the region, when non-nil."
 
 (defun ghost--seen ()
   "Clear the unseen mark, and stop counting idle time."
+  (setq ghost--seen-id ghost--last-id)
   (when ghost--unseen
     (setq ghost--unseen nil)
     (force-mode-line-update t))
@@ -1209,7 +1211,7 @@ The next watch starts with a snapshot, which draws a new `*ghost*'."
   (ghost--stop-watch)
   (when ghost--partial (set-marker ghost--partial nil))
   (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
-        ghost--last-id nil ghost--turn nil)
+        ghost--last-id nil ghost--seen-id nil ghost--turn nil)
   (clrhash ghost--calls))
 
 ;;;###autoload
@@ -1536,6 +1538,7 @@ nothing to show until its remark."
        (unless (ghost--visible-p) (ghost--arm-idle)))
       ("error" (message "ghost: %s" .message)))
     (when (ghost--working-p) (setq ghost--sending nil)))
+  (when (ghost--visible-p) (setq ghost--seen-id ghost--last-id))
   (ghost--update-activity)
   (force-mode-line-update t))
 
@@ -1548,16 +1551,14 @@ nothing to show until its remark."
   (setq ghost--status status))
 
 (defun ghost--arrived (entry)
-  "Count ENTRY if it is an answer, and mark it if it is hidden.
-A hidden answer goes to `ghost-notify-functions' too."
-  (let-alist entry
-    (when (and (equal .kind "assistant")
-               (or (not (string-empty-p .text)) .error))
-      (setq ghost--answers (1+ ghost--answers))
-      (unless (ghost--visible-p)
+  "Mark ENTRY and pass it to `ghost-notify-functions' if it is a hidden answer."
+  (unless (ghost--visible-p)
+    (let-alist entry
+      (when (and (equal .kind "assistant")
+                 (or (not (string-empty-p .text)) .error))
         (setq ghost--unseen t)
-        (run-hook-with-args 'ghost-notify-functions entry))))
-  (unless (ghost--visible-p) (ghost--arm-idle)))
+        (run-hook-with-args 'ghost-notify-functions entry)))
+    (ghost--arm-idle)))
 
 (defun ghost--write (fn)
   "Call FN in `*ghost*', writable; windows that showed its end follow it."

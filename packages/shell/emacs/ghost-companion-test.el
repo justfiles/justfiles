@@ -282,9 +282,8 @@ Return the look's process."
         (ghost-companion-test--wait
          (ghost-companion-test--look :reply reply :exit exit :stderr stderr))
         (should-not ghost-companion--process)
-        ;; A hidden remark is marked unseen, even if the watch missed it live.
-        (should (eq ghost--unseen (null said)))
-        (setq ghost--unseen nil)
+        ;; Nothing was drawn, so nothing is unseen.
+        (should-not ghost--unseen)
         (if said
             (progn (should (= (length ghost-companion-test--messages) 1))
                    (should (string-match-p (concat "\\`" said "\\'")
@@ -405,6 +404,32 @@ Return the look's process."
           (ghost-ask))
         (should (equal asked (list "Why?" 'ask (car ghost-companion--session))))
         (should ghost-companion-mode)))))
+
+(ert-deftest ghost-companion-test-marks-a-remark-only-the-snapshot-brought ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (let ((remark "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"remark\",\"text\":\"Try x.\"}")
+            (snapshot (ghost-test--snapshot
+                       (ghost-test--entry :id 1 :kind "assistant" :text "Try x."
+                                          :toolCalls []))))
+        ;; The watch started after the remark, hidden: its snapshot marks nothing.
+        (let ((proc (ghost-companion-test--look :reply remark :wait (expand-file-name "one" bin))))
+          (ghost--event snapshot)
+          (should-not ghost--unseen)
+          (write-region "" nil (expand-file-name "one" bin))
+          (ghost-companion-test--wait proc)
+          (should ghost--unseen))
+        ;; Drawn while `*ghost*' showed, then hidden: it was read.
+        (ghost--seen)
+        (let ((proc (ghost-companion-test--look :reply remark :wait (expand-file-name "two" bin))))
+          (ghost--show)
+          (ghost--event (ghost-test--snapshot
+                         (ghost-test--entry :id 1 :kind "assistant" :text "Try x." :toolCalls [])
+                         (ghost-test--entry :id 2 :kind "assistant" :text "Try y." :toolCalls [])))
+          (delete-window (get-buffer-window "*ghost*"))
+          (write-region "" nil (expand-file-name "two" bin))
+          (ghost-companion-test--wait proc)
+          (should-not ghost--unseen))))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

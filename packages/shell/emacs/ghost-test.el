@@ -25,7 +25,7 @@
          (ghost--calls (make-hash-table :test #'equal))
          (ghost--sending nil) (ghost--running nil) (ghost--activity nil)
          (ghost--activity-overlay nil) (ghost--activity-timer nil) (ghost--turn nil)
-         (ghost--mark nil) (ghost--last-id nil)
+         (ghost--mark nil) (ghost--last-id nil) (ghost--seen-id nil)
          (ghost-clear-file (make-temp-name
                             (expand-file-name "ghost-clear" temporary-file-directory))))
      (when (get-buffer "*ghost*") (kill-buffer "*ghost*"))

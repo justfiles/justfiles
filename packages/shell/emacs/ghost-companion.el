@@ -172,7 +172,6 @@ It runs from the directory of the current buffer's file."
                   nil))))
     (when proc
       (process-put proc 'ghost-companion session)
-      (process-put proc 'ghost-answers ghost--answers)
       (setq ghost-companion--process proc)
       (process-send-string proc text)
       (process-send-eof proc)
@@ -201,11 +200,11 @@ hidden one gets the unseen mark."
     (pcase .type
       ("observed"
        (pcase .status
-         ;; Shown by the watch.  When no answer came live meanwhile, it
-         ;; came only in the snapshot of a watch that started after it,
-         ;; which marks nothing: mark it here.
-         ("remark" (unless (or (ghost--visible-p)
-                               (/= ghost--answers (process-get proc 'ghost-answers)))
+         ;; Shown by the watch, which marks it when it comes live while
+         ;; `*ghost*' is hidden, but not when it comes in the snapshot of
+         ;; a watch that started after it: mark what was drawn unseen.
+         ("remark" (when (and (not (ghost--visible-p)) ghost--last-id
+                              (> ghost--last-id (or ghost--seen-id -1)))
                      (setq ghost--unseen t)
                      (force-mode-line-update t)))
          ("silent" (message "ghost: looked, nothing to say"))
