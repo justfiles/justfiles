@@ -2664,6 +2664,54 @@ describe('observations', () => {
 		expect(users).toEqual([])
 	})
 
+	it('starts no rotation when it turns an observation away, so the next is turned away at once', async () => {
+		const path = join(dir, 'state.sqlite')
+		let release!: () => void
+		const held = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		faux.setResponses([
+			async () => {
+				await held
+				return fauxAssistantMessage('Paris')
+			}
+		])
+		const ghost = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
+		const asked = ghost.ask('Capital of France?', { id: 'a' })
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.busy).toBe(true))
+
+		expect(await ghost.observe('saved a.c', { id: 'o1' })).toMatchObject({ status: 'busy' })
+		const late = new Promise((resolve) => setTimeout(() => resolve('waited'), 1000))
+		expect(await Promise.race([ghost.observe('saved a.c', { id: 'o2' }), late])).toMatchObject({
+			status: 'busy'
+		})
+		release()
+		expect(await asked).toMatchObject({ status: 'done', text: 'Paris' })
+	})
+
+	it('carries the latest asks over a rotation however many observations followed', async () => {
+		const path = join(dir, 'state.sqlite')
+		const observations = 51
+		faux.setResponses([
+			fauxAssistantMessage('Paris'),
+			...Array.from({ length: observations }, () => silence())
+		])
+		const first = await openOn(path)
+		await first.ask('Capital of France?', { id: 'a' })
+		for (let i = 0; i < observations; i++) await first.observe('saved a.c', { id: `o${i}` })
+		await first.close()
+
+		faux.setResponses([fauxAssistantMessage('- Watched a lot.')])
+		const rotated = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
+		await vi.waitFor(() => expect(snapshotOf(rotated).transcript.entries).toEqual([]))
+		expect(await rotated.ask('Capital of France?', { id: 'a' })).toEqual({
+			id: 'a',
+			status: 'done',
+			text: 'Paris'
+		})
+		expect(faux.state.callCount).toBe(observations + 2)
+	})
+
 	it('finishes an observation cut off by close, and still shows only the remark', async () => {
 		const path = join(dir, 'state.sqlite')
 		let started!: () => void

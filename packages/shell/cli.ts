@@ -31,6 +31,21 @@ const RETRIES = 3
 /** The exit status of an observation turned away because the ghost was busy. */
 const BUSY = 3
 
+const OPTIONS = {
+	agent: { type: 'string' },
+	workspace: { type: 'string' },
+	kb: { type: 'string' },
+	json: { type: 'boolean' },
+	html: { type: 'boolean' },
+	steer: { type: 'boolean' },
+	system: { type: 'string' },
+	model: { type: 'string' },
+	effort: { type: 'string' },
+	handoff: { type: 'string' },
+	context: { type: 'string' },
+	device: { type: 'boolean' }
+} as const
+
 async function run(argv: string[]): Promise<number> {
 	const {
 		values,
@@ -38,20 +53,7 @@ async function run(argv: string[]): Promise<number> {
 	} = parseArgs({
 		args: argv,
 		allowPositionals: true,
-		options: {
-			agent: { type: 'string' },
-			workspace: { type: 'string' },
-			kb: { type: 'string' },
-			json: { type: 'boolean' },
-			html: { type: 'boolean' },
-			steer: { type: 'boolean' },
-			system: { type: 'string' },
-			model: { type: 'string' },
-			effort: { type: 'string' },
-			handoff: { type: 'string' },
-			context: { type: 'string' },
-			device: { type: 'boolean' }
-		}
+		options: OPTIONS
 	})
 	const selected = selection(values)
 	const { runtime: dir, home, agent, root } = selected
@@ -355,12 +357,26 @@ function printer({ echo }: { echo: boolean }) {
 	}
 }
 
-run(process.argv.slice(2)).then(
+/** Whether `argv` asks for `observe --json`, whose every outcome is one line of JSON. */
+function observesInJson(argv: string[]): boolean {
+	const { values, positionals } = parseArgs({
+		args: argv,
+		allowPositionals: true,
+		strict: false,
+		options: OPTIONS
+	})
+	return positionals[0] === 'observe' && values.json === true
+}
+
+const argv = process.argv.slice(2)
+run(argv).then(
 	(code) => {
 		process.exitCode = code
 	},
 	(error: unknown) => {
-		console.error(`ghost: ${error instanceof Error ? error.message : String(error)}`)
+		const message = error instanceof Error ? error.message : String(error)
+		if (observesInJson(argv)) json({ type: 'error', message })
+		else console.error(`ghost: ${message}`)
 		process.exitCode = 1
 	}
 )

@@ -227,8 +227,10 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 				if (observed !== undefined && Object.hasOwn(observed, opts.id))
 					return Promise.resolve(observed[opts.id] as Observed)
 				return ghost.observe(batch, opts)
-			}).finally(() => {
-				check()
+			}).then((observed) => {
+				// Turned away, it added nothing; a rotation now would hold up the very turn it waited on.
+				if (observed.status !== 'busy') check()
+				return observed
 			})
 		},
 		// Not held back by a rotation, which waits for the very calls an abort ends.
@@ -784,7 +786,7 @@ function named(id: string, kind: string): Error {
 /** The entry kinds after which entries answer something else: an input, or a reset that ends a run. */
 const BOUNDARIES = [ASK, OBSERVE, 'pi.user', 'pi.reset']
 
-/** How many of a generation's latest asks and observations a rotation carries over. */
+/** How many of a generation's latest asks, and apart from them observations, a rotation carries over. */
 const ASKS_CARRIED = 50
 
 /** How the newest asks and observations on `conversationId` settled, by id; those still waiting left out. */
@@ -795,20 +797,21 @@ async function latestInputs(
 	// No prototype, so an id such as `__proto__` is an entry like any other.
 	const asked: Record<string, Settled> = Object.create(null)
 	const observed: Record<string, Observed> = Object.create(null)
-	let seen = 0
+	// Each kind its own budget, so a run of observations never pushes out an ask.
+	const seen = { [ASK]: 0, [OBSERVE]: 0 }
 	let cursor: Cursor | undefined
 	do {
 		const page = await tx.scanEntries({ conversationId }, 50, cursor)
 		for (const entry of page.items) {
-			const input = entry.kind === ASK || entry.kind === OBSERVE
-			const id = input ? (entry.data as { id?: string }).id : undefined
-			if (id === undefined || seen++ >= ASKS_CARRIED) continue
+			if (entry.kind !== ASK && entry.kind !== OBSERVE) continue
+			const id = (entry.data as { id?: string }).id
+			if (id === undefined || seen[entry.kind]++ >= ASKS_CARRIED) continue
 			const record = await tx.submissionByRequest(conversationId, id)
 			if (record?.status !== 'done' && record?.status !== 'unanswered') continue
 			if (entry.kind === ASK) asked[id] = await settledOf(tx, id, record)
 			else observed[id] = await observedOf(tx, id, record)
 		}
-		cursor = seen < ASKS_CARRIED ? page.next : undefined
+		cursor = seen[ASK] < ASKS_CARRIED || seen[OBSERVE] < ASKS_CARRIED ? page.next : undefined
 	} while (cursor !== undefined)
 	return { asked, observed }
 }
