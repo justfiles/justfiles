@@ -127,7 +127,7 @@ Edits are context, and the source `test' may cause a batch."
                      (lambda () (- ghost-companion-test--now ghost-companion-test--input)))
                     ((symbol-function 'run-at-time)
                      (lambda (time repeat function &rest args)
-                       (if (memq function '(ghost-companion--tick ghost-companion--resend))
+                       (if (eq function 'ghost-companion--tick)
                            (let ((timer (timer-create)))
                              (push `(,timer ,(+ ghost-companion-test--now time) ,function ,@args)
                                    ghost-companion-test--timers)
@@ -421,7 +421,7 @@ Return the batch, once its outcome is taken."
           (ghost-companion-test--at (+ ghost-companion-test--now ghost-companion--retry-delay))
           (ghost-companion-test--wait ghost-companion--process))
         (should-not ghost-companion--process)
-        (should-not ghost-companion--retry)
+        (should-not ghost-companion--again)
         ;; Nothing was drawn, so nothing is unseen.
         (should-not ghost--unseen)
         (if said
@@ -595,7 +595,7 @@ Return the batch, once its outcome is taken."
       (should first)
       (should (= ghost-companion-test--stops 0))
       (funcall first root "$ make")
-      (should (equal ghost-companion--events `((test ,root "$ make" 1))))
+      (should (equal ghost-companion--events `((test ,root "$ make" 1 nil))))
       (should ghost-companion--eligible)
       ;; Dismissed, it is stopped, and what it still reports is dropped.
       (ghost-companion-mode -1)
@@ -633,6 +633,11 @@ Return the batch, once its outcome is taken."
       (should (= (length ghost-companion--events) 1))
       (should (= ghost-companion-test--stops 3))
       (funcall ghost-companion-test--emit root "off")
+      ;; Listed again, what was stopped stays stopped until the next summon.
+      (setq ghost-companion-sources '((test . observe)))
+      (funcall ghost-companion-test--emit root "listed again")
+      (should (= (length ghost-companion--events) 1))
+      (should-not ghost-companion--eligible)
       (ghost-companion-mode -1)
       (should (= ghost-companion-test--stops 3)))))
 
@@ -807,7 +812,7 @@ Return the batch, once its outcome is taken."
       (should (string-search "first" (ghost-companion-test--deliver
                                       10 :reply ghost-companion-test--busy :exit "3")))
       (should-not ghost-companion-test--messages)
-      (should (equal ghost-companion--events `((test ,root "first" 1))))
+      (should (equal ghost-companion--events `((test ,root "first" 1 nil))))
       (ghost-companion-test--at 15)
       (funcall ghost-companion-test--emit root "second")
       ;; Its window started again.
@@ -842,17 +847,25 @@ Return the batch, once its outcome is taken."
       (funcall ghost-companion-test--emit root "result")
       (ghost-companion-test--deliver 10 :reply lost :exit "1")
       ;; It may have arrived: nothing is said, and nothing else goes.
-      (should ghost-companion--retry)
+      (should ghost-companion--again)
       (should-not ghost-companion-test--messages)
       (funcall ghost-companion-test--emit root "later")
       (ghost-companion-test--at 14)
       (should-not ghost-companion--process)
       (with-current-buffer source
         (should-error (ghost-companion-look) :type 'user-error))
-      (let ((batch (ghost-companion-test--deliver 15 :reply ghost-companion-test--silent)))
+      ;; An ask goes first, and typing holds it back, as any batch.
+      (setq ghost--asks 1)
+      (ghost-companion-test--at 15)
+      (should-not ghost-companion--process)
+      (setq ghost--asks 0
+            ghost-companion-test--input 16)
+      (ghost-companion-test--at 18.5)
+      (should-not ghost-companion--process)
+      (let ((batch (ghost-companion-test--deliver 19 :reply ghost-companion-test--silent)))
         (should (string-search "result" batch))
         (should-not (string-search "later" batch)))
-      (should-not ghost-companion--retry)
+      (should-not ghost-companion--again)
       (pcase-let ((`(,first ,second) (funcall calls)))
         (should (string-match-p "\\`observe --json --id [0-9a-f]+\\'" first))
         (should (equal first second)))
@@ -866,7 +879,7 @@ Return the batch, once its outcome is taken."
       (ghost-companion-test--deliver 35 :reply lost :exit "1")
       (should (equal ghost-companion-test--messages
                      '("ghost: the look failed: lost the connection to the daemon")))
-      (should-not ghost-companion--retry)
+      (should-not ghost-companion--again)
       (should-not ghost-companion--events)
       (should-not ghost-companion-test--timers)
       (should (= (length (funcall calls)) 5))
@@ -899,7 +912,12 @@ Return the batch, once its outcome is taken."
     (should (= ghost-companion--omitted 2))
     (let ((batch (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)))
       (should (string-match-p "\\[Omitted: 2 earlier events\\.\\]\n\ntest, at /:\n\n```\nc\\{3900\\}\n" batch))
-      (should (< (length batch) ghost-companion--limit)))))
+      (should (< (length batch) ghost-companion--limit)))
+    ;; Results that differ only past the cut are not the same result.
+    (dolist (status '(0 1 1))
+      (funcall ghost-companion-test--emit root
+               (format "%s\nexit status %d" (make-string 5000 ?x) status)))
+    (should (equal (mapcar (lambda (event) (nth 3 event)) ghost-companion--events) '(2 1)))))
 
 ;;;; What a batch says of the files
 
@@ -991,22 +1009,96 @@ Return the batch, once its outcome is taken."
       (ghost-companion-mode -1)
       (ghost-companion-mode 1)
       (let ((ghost-companion--baseline-limit 100))
-        (ghost-companion-test--type 100 "three "))
-      (let ((batch (ghost-companion-test--deliver 110 :reply ghost-companion-test--silent)))
-        (should (string-prefix-p
-                 (concat "/count.c changed, with changes not yet saved.  No diff, as the "
-                         "file is too long to keep a copy of: the text around the latest "
-                         "change.\n\nFrom /count.c, lines 10-50:\n\n```c\nline 10\n")
-                 batch))
-        (should (string-search "\none two three line 30\n" batch)))
-      ;; Seen, it is not sent again until it changes.
-      (funcall ghost-companion-test--emit root "ignored: the source is off")
-      (ghost-companion-test--at 200)
-      (should-not ghost-companion--process)
-      (ghost-companion-test--type 200 "four ")
-      (should (string-search "\none two three four line 30\n"
-                             (ghost-companion-test--deliver
-                              210 :reply ghost-companion-test--silent))))))
+        (ghost-companion-test--type 100 "three ")
+        (let ((batch (ghost-companion-test--deliver 110 :reply ghost-companion-test--silent)))
+          (should (string-prefix-p
+                   (concat "/count.c changed, with changes not yet saved.  No diff, as no "
+                           "copy is kept of so long a file: the text around the latest "
+                           "change.\n\nFrom /count.c, lines 10-50:\n\n```c\nline 10\n")
+                   batch))
+          (should (string-search "\none two three line 30\n" batch)))
+        ;; Seen, it is not sent again until it changes.
+        (funcall ghost-companion-test--emit root "ignored: the source is off")
+        (ghost-companion-test--at 200)
+        (should-not ghost-companion--process)
+        (ghost-companion-test--type 200 "four ")
+        (should (string-search "\none two three four line 30\n"
+                               (ghost-companion-test--deliver
+                                210 :reply ghost-companion-test--silent)))))))
+
+(ert-deftest ghost-companion-test-keeps-no-copy-of-a-file-grown-too-long ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe)))
+    (with-current-buffer source
+      (let ((ghost-companion--baseline-limit 1000)
+            (entry nil))
+        (ghost-companion-test--type 0 "one ")
+        (setq entry (ghost-companion--entry))
+        (should (string-prefix-p "line 1\n" (ghost-companion--file-text entry)))
+        (save-excursion
+          (goto-char (point-max))
+          (dotimes (_ 20) (insert (make-string 79 ?x) "\n")))
+        (let ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)))
+          (should (string-prefix-p
+                   (concat "/count.c changed, with changes not yet saved.  No diff, as no "
+                           "copy is kept of so long a file: the text around the latest "
+                           "change.\n\n")
+                   batch)))
+        ;; The text from before is still the baseline, and the long one no copy.
+        (should (string-prefix-p "line 1\n" (ghost-companion--file-text entry)))
+        (setq ghost-companion-test--input 20)
+        (delete-region (- (point-max) 1600) (point-max))
+        (should (string-search
+                 "/count.c changed since summon, with changes not yet saved:\n\n```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one line 1\n"
+                 (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)))
+        (should (string-prefix-p "one line 1\n" (ghost-companion--file-text entry)))))))
+
+(ert-deftest ghost-companion-test-takes-what-was-saved-when-the-buffer-left ()
+  (ghost-companion-test--with
+    (let ((other (find-file-noselect (expand-file-name "wc.c" root)))
+          (outside (make-temp-file "ghost-outside" nil ".c")))
+      (unwind-protect
+          (progn
+            ;; Edited, saved and closed before the batch goes.
+            (with-current-buffer other
+              (ghost-companion-test--type 0 "int n;\n")
+              (save-buffer 0)
+              (kill-buffer))
+            ;; Written to a file outside the project, and edited on there.
+            (with-current-buffer source
+              (ghost-companion-test--type 1 "one ")
+              (save-buffer 0)
+              (write-file outside)
+              (ghost-companion-test--type 2 "secret "))
+            (funcall ghost-companion-test--emit root "$ make")
+            (let ((batch (ghost-companion-test--deliver 12 :reply ghost-companion-test--silent)))
+              (should (string-suffix-p
+                       (concat "/count.c changed since summon:\n\n"
+                               "```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one line 1\n"
+                               " line 2\n line 3\n line 4\n```\n\n"
+                               "/wc.c changed since summon:\n\n"
+                               "```diff\n@@ -0,0 +1 @@\n+int n;\n```\n")
+                       batch))
+              (should-not (string-search "secret" batch)))
+            ;; Seen, they have nothing more to say.
+            (funcall ghost-companion-test--emit root "$ make again")
+            (should (equal (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)
+                           (concat "Activity in Emacs, oldest first:\n\n"
+                                   "test, at /:\n\n```\n$ make again\n```\n")))
+            ;; A buffer `ghost-ask' now answers elsewhere is no longer followed.
+            (with-current-buffer (find-file-noselect (expand-file-name "wc.c" root))
+              (unwind-protect
+                  (progn
+                    (ghost-companion-test--type 40 "int m;\n")
+                    (setq-local ghost-agent "bob")
+                    (funcall ghost-companion-test--emit root "$ make more")
+                    (should-not (string-search
+                                 "wc.c"
+                                 (ghost-companion-test--deliver
+                                  50 :reply ghost-companion-test--silent))))
+                (set-buffer-modified-p nil)
+                (kill-buffer))))
+        (delete-file outside)))))
 
 (ert-deftest ghost-companion-test-bounds-the-changes ()
   (ghost-companion-test--with
@@ -1029,6 +1121,27 @@ Return the batch, once its outcome is taken."
             (should (equal (ghost-companion-test--deliver 110 :reply ghost-companion-test--silent)
                            (concat "/wc.c changed since summon, with changes not yet saved:\n\n"
                                    "```diff\n@@ -0,0 +1,2 @@\n+int n;\n+int m;\n```\n"))))
+        (with-current-buffer other (set-buffer-modified-p nil))
+        (kill-buffer other)))))
+
+(ert-deftest ghost-companion-test-fits-an-excerpt-in-what-is-left-for-changes ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe)))
+    (let ((other (find-file-noselect (expand-file-name "wc.c" root)))
+          (ghost-companion--limit 600)
+          (ghost-companion--baseline-limit 1000))
+      (unwind-protect
+          (with-current-buffer source
+            (ghost-companion-test--type 0 "one ")
+            (with-current-buffer other
+              (dotimes (_ 100) (insert (make-string 79 ?x) "\n")))
+            (let* ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent))
+                   (second (string-search "/wc.c changed" batch)))
+              (should second)
+              (should (string-match "beyond these \\([0-9]+\\) characters around point" batch))
+              ;; What the diff of the first file left of the 600.
+              (should (= (string-to-number (match-string 1 batch)) (- 601 second)))
+              (should (< (length batch) 1000))))
         (with-current-buffer other (set-buffer-modified-p nil))
         (kill-buffer other)))))
 
@@ -1108,7 +1221,7 @@ Return the batch, once its outcome is taken."
       (funcall ghost-companion-test--emit root "$ make")
       (ghost-companion-test--wait
        (ghost-companion-test--look :reply ghost-companion-test--busy :exit "3"))
-      (should (equal ghost-companion--events `((test ,root "$ make" 1))))
+      (should (equal ghost-companion--events `((test ,root "$ make" 1 nil))))
       ;; Still context: it waits for a look.
       (should-not ghost-companion--eligible)
       (should-not ghost-companion-test--timers))))

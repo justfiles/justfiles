@@ -119,12 +119,12 @@ is over is omitted, and said to be.")
   "The registered sources, as (NAME . STARTER).")
 
 (defvar ghost-companion--running nil
-  "The started sources, as (NAME . STOP), STOP the function its starter returned.")
+  "The started sources, each (NAME STOP), STOP what its starter returned.
+A source reports only while its own list is here: not after it was
+stopped, nor after another summon started it anew.")
 
 (defvar ghost-companion--session nil
-  "The summoned companion as (SELECTION), or nil when dismissed.
-Each summon makes a new list, which the callback of a source keeps:
-what it reports after another summon is dropped.")
+  "The summoned companion as (SELECTION), or nil when dismissed.")
 
 (defvar ghost-companion--files nil
   "The files of the session, a hash table from file name to its entry.
@@ -144,7 +144,8 @@ longer that table.")
 
 (defvar ghost-companion--events nil
   "The pending events that say something, newest first.
-Each is (NAME ORIGIN TEXT COUNT), COUNT how often it came in a row.")
+Each is (NAME ORIGIN TEXT COUNT DIGEST): COUNT is how often it came in a
+row, and DIGEST tells apart texts that were cut alike, nil for a whole one.")
 
 (defvar ghost-companion--omitted 0
   "How many pending events were dropped to keep within the bounds.")
@@ -161,16 +162,18 @@ Each is (NAME ORIGIN TEXT COUNT), COUNT how often it came in a row.")
 (defvar ghost-companion--process nil
   "The `ghost observe' process of the batch in flight, or nil.")
 
-(defvar ghost-companion--retry nil
-  "The timer that sends a batch again, or nil.")
+(defvar ghost-companion--again nil
+  "A batch to send again as (BATCH . TIME), not before TIME, or nil.
+It ended without an outcome, so it may or may not have arrived.")
 
 (cl-defstruct (ghost-companion--file (:constructor ghost-companion--file-create)
                                      (:copier nil))
   "A followed file.
 TEXT is its baseline, the text the ghost last saw, or the text before
 the first change; nil for a file too long to keep.  SINCE says which.
-CHANGED is where it last changed since the baseline, in BUFFER, or nil."
-  text since buffer changed)
+CHANGED is where it last changed since the baseline, or nil.  TICK
+counts its changes, to tell whether one came while a batch was out."
+  text since changed (tick 0))
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
@@ -218,9 +221,8 @@ A batch in flight stays with the conversation it was sent to."
 
 (defun ghost-companion--forget (since)
   "Drop the unsent activity and every baseline; first diffs are since SINCE."
-  (dolist (timer (list ghost-companion--timer ghost-companion--retry))
-    (when timer (cancel-timer timer)))
-  (setq ghost-companion--timer nil ghost-companion--retry nil
+  (when ghost-companion--timer (cancel-timer ghost-companion--timer))
+  (setq ghost-companion--timer nil ghost-companion--again nil
         ghost-companion--events nil ghost-companion--omitted 0
         ghost-companion--start nil ghost-companion--eligible nil
         ghost-companion--origin nil
@@ -269,42 +271,52 @@ not know when a batch is sent, nor to whom."
 (defun ghost-companion--sync-sources ()
   "Start the sources `ghost-companion-sources' lists, and stop the others.
 Without a summoned companion, stop them all."
-  (let ((session ghost-companion--session) running stopped)
-    (pcase-dolist (`(,name . ,stop) ghost-companion--running)
-      (if (and session (alist-get name ghost-companion-sources))
-          (push (cons name stop) running)
-        (push stop stopped)))
-    ;; Before any is called, so that none is called twice.
-    (setq ghost-companion--running running)
-    (dolist (stop stopped)
+  (let* ((session ghost-companion--session)
+         (stopped (seq-remove (lambda (source)
+                                (and session
+                                     (alist-get (car source) ghost-companion-sources)))
+                              ghost-companion--running)))
+    ;; Before any is stopped, so that none is stopped twice, and what one
+    ;; reports from now on is dropped.
+    (setq ghost-companion--running (seq-difference ghost-companion--running stopped #'eq))
+    (pcase-dolist (`(,_ ,stop) stopped)
       (when (functionp stop)
         (with-demoted-errors "ghost: %S" (funcall stop))))
     (when session
       (pcase-dolist (`(,name . ,mode) ghost-companion-sources)
         (when-let* ((starter (and mode
                                   (not (assq name ghost-companion--running))
-                                  (alist-get name ghost-companion--starters))))
-          (with-demoted-errors "ghost: %S"
-            (push (cons name
-                        (funcall starter
-                                 (lambda (origin &optional text)
-                                   (ghost-companion--emit session name origin text))))
-                  ghost-companion--running)))))))
+                                  (alist-get name ghost-companion--starters)))
+                    (source (list name nil)))
+          ;; Running as it starts: it may report at once.
+          (push source ghost-companion--running)
+          (condition-case err
+              (setf (cadr source)
+                    (funcall starter
+                             (lambda (origin &optional text)
+                               (ghost-companion--emit source origin text))))
+            (error (setq ghost-companion--running (delq source ghost-companion--running))
+                   (message "ghost: the source %s did not start: %s"
+                            name (error-message-string err)))))))))
 
-(defun ghost-companion--emit (session name origin text)
-  "Take an event of the source NAME, started in SESSION: TEXT, at ORIGIN."
-  (when (eq session ghost-companion--session)
-    (let ((mode (alist-get name ghost-companion-sources)))
+(defun ghost-companion--emit (source origin text)
+  "Take an event of SOURCE, a started source: TEXT, at ORIGIN."
+  (when (memq source ghost-companion--running)
+    (let* ((name (car source))
+           (mode (alist-get name ghost-companion-sources)))
       (cond
        ((not mode) (ghost-companion--sync-sources))
        ((ghost-companion--within-p origin)
         (when (and (stringp text) (not (string-blank-p text)))
-          (let ((text (ghost-companion--cut (string-trim text)
-                                            ghost-companion--event-limit))
-                (last (car ghost-companion--events)))
-            (if (equal (take 3 last) (list name origin text))
+          (let* ((whole (string-trim text))
+                 (text (ghost-companion--cut whole ghost-companion--event-limit))
+                 ;; Two long results may differ only in what is cut.
+                 (digest (and (not (eq text whole)) (secure-hash 'md5 whole)))
+                 (last (car ghost-companion--events)))
+            (if (and (equal (take 3 last) (list name origin text))
+                     (equal (nth 4 last) digest))
                 (cl-incf (nth 3 last))
-              (push (list name origin text 1) ghost-companion--events)
+              (push (list name origin text 1 digest) ghost-companion--events)
               (ghost-companion--bound))))
         (unless ghost-companion--start
           (setq ghost-companion--start (ghost-companion--now)))
@@ -402,8 +414,8 @@ The first call makes it, with the text of the buffer as its baseline:
   ;; An error in a change hook empties the hook.
   (ignore-errors
     (when-let* ((entry (ghost-companion--entry)))
-      (setf (ghost-companion--file-buffer entry) (current-buffer)
-            (ghost-companion--file-changed entry) beg))))
+      (setf (ghost-companion--file-changed entry) beg)
+      (cl-incf (ghost-companion--file-tick entry)))))
 
 (defun ghost-companion--changes ()
   "The net changes to the followed files, as (TEXT . REVISIONS).
@@ -414,26 +426,53 @@ once the ghost saw TEXT, and TICK tells whether it changed since."
   (let ((left ghost-companion--limit) (later 0) changed parts revisions)
     (maphash (lambda (file entry)
                (when (and (ghost-companion--file-p entry)
-                          (ghost-companion--file-changed entry)
-                          (buffer-live-p (ghost-companion--file-buffer entry)))
+                          (ghost-companion--file-changed entry))
                  (push (cons file entry) changed)))
              ghost-companion--files)
     (pcase-dolist (`(,file . ,entry) (sort changed (lambda (a b) (string< (car a) (car b)))))
-      (with-current-buffer (ghost-companion--file-buffer entry)
-        (let* ((old (ghost-companion--file-text entry))
-               (new (and old (ghost-companion--text))))
-          (cond
-           ;; Undone, or typed back.
-           ((and old (string= old new))
-            (setf (ghost-companion--file-changed entry) nil))
-           ((<= left 0) (cl-incf later))
-           (t (let ((part (ghost-companion--change file entry new left)))
-                (setq left (- left (length part)))
-                (push part parts)
-                (push (list entry new (buffer-chars-modified-tick)) revisions)))))))
+      (ghost-companion--visit
+       file
+       (lambda ()
+         (let ((old (ghost-companion--file-text entry))
+               (new (and (<= (buffer-size) ghost-companion--baseline-limit)
+                         (ghost-companion--text))))
+           (cond
+            ;; Undone, or typed back.
+            ((and old new (string= old new))
+             (setf (ghost-companion--file-changed entry) nil))
+            ((<= left 0) (cl-incf later))
+            (t (let ((part (ghost-companion--change file entry new left)))
+                 (setq left (- left (length part)))
+                 (push part parts)
+                 (push (list entry new (ghost-companion--file-tick entry)) revisions))))))
+       ;; Too long a file to read back from the disk.
+       (lambda () (cl-incf later))))
     (when (> later 0)
       (push (format "[Omitted: the changes to %d more files.]\n" later) parts))
     (cons (and parts (string-join (nreverse parts) "\n")) revisions)))
+
+(defun ghost-companion--visit (file fn &optional else)
+  "Call FN where the text of FILE is: its buffer, else a copy of the file.
+The buffer may visit another file by now, or be gone: then what was
+saved is what changed.  A buffer `ghost-ask' now answers in another
+conversation is no longer followed.  Call ELSE for a file too long to
+copy; a file that is gone is passed over."
+  (let ((buffer (get-file-buffer file))
+        (size (file-attribute-size (file-attributes file))))
+    (cond
+     (buffer
+      (with-current-buffer buffer
+        (if (ignore-errors (ghost-companion--here-p))
+            (funcall fn)
+          (puthash file 'other ghost-companion--files))))
+     ((not size))
+     ((> size ghost-companion--baseline-limit) (when else (funcall else)))
+     (t (with-temp-buffer
+          (insert-file-contents file)
+          (set-buffer-modified-p nil)
+          ;; For the path and the language of an excerpt.
+          (let ((buffer-file-name file))
+            (funcall fn)))))))
 
 (defun ghost-companion--change (file entry new limit)
   "How FILE, of ENTRY and this buffer, changed, in about LIMIT characters.
@@ -441,19 +480,20 @@ A diff from its baseline to NEW, its text; else the lines around the
 latest change."
   (let* ((where (ghost--where file))
          (unsaved (if (buffer-modified-p) ", with changes not yet saved" ""))
-         (diff (and new (ghost-companion--diff (ghost-companion--file-text entry) new))))
+         (old (ghost-companion--file-text entry))
+         (diff (and old new (ghost-companion--diff old new))))
     (if diff
         (format "%s changed since %s%s:\n\n%s"
                 where (ghost-companion--file-since entry) unsaved
                 (ghost-companion--block (ghost-companion--cut diff limit) "diff"))
       (format "%s changed%s.  No diff, as %s: the text around the latest change.\n\n%s"
               where unsaved
-              (if new "`diff' did not run" "the file is too long to keep a copy of")
+              (if (and old new) "`diff' did not run" "no copy is kept of so long a file")
               (save-excursion
                 (save-restriction
                   (widen)
                   (goto-char (min (ghost-companion--file-changed entry) (point-max)))
-                  (ghost-companion--lines nil)))))))
+                  (ghost-companion--lines nil limit)))))))
 
 (defun ghost-companion--diff (old new)
   "The unified diff from the text OLD to NEW, without its header.
@@ -495,10 +535,8 @@ Nil when `diff' cannot make one."
     (when text
       (setf (ghost-companion--file-text entry) text
             (ghost-companion--file-since entry) "the last observation"))
-    (let ((buffer (ghost-companion--file-buffer entry)))
-      (when (and (buffer-live-p buffer)
-                 (eql tick (buffer-chars-modified-tick buffer)))
-        (setf (ghost-companion--file-changed entry) nil)))))
+    (when (eql tick (ghost-companion--file-tick entry))
+      (setf (ghost-companion--file-changed entry) nil))))
 
 ;;;; When to send
 
@@ -516,35 +554,46 @@ Nil when `diff' cannot make one."
 
 (defun ghost-companion--out-p ()
   "Non-nil while a batch is in flight, or waits to be sent again."
-  (or (process-live-p ghost-companion--process) ghost-companion--retry))
+  (or (process-live-p ghost-companion--process) ghost-companion--again))
 
 (defun ghost-companion--wait ()
-  "Seconds until the pending activity may be sent; 0 when it may go now.
-The window and the quiet period run side by side.  An ask goes first:
-while the ghost is busy, look again a quiet period later."
+  "Seconds until a batch may be sent; 0 when it may go now.
+That is the pending activity, or first the batch to send again.  The
+window and the quiet period run side by side.  An ask goes first: while
+the ghost is busy, look again a quiet period later."
   (max 0
-       (- (+ (or ghost-companion--start 0) ghost-companion-observation-window)
+       (- (if ghost-companion--again
+              (cdr ghost-companion--again)
+            (+ (or ghost-companion--start 0) ghost-companion-observation-window))
           (ghost-companion--now))
        (- ghost-companion-quiet-period (ghost-companion--idle))
        (if (ghost-companion--busy-p) (max 1 ghost-companion-quiet-period) 0)))
 
+(defun ghost-companion--due-p ()
+  "Non-nil when there is a batch to send, and none in flight."
+  (and (or ghost-companion--again ghost-companion--eligible)
+       (not (process-live-p ghost-companion--process))))
+
 (defun ghost-companion--schedule ()
-  "Set the timer for when the pending activity may be sent, if it may be.
-Not while a batch is out: its end sets the timer for the next."
+  "Set the timer for when a batch may be sent, if there is one to send.
+Not while one is in flight: its end sets the timer for the next."
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
   (setq ghost-companion--timer
-        (and ghost-companion--eligible
-             (not (ghost-companion--out-p))
+        (and (ghost-companion--due-p)
              (run-at-time (ghost-companion--wait) nil #'ghost-companion--tick))))
 
 (defun ghost-companion--tick ()
-  "Send the pending activity when it may go now, else wait on."
+  "Send the batch that may go now, else wait on."
   (setq ghost-companion--timer nil)
-  (if (and ghost-companion--eligible
-           (not (ghost-companion--out-p))
-           (<= (ghost-companion--wait) 0))
-      (ghost-companion--flush)
-    (ghost-companion--schedule)))
+  (cond ((not (and (ghost-companion--due-p) (<= (ghost-companion--wait) 0)))
+         (ghost-companion--schedule))
+        (ghost-companion--again
+         (let ((batch (car ghost-companion--again)))
+           (setq ghost-companion--again nil)
+           ;; Without the CLI it is dropped, and the pending activity may go.
+           (unless (ghost-companion--observe batch)
+             (ghost-companion--schedule))))
+        (t (ghost-companion--flush))))
 
 ;;;; Sending
 
@@ -579,27 +628,29 @@ silent."
             "The excerpt is the buffer's text, with changes not yet saved.\n\n")
           (ghost-companion--lines (use-region-p))))
 
-(defun ghost-companion--lines (region)
+(defun ghost-companion--lines (region &optional limit)
   "The region when REGION, else the lines around point, under their file.
-At most `ghost-companion--limit' characters of them, with a note of
-what is left out: the end of a region, or what lies farthest from point."
-  (let* ((beg (if region
+At most LIMIT characters of them, `ghost-companion--limit' by default,
+with a note of what is left out: the end of a region, or what lies
+farthest from point."
+  (let* ((limit (or limit ghost-companion--limit))
+         (beg (if region
                   (region-beginning)
                 (save-excursion (forward-line (- ghost-companion--around)) (point))))
          (end (if region
                   (region-end)
                 (save-excursion (forward-line ghost-companion--around)
                                 (line-end-position))))
-         (cut (> (- end beg) ghost-companion--limit)))
+         (cut (> (- end beg) limit)))
     (when cut
       (if region
           (setq end (save-excursion
-                      (goto-char (+ beg ghost-companion--limit))
+                      (goto-char (+ beg limit))
                       (if (> (line-beginning-position) beg) (line-beginning-position) (point))))
         ;; Half before point and half after, at whole lines where that
         ;; keeps the line of point.
-        (let ((from (max beg (- (point) (/ ghost-companion--limit 2))))
-              (to (min end (+ (point) (/ ghost-companion--limit 2))))
+        (let ((from (max beg (- (point) (/ limit 2))))
+              (to (min end (+ (point) (/ limit 2))))
               (bol (pos-bol))
               (eol (pos-eol)))
           (setq beg (save-excursion
@@ -614,7 +665,7 @@ what is left out: the end of a region, or what lies farthest from point."
                   (format "\n[Omitted: the rest of the region, after line %d.]\n"
                           (line-number-at-pos (1- end) t))
                 (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
-                        ghost-companion--limit))))))
+                        limit))))))
 
 (defun ghost-companion--activity ()
   "The pending events, oldest first, or nil without one."
@@ -622,7 +673,7 @@ what is left out: the end of a region, or what lies farthest from point."
     (concat "Activity in Emacs, oldest first:\n\n"
             (when (> ghost-companion--omitted 0)
               (format "[Omitted: %d earlier events.]\n\n" ghost-companion--omitted))
-            (mapconcat (pcase-lambda (`(,name ,origin ,text ,count))
+            (mapconcat (pcase-lambda (`(,name ,origin ,text ,count . ,_))
                          (format "%s, at %s%s:\n\n%s"
                                  name (ghost--where origin)
                                  (if (> count 1) (format ", %d times alike" count) "")
@@ -749,17 +800,11 @@ it from the watch.  Only a look says silence or busy."
                     (format "%s cannot observe; upgrade the ghost CLI" ghost-program))))
         ;; It may have arrived: under its ID, the ghost tells.
         ((guard (not (plist-get batch :retried)))
-         (setq ghost-companion--retry
-               (run-at-time ghost-companion--retry-delay nil #'ghost-companion--resend
-                            (plist-put batch :retried t))))
+         (setq ghost-companion--again
+               (cons (plist-put batch :retried t)
+                     (+ (ghost-companion--now) ghost-companion--retry-delay))))
         (_ (message "ghost: the look failed: %s"
                     (or .message (process-get proc 'ghost-stderr) "no answer")))))))
-
-(defun ghost-companion--resend (batch)
-  "Send BATCH once more."
-  (setq ghost-companion--retry nil)
-  (unless (ghost-companion--observe batch)
-    (ghost-companion--schedule)))
 
 (defun ghost-companion--keep (batch)
   "Keep the events of BATCH, which the ghost turned away, for the next.

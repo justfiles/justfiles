@@ -217,7 +217,8 @@ nothing else is listed, so nothing is sent without a look.
   source left out is not started. Built in are `buffer-edit` and
   `file-saved`; neither says anything itself. A source added to the list
   starts at the next summon. One taken off it is ignored from then on,
-  and unsubscribed at its next event.
+  and unsubscribed at its next event; listed again, it starts at the next
+  summon.
 - **A source of your own.** `(ghost-companion-register-source NAME STARTER)`
   starts nothing. At summon STARTER is called with `emit` and returns a
   function that unsubscribes, called once. `(emit ORIGIN)` or
@@ -258,10 +259,11 @@ nothing else is listed, so nothing is sent without a look.
   It moves to the text that was sent when the ghost remarks or stays
   silent, and not when the ghost is busy or fails, nor at a save, nor
   past edits made while the ghost looked. An edit taken back leaves
-  nothing to say. A file over 200,000 characters has no baseline, and
+  nothing to say. No copy is kept of a file over 200,000 characters, and
   `diff` may be missing: then the batch has the 20 lines either side of
   the latest change, and says why. Followed are the files a look would
-  take.
+  take. When the buffer of one was closed, or visits another file by
+  now, what was saved of the file is what changed.
 - **When.** A batch goes once a source listed as `observe` reported,
   `ghost-companion-observation-window` seconds (10) passed since the first
   pending activity, and Emacs saw no input for
@@ -272,13 +274,15 @@ nothing else is listed, so nothing is sent without a look.
 - **One at a time.** Activity while a batch is out is of the next, whose
   window started with it. A batch the ghost turned away as busy is kept,
   ahead of what came since, and its window starts again. One that ended
-  without an outcome is sent once more after 5 seconds under its ID, then
-  said to have failed and dropped. A failure is said in the echo area, and
+  without an outcome is sent once more under its ID, 5 seconds later at
+  the earliest and after a pause and any ask as before, then said to
+  have failed and dropped. A failure is said in the echo area, and
   drops the events of the batch; its changes come again with the next.
 - **Bounds.** At most 20 pending events and 16,000 characters of them;
   the oldest go first, and the batch says how many. The same event again
   in a row is counted, not repeated. Changes take 16,000 characters: a
-  longer diff is cut, and files beyond that wait for the next batch.
+  longer diff or excerpt is cut, and files beyond that wait for the next
+  batch.
   Every omission is marked.
 - **A reset.** When the watch shows the session was reset since summon,
   the unsent activity and the baselines are dropped: the first diff after
