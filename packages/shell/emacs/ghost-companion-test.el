@@ -2055,44 +2055,94 @@ for it."
                      (concat "exited abnormally with code 1, without output\n```\n\n"
                              "compilation-finished, at /:\n\n```\n$ echo\nfinished\n\n```\n")
                      batch))))
-        ;; The last failure is whole, cut only as any long event is: of
-        ;; much output the start is taken, and no more is copied.
+        ;; Of much output the start is taken, and no more is copied.  A
+        ;; failure that was run again is cut short, the last one as any
+        ;; long event is, and each counts all that it leaves out.
         (ghost-companion-test--at 30)
-        (let ((copied 0)
-              (substring (symbol-function 'buffer-substring-no-properties)))
+        (let* ((copied 0)
+               (substring (symbol-function 'buffer-substring-no-properties))
+               (tail (expand-file-name "tail.txt" root))
+               (counts
+                (lambda (batch)
+                  (let ((start 0) counts)
+                    (while (string-match
+                            (concat "^compilation-finished, at /\\(.*\\):\n\n```\n"
+                                    "\\$ \\(.*\\)\n.*\n\\(\\(?:[0-9]+\n\\)+\\)"
+                                    "\\[Omitted: \\([0-9]+\\) more characters\\.\\]\n```\n")
+                            batch start)
+                      (setq start (match-end 0))
+                      (push (list (match-string 1 batch) (match-string 2 batch)
+                                  (+ (length (match-string 3 batch))
+                                     (string-to-number (match-string 4 batch))))
+                            counts))
+                    (should (< (length batch) 10000))
+                    (reverse counts)))))
           (cl-letf (((symbol-function 'buffer-substring-no-properties)
                      (lambda (start end)
                        (setq copied (max copied (- end start)))
                        (funcall substring start end))))
             (ghost-companion-test--build "seq 1 200000; exit 2")
-            ;; Alike to the end, it is counted; another end is told again.
             (ghost-companion-test--build "seq 1 200000; exit 2")
-            (ghost-companion-test--build "seq 1 199999; echo 200001; exit 2 #"))
+            ;; 1288895 characters were printed, of which 344 are in 113 lines.
+            (let ((batch (ghost-companion-test--deliver
+                          40 :reply ghost-companion-test--silent)))
+              (should (string-prefix-p
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /, exited abnormally with code 2, "
+                               "run again below:\n\n```\n$ seq 1 200000; exit 2\n"
+                               "exited abnormally with code 2\n"
+                               (mapconcat #'number-to-string (number-sequence 1 113) "\n")
+                               "\n[Omitted: 1288551 more characters.]\n```\n\n"
+                               "compilation-finished, at /:\n\n```\n$ seq 1 200000; exit 2\n"
+                               "exited abnormally with code 2\n1\n2\n")
+                       batch))
+              (should (equal (funcall counts batch)
+                             '((", exited abnormally with code 2, run again below"
+                                "seq 1 200000; exit 2" 1288895)
+                               ("" "seq 1 200000; exit 2" 1288895)))))
+            ;; Alike to the end, two runs are counted; another end is
+            ;; told again.
+            (ghost-companion-test--at 45)
+            (write-region "a\n" nil tail)
+            (ghost-companion-test--build "seq 1 200000; cat tail.txt")
+            (ghost-companion-test--build "seq 1 200000; cat tail.txt")
+            (write-region "b\n" nil tail)
+            (ghost-companion-test--build "seq 1 200000; cat tail.txt")
+            (should (equal (funcall counts (ghost-companion-test--deliver
+                                            55 :reply ghost-companion-test--silent))
+                           '((", 2 times alike" "seq 1 200000; cat tail.txt" 1288897)
+                             ("" "seq 1 200000; cat tail.txt" 1288897)))))
           (should (<= copied ghost-companion--event-limit)))
-        (let ((batch (ghost-companion-test--deliver 40 :reply ghost-companion-test--silent)))
-          (should (string-prefix-p
-                   (concat "Activity in Emacs, oldest first:\n\n"
-                           "compilation-finished, at /, 2 times alike:\n\n```\n"
-                           "$ seq 1 200000; exit 2\n"
-                           "exited abnormally with code 2\n1\n2\n")
-                   batch))
-          (should (string-match "\n\\[Omitted: \\([0-9]+\\) more characters\\.\\]\n```\n\n" batch))
-          ;; All that was printed is counted: 1288895 characters.
-          (should (= (+ (string-to-number (match-string 1 batch))
-                        (- (match-beginning 0)
-                           (string-search "\n1\n2\n" batch)))
-                     1288895))
-          (should (< (length batch) 9000))
-          (should (string-search "$ seq 1 199999; echo 200001; exit 2 #\n" batch)))
         ;; Of a file that cannot be read back, two builds are not known
         ;; to be alike.
-        (ghost-companion-test--at 50)
+        (ghost-companion-test--at 60)
         (set-buffer-modified-p t)
         (let ((ghost-companion--baseline-limit 10))
           (ghost-companion-test--build "echo same")
           (ghost-companion-test--build "echo same"))
         (set-buffer-modified-p nil)
-        (should (= (length ghost-companion--events) 2))))))
+        (let ((known (concat "compilation-finished, at /:\n\n```\n$ echo same\nfinished\nsame\n```\n"
+                             "What was saved of /count.c when it started is not known.\n")))
+          (should (equal (ghost-companion-test--deliver 70 :reply ghost-companion-test--silent)
+                         (concat "Activity in Emacs, oldest first:\n\n" known "\n" known))))
+        ;; Nor are two with a save between them of a file that only then
+        ;; comes to be followed.
+        (ghost-companion-mode -1)
+        (set-buffer-modified-p t)
+        (ghost-companion-mode 1)
+        (ghost-companion-test--at 80)
+        (ghost-companion-test--build "echo same")
+        (save-buffer 0)
+        (ghost-companion-test--build "echo same")
+        (ghost-companion-test--type 81 "more ")
+        (should (string-prefix-p
+                 (concat "Activity in Emacs, oldest first:\n\n"
+                         "compilation-finished, at /:\n\n```\n$ echo same\nfinished\nsame\n```\n"
+                         "What was saved of /count.c when it started is not known.\n\n"
+                         "compilation-finished, at /:\n\n```\n$ echo same\nfinished\nsame\n```\n"
+                         "When it started, /count.c was saved as before the changes below.\n\n"
+                         "/count.c changed since summon, with changes not yet saved:\n")
+                 (ghost-companion-test--deliver 91 :reply ghost-companion-test--silent)))))))
 
 (ert-deftest ghost-companion-test-a-failure-is-run-again-by-a-later-build-only ()
   (ghost-companion-test--with
@@ -2104,21 +2154,24 @@ for it."
                       (when (file-exists-p script) (delete-file script))
                       (write-region "echo failed; exit 1\n" nil script)
                       (ghost-companion-test--build "sh step.sh")))
-             ;; The same command, slow to pass.  Once the shell has read
-             ;; it, the script may be another.
+             ;; Once the shell has read it, the script may be another.
+             (wait (lambda ()
+                     (let ((deadline (+ (float-time) 10)))
+                       (while (and (not (file-exists-p (expand-file-name "read" root)))
+                                   (< (float-time) deadline))
+                         (accept-process-output nil 0.05))
+                       (delete-file (expand-file-name "read" root)))))
+             ;; The same command, slow to pass.
              (passes (lambda ()
                        (delete-file script)
                        (when (file-exists-p go) (delete-file go))
                        (write-region (concat "touch read; "
                                              (ghost-companion-test--gated go "passed"))
                                      nil script)
-                       (let ((build (ghost-companion-test--start "sh step.sh"))
-                             (deadline (+ (float-time) 10)))
-                         (while (and (not (file-exists-p (expand-file-name "read" root)))
-                                     (< (float-time) deadline))
-                           (accept-process-output nil 0.05))
-                         (delete-file (expand-file-name "read" root))
-                         build)))
+                       (prog1 (ghost-companion-test--start "sh step.sh")
+                         (funcall wait))))
+             (again (concat "compilation-finished, at /, exited abnormally with code 1, "
+                            "run again below:\n\n"))
              (failed (concat "```\n$ sh step.sh\nexited abnormally with code 1\nfailed\n```\n\n"))
              (passed "compilation-finished, at /:\n\n```\n$ sh step.sh\nfinished\npassed\n```\n"))
         ;; Twice at once: the one that started first passes after the
@@ -2131,7 +2184,7 @@ for it."
                        (concat "Activity in Emacs, oldest first:\n\n"
                                "compilation-finished, at /:\n\n" failed passed)))
         ;; It fails, a slow run of it starts, and it fails alike once more
-        ;; before that one passes: the last failure was not run again.
+        ;; before that one passes: only the first failure was run again.
         (ghost-companion-test--at 20)
         (funcall fails)
         (let ((slow (funcall passes)))
@@ -2140,15 +2193,35 @@ for it."
           (ghost-companion-test--end slow))
         (should (equal (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)
                        (concat "Activity in Emacs, oldest first:\n\n"
-                               "compilation-finished, at /, 2 times alike:\n\n" failed passed)))
-        ;; Run again by one that started after both, they are cut short.
+                               again failed
+                               "compilation-finished, at /:\n\n" failed passed)))
+        ;; The same when the first failure is the last of the two to end.
         (ghost-companion-test--at 40)
+        (delete-file script)
+        (write-region (concat "touch read; "
+                              (ghost-companion-test--gated (expand-file-name "stop" bin) "failed")
+                              "; exit 1")
+                      nil script)
+        (let ((first (ghost-companion-test--start "sh step.sh")))
+          (funcall wait)
+          (let ((slow (funcall passes)))
+            (funcall fails)
+            (write-region "" nil (expand-file-name "stop" bin))
+            (ghost-companion-test--end first)
+            (write-region "" nil go)
+            (ghost-companion-test--end slow)))
+        (should (equal (ghost-companion-test--deliver 50 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n" failed
+                               again failed passed)))
+        ;; Run again by one that started after both, two are counted.
+        (ghost-companion-test--at 60)
         (funcall fails)
         (funcall fails)
         (let ((slow (funcall passes)))
           (write-region "" nil go)
           (ghost-companion-test--end slow))
-        (should (equal (ghost-companion-test--deliver 50 :reply ghost-companion-test--silent)
+        (should (equal (ghost-companion-test--deliver 70 :reply ghost-companion-test--silent)
                        (concat "Activity in Emacs, oldest first:\n\n"
                                "compilation-finished, at /, 2 times alike, "
                                "exited abnormally with code 1, run again below:\n\n"

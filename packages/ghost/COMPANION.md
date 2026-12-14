@@ -378,15 +378,16 @@ listed as `observe` as it comes.
   file too long to read back, one whose baseline was not saved, or after
   a reset. At most 5 files are named for one build, and the rest counted.
 - **Run again.** A failed build that the same command in the same place
-  follows in the batch, started later than it, and than the last of
-  those counted with it, is cut to its first 400 characters and marked with
+  follows in the batch, started later than it, is cut to its first 400 characters and marked with
   how it ended and `run again below`; it stays in its place, with what it
   found. A failure not
   run again and every build that finished stay whole, odd output and all.
-  The same result of the same command and saved files in a row is
-  counted, `2 times alike`; one of other files is told again, as is one
-  of a command or of output that differs only past what is kept of it,
-  and one where what was saved of a file is not known. A build run again unchanged
+  The cut counts all that is left out, also what the event had left out
+  already. Builds in a row are counted, `2 times alike`, when the batch
+  says the same of each: the same command and output, also past what is
+  kept of them, the same files found, all of them known, and run again
+  or not alike. That is judged as the batch is made, so until then each
+  build is one of the 20 pending events. A build run again unchanged
   after the ghost saw the changes has its result and no diff.
 
 ### The setup as it comes
