@@ -42,6 +42,8 @@ import {
 	observation,
 	observationPolicy,
 	observedOf,
+	READ_SOURCE,
+	readSource,
 	STAY_SILENT,
 	silentRound,
 	staySilent
@@ -132,7 +134,7 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		const named = new Set<string>()
 		for (const { name } of deps.tools ?? []) {
 			if (named.has(name)) throw new Error(`two shell tools are named \`${name}\``)
-			if (name === STAY_SILENT)
+			if (name === STAY_SILENT || name === READ_SOURCE)
 				throw new Error(`\`${name}\` is the ghost's own; no shell tool replaces it`)
 			named.add(name)
 		}
@@ -443,7 +445,9 @@ async function open(
 	const tools = [
 		...volumeTools.map((tool) => inAskedCwd(tool, env.at)),
 		...[...ownTools, ...shellTools].map(toPiTool),
-		staySilent
+		staySilent,
+		// Its own reader, so a shell tool in place of `read` is no part of an observation.
+		readSource(deps.volume, deps.deny ?? [], askedCwd)
 	]
 	// Providers serialize tools differently. Count just the declarations, including
 	// shell overrides, without tokenizing their implementations or any results.

@@ -1,7 +1,7 @@
 # Ghost companion
 
 **Proposal, partly shipped:** [`ghost observe`](#ghost-observe) and the
-observation it makes, and in Emacs [summoning and a manual look](#summon-and-look);
+observation it makes, with its [reads of nearby source](#nearby-source), and in Emacs [summoning and a manual look](#summon-and-look);
 sources and the timers that send without asking are still proposed. Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
@@ -83,9 +83,35 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
   between an observation finding the ghost idle and the new day's reset
   that observation starts. An ask queued behind an observation that
   fails runs next, as it would after an answer. The run may call only
-  `stay_silent`. An ask steered into it gets no tools; asks never get
-  `stay_silent`. Notes label the batch
+  `stay_silent` and [`read_source`](#nearby-source). An ask steered into it
+  gets no tools; asks never get those two. Notes label the batch
   `[Observed activity]`, not `[User]`.
+
+### Nearby source
+
+When a batch shows too little of the source to judge, such as only a diff,
+the run may call `read_source` with a `path` and an optional first `line`.
+
+- **Excerpt.** At most 200 whole lines and 16,000 characters of one UTF-8
+  text file of at most 1 MiB, fenced, under a line saying which lines of how
+  many. It is the text as saved on disk now, and says so: text the batch
+  marks unsaved, and what an earlier build compiled, can differ from it.
+- **Where.** A relative path starts at the observation's own `cwd`, the root
+  without one, never where an earlier ask or observation was. `/…` is a
+  Volume path.
+- **Scope.** The workspace Volume, checked where the call runs. A path that
+  climbs above the root is refused, not stopped there, and so is a symbolic
+  link whose target does; a link inside the workspace is followed. An
+  absolute link target is a Volume path, as everywhere in the Volume, so one
+  written for the device's disk finds nothing. The host's `deny` paths are
+  refused as named and as reached. Home and KB aren't in the Volume.
+- **Budget.** Four calls in one observation; the next is refused.
+- **Nothing else.** It is the ghost's own tool, not `read`, which a shell
+  tool may stand in for: a shell tool named `read_source` makes the ghost
+  refuse to open. Every other tool stays refused in an observation, also
+  after a refused read, and a read cut off by a restart runs again under
+  the same checks. Reads appear in the session only: not in a watch, a
+  snapshot or the mirror.
 
 ## A remark or silence
 

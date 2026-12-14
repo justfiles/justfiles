@@ -122,7 +122,8 @@ export interface Ghost {
 	/**
 	 * Show the agent `batch`, an account of what the user did, in the same conversation as
 	 * their asks. It is not their words: the model reads it as data, may use no tool but
-	 * `stay_silent`, and either remarks or ends silently. Admitted only while idle, never
+	 * `stay_silent` and `read_source`, which reads a few bounded excerpts of workspace files
+	 * from `cwd`, and either remarks or ends silently. Admitted only while idle, never
 	 * queued; a retry with the same `id` waits for the same observation. The transcript shows
 	 * only a remark, as an ordinary answer.
 	 */

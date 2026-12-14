@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -7,7 +7,8 @@ import {
 	fauxProvider,
 	fauxToolCall
 } from '@earendil-works/pi-ai'
-import { volume } from '@justfiles/fs'
+import { type Volume, volume } from '@justfiles/fs'
+import { fsStore } from '@justfiles/fs/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { openGhost } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
@@ -50,11 +51,11 @@ describe('serve', () => {
 		await rm(dir, { recursive: true, force: true })
 	})
 
-	async function ghost(path = ':memory:') {
+	async function ghost(path = ':memory:', workspace: Volume = volume(memStore())) {
 		const models = createModels()
 		models.setProvider(faux.provider)
 		return openGhost({
-			volume: volume(memStore()),
+			volume: workspace,
 			state: await openNodeSqliteState(path),
 			models,
 			shell: { id: 'test', name: 'Test', kind: 'test' },
@@ -145,6 +146,101 @@ describe('serve', () => {
 		stop.abort()
 		await served
 		await watching
+	})
+
+	it('lets an observation read source in the workspace of its own selection, and nowhere else', async () => {
+		// Two selections, each a directory and a daemon of its own; `outside.txt` is in neither.
+		for (const name of ['a', 'b']) {
+			await mkdir(join(dir, name, 'src'), { recursive: true })
+			await mkdir(join(dir, `run-${name}`))
+			await writeFile(join(dir, name, 'src', 'count.c'), `workspace ${name}\n`)
+		}
+		await writeFile(join(dir, 'outside.txt'), 'SECRET')
+		await symlink('../../outside.txt', join(dir, 'a', 'src', 'up'))
+		await symlink(join(dir, 'outside.txt'), join(dir, 'a', 'src', 'abs'))
+		let results: { isError: boolean; text: string }[] = []
+		/** The model reads each of `paths`, then remarks; `results` is what it got. */
+		const reads = (...paths: string[]) => [
+			fauxAssistantMessage(
+				paths.map((path) => fauxToolCall('read_source', { path })),
+				{ stopReason: 'toolUse' }
+			),
+			(context: { messages: readonly object[] }) => {
+				results = (
+					context.messages as { role: string; isError: boolean; content: { text?: string }[] }[]
+				).flatMap((m) =>
+					m.role === 'toolResult'
+						? [{ isError: m.isError, text: m.content.map((b) => b.text).join('') }]
+						: []
+				)
+				return fauxAssistantMessage('Counting lines.')
+			}
+		]
+		const observe: Request = { type: 'observe', id: 'o', text: 'diff: count.c', cwd: '/src' }
+		const remark = { type: 'observed', id: 'o', status: 'remark', text: 'Counting lines.' }
+
+		faux.setResponses(reads('count.c', 'up', 'abs', '../../b/src/count.c'))
+		const a = new AbortController()
+		const first = serve(
+			await ghost(':memory:', volume(fsStore(join(dir, 'a')))),
+			socketPath(join(dir, 'run-a')),
+			{ signal: a.signal }
+		)
+		const replies: Reply[] = []
+		const watching = exchange(await connected(join(dir, 'run-a')), undefined, (reply) => {
+			replies.push(reply)
+			return false
+		}).catch(() => {})
+		expect(await one(join(dir, 'run-a'), observe, 'observed')).toEqual(remark)
+
+		expect(results.map((result) => result.isError)).toEqual([false, true, true, true])
+		expect(results[0]?.text).toContain('/src/count.c, lines 1 to 1 of 1, as saved on disk now.')
+		expect(results[0]?.text).toContain('workspace a')
+		// A link that climbs out is refused; an absolute target is a Volume path, with nothing there.
+		expect(results[1]?.text).toMatch(/up is outside what an observation may read/)
+		expect(results[2]?.text).toMatch(/outside\.txt is not a file in the workspace/)
+		expect(JSON.stringify(results)).not.toMatch(/SECRET|workspace b/)
+		// Watchers see the remark and nothing of the reading.
+		await new Promise((resolve) => setTimeout(resolve, 50))
+		expect(replies.some((reply) => reply.type === 'tool')).toBe(false)
+		expect(JSON.stringify(replies)).not.toMatch(/read_source|workspace a/)
+		a.abort()
+		await first
+		await watching
+
+		// The other selection: the same request reads its own workspace, not the one before.
+		faux.setResponses([
+			...reads('count.c', '../../a/src/count.c'),
+			fauxAssistantMessage(fauxToolCall('read', { path: 'count.c' }), { stopReason: 'toolUse' }),
+			fauxAssistantMessage('It says workspace b.')
+		])
+		const b = new AbortController()
+		const second = serve(
+			await ghost(':memory:', volume(fsStore(join(dir, 'b')))),
+			socketPath(join(dir, 'run-b')),
+			{ signal: b.signal }
+		)
+		expect(await one(join(dir, 'run-b'), observe, 'observed')).toEqual(remark)
+
+		expect(results.map((result) => result.isError)).toEqual([false, true])
+		expect(results[0]?.text).toContain('workspace b')
+		expect(JSON.stringify(results)).not.toContain('workspace a')
+		// An ask keeps its usual tools.
+		const ask: Request = { type: 'ask', id: 'q', text: 'What is in count.c?', cwd: '/src' }
+		const shown: Reply[] = []
+		await exchange(await connected(join(dir, 'run-b')), ask, (reply) => {
+			shown.push(reply)
+			return reply.type === 'settled'
+		})
+		expect(shown.at(-1)).toMatchObject({ status: 'done', text: 'It says workspace b.' })
+		expect(shown).toContainEqual(
+			expect.objectContaining({
+				type: 'entry',
+				entry: expect.objectContaining({ kind: 'tool', name: 'read', text: 'workspace b\n' })
+			})
+		)
+		b.abort()
+		await second
 	})
 
 	it('turns an observation away while an ask is answered, and refuses a malformed one', async () => {

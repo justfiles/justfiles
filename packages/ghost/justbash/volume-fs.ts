@@ -34,14 +34,14 @@ export function volumeFs(
 	vol: Volume,
 	deny: readonly string[] = []
 ): IFileSystem & { close(): Promise<void> } {
-	const denied = (p: string) => deny.some((d) => p === d || p.startsWith(`${d}/`))
+	const denied = (p: string) => covers(deny, p)
 	const eacces = (p: string) =>
 		Object.assign(new Error(`EACCES: permission denied, ${p}`), { code: 'EACCES' })
 	/** Run `run` unless `p` is denied; `follow: false` for calls on a link itself, like rm. */
 	const guard = <T>(p: string, run: () => Promise<T>, follow = true) =>
 		wrap(
 			(async () => {
-				if (denied(p) || denied(await reached(p, follow))) throw eacces(p)
+				if (denied(p) || denied(await reached(vol, p, follow))) throw eacces(p)
 				return run()
 			})()
 		)
@@ -79,39 +79,8 @@ export function volumeFs(
 		{ recursive: true }
 	)
 
-	/**
-	 * The path a Volume call on `p` lands on, walked in the Volume's order: each symlink is
-	 * resolved before a `..` after it, the last one only with `follow`. Missing entries are kept
-	 * as named, and so is a dangling link's target, since a write through it creates that target.
-	 */
-	async function reached(p: string, follow = true): Promise<string> {
-		const queue = p.split('/').filter((name) => name !== '')
-		let at = '/'
-		let hops = 0
-		while (queue.length > 0) {
-			const name = queue.shift() as string
-			if (name === '.') continue
-			if (name === '..') {
-				at = parentOf(at)
-				continue
-			}
-			const next = join(at, name)
-			const st =
-				queue.length === 0 && !follow ? undefined : await vol.lstat(next).catch(() => undefined)
-			if (st?.type !== FileType.Symlink) {
-				at = next
-				continue
-			}
-			if (++hops > 40) throw new Error('ELOOP: too many levels of symbolic links')
-			const target = await vol.readlink(next)
-			if (target.startsWith('/')) at = '/'
-			queue.unshift(...target.split('/').filter((part) => part !== ''))
-		}
-		return at
-	}
-
 	async function realpath(p: string): Promise<string> {
-		const resolved = await reached(p)
+		const resolved = await reached(vol, p)
 		await vol.lstat(resolved)
 		return resolved
 	}
@@ -146,7 +115,7 @@ export function volumeFs(
 			if (!options?.recursive || !(await fs.lstat(src)).isDirectory)
 				return guard(dest, () => guard(src, () => vol.cp(src, dest)))
 			// Checked where both really are, as the Volume's own copy does, or it never ends.
-			const [from, to] = await Promise.all([reached(src), reached(dest)])
+			const [from, to] = await Promise.all([reached(vol, src), reached(vol, dest)])
 			if (from === '/' || to === from || to.startsWith(`${from}/`))
 				throw Object.assign(new Error(`EINVAL: cannot copy ${src} into itself`), { code: 'EINVAL' })
 			await fs.mkdir(dest, { recursive: true })
@@ -178,10 +147,69 @@ export function volumeFs(
 
 	/** A directory's entries, less the denied ones, judged where the directory really is. */
 	async function entries(path: string): Promise<Dirent[]> {
-		const dir = await reached(path)
+		const dir = await reached(vol, path)
 		return (await vol.readdir(path)).filter((e) => !denied(join(dir, e.name)))
 	}
 	return fs
+}
+
+/** Whether `deny` names `p` or a directory above it. */
+function covers(deny: readonly string[], p: string): boolean {
+	return deny.some((d) => p === d || p.startsWith(`${d}/`))
+}
+
+/**
+ * The path a Volume call on `p` lands on, walked in the Volume's order: each symlink is
+ * resolved before a `..` after it, the last one only with `follow`. Missing entries are kept
+ * as named, and so is a dangling link's target, since a write through it creates that target.
+ * A step above the root stays at the root, as in the Volume; with `strict` it is an error.
+ */
+async function reached(
+	vol: Pick<Volume, 'lstat' | 'readlink'>,
+	p: string,
+	follow = true,
+	strict = false
+): Promise<string> {
+	const queue = p.split('/').filter((name) => name !== '')
+	let at = '/'
+	let hops = 0
+	while (queue.length > 0) {
+		const name = queue.shift() as string
+		if (name === '.') continue
+		if (name === '..') {
+			if (strict && at === '/') throw new Error(`EACCES: ${p} leaves the volume`)
+			at = parentOf(at)
+			continue
+		}
+		const next = join(at, name)
+		const st =
+			queue.length === 0 && !follow ? undefined : await vol.lstat(next).catch(() => undefined)
+		if (st?.type !== FileType.Symlink) {
+			at = next
+			continue
+		}
+		if (++hops > 40) throw new Error('ELOOP: too many levels of symbolic links')
+		const target = await vol.readlink(next)
+		if (target.startsWith('/')) at = '/'
+		queue.unshift(...target.split('/').filter((part) => part !== ''))
+	}
+	return at
+}
+
+/**
+ * Where a reader kept inside `vol` finds `p`, every symlink resolved. Rejects a path that
+ * steps above the root, itself or through a link, where the Volume would stop at the root,
+ * and one `deny` covers, as named or as reached. An absolute link target is a Volume path.
+ */
+export async function confined(
+	vol: Pick<Volume, 'lstat' | 'readlink'>,
+	deny: readonly string[],
+	p: string
+): Promise<string> {
+	const at = await reached(vol, p, true, true)
+	if (covers(deny, resolvePath('/', p)) || covers(deny, at))
+		throw new Error(`EACCES: permission denied, ${p}`)
+	return at
 }
 
 /** Join a directory path and an entry name (no normalisation needed — `name` is a leaf). */
