@@ -187,8 +187,9 @@ from the directory of ghost.el on `load-path`:
 
 - `ghost-companion-mode` summons from a buffer of the project: it resolves
   the selection, as `ghost-ask` does, and calls no model. While summoned
-  it keeps the watch running, hidden or not, which keeps the daemon up:
-  a reset of the session is seen when it happens. A remote buffer
+  it keeps the watch running, hidden or not, which keeps the daemon up,
+  and starts it again when `*ghost*` is killed: a reset of the session is
+  seen when it happens. A remote buffer
   can't summon, even with a local workspace pinned. Switching agent, workspace or KB dismisses the companion,
   as does a command that follows another project.
 - `ghost-companion-look` sends the region, else the 20 lines either side of
@@ -218,9 +219,9 @@ nothing else is listed, so nothing is sent without a look.
   may cause a batch, `context` starts its window and adds to it, and a
   source left out is not started. Built in are `buffer-edit` and
   `file-saved`; neither says anything itself. A source added to the list
-  starts at the next summon. One taken off it is ignored from then on,
-  and unsubscribed at its next event; listed again, it starts at the next
-  summon.
+  starts at the next summon. One taken off it is unsubscribed then, or at
+  its next event when the list was changed in place; listed again, it
+  starts at the next summon.
 - **A source of your own.** `(ghost-companion-register-source NAME STARTER)`
   starts nothing. At summon STARTER is called with `emit` and returns a
   function that unsubscribes, called once. `(emit ORIGIN)` or
@@ -265,7 +266,8 @@ nothing else is listed, so nothing is sent without a look.
   `diff` may be missing: then the batch has the 20 lines either side of
   the latest change, and says why. Followed are the files a look would
   take. When the buffer of one was closed, or visits another file by
-  now, what was saved of the file is what changed.
+  now, what was saved of the file is what changed; one too long to read
+  back is only named, with a batch that has more to say.
 - **When.** A batch goes once a source listed as `observe` reported,
   `ghost-companion-observation-window` seconds (10) passed since the first
   pending activity, and Emacs saw no input for
@@ -284,7 +286,8 @@ nothing else is listed, so nothing is sent without a look.
   the oldest go first, and the batch says how many. The same event again
   in a row is counted, not repeated. Changes take 16,000 characters: a
   longer diff or excerpt is cut, and files beyond that wait for the next
-  batch.
+  batch. A batch still over the 65,536 characters `ghost observe` takes
+  is cut there, and its changes come again with the next.
   Every omission is marked.
 - **A reset.** When the watch shows the session was reset since summon,
   the unsent activity and the baselines are dropped: the first diff after

@@ -80,7 +80,7 @@ Built in are `buffer-edit', edits to the files of the project, and
 `file-saved', saves of them; `ghost-companion-register-source' adds
 others.  Neither says anything itself: every batch has the net change to
 the files edited, whichever source caused it.  A source added here
-starts at the next summon."
+starts at the next summon; one taken off stops then."
   :type '(alist :key-type symbol
                 :value-type (choice (const context) (const observe)))
   :group 'ghost)
@@ -103,6 +103,9 @@ It runs beside `ghost-companion-observation-window', not after it."
   "Characters of a batch each of its parts holds at most.
 The parts are the excerpt of a look, the events and the changes; what
 is over is omitted, and said to be.")
+
+(defconst ghost-companion--batch-limit 65536
+  "Characters `ghost observe' takes, counted as JavaScript counts them.")
 
 (defconst ghost-companion--event-limit 4000
   "Characters of one event that are kept; the rest is omitted.")
@@ -210,8 +213,8 @@ session when it happens, before a batch of what came before it goes."
   (add-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
   (add-hook 'ghost-keep-watch-functions #'ghost-companion--summoned-p)
   (add-hook 'before-change-functions #'ghost-companion--before-change)
-  (ghost--ensure-watch)
-  (ghost-companion--sync-sources))
+  (ghost-companion--watch)
+  (ghost-companion--start-sources))
 
 (defun ghost-companion--end ()
   "Stop the sources, and drop what the companion collected.
@@ -221,7 +224,7 @@ A batch in flight stays with the conversation it was sent to."
   (remove-hook 'ghost-keep-watch-functions #'ghost-companion--summoned-p)
   (remove-hook 'before-change-functions #'ghost-companion--before-change)
   (setq ghost-companion--session nil ghost-companion--process nil)
-  (ghost-companion--sync-sources)
+  (ghost-companion--stop-sources nil)
   (ghost-companion--forget nil)
   (setq ghost-companion--files nil))
 
@@ -239,6 +242,21 @@ A batch in flight stays with the conversation it was sent to."
 (defun ghost-companion--summoned-p ()
   "Non-nil while the companion is summoned."
   ghost-companion--session)
+
+(defun ghost-companion--watch ()
+  "Start the watch unless it runs, and again when `*ghost*' is killed.
+Killing the buffer ends its watch."
+  (ghost--ensure-watch)
+  (with-current-buffer (ghost--buffer)
+    (add-hook 'kill-buffer-hook #'ghost-companion--transcript-killed nil t)))
+
+(defun ghost-companion--transcript-killed ()
+  "Start the watch again once `*ghost*' is gone, while still summoned."
+  (when-let* ((session ghost-companion--session))
+    (run-at-time 0 nil
+                 (lambda ()
+                   (when (eq session ghost-companion--session)
+                     (with-demoted-errors "ghost: %S" (ghost-companion--watch)))))))
 
 (defun ghost-companion--selection-changed ()
   "Dismiss the companion when `*ghost*' shows another selection than its own."
@@ -266,11 +284,12 @@ The new session knows of no earlier batch."
 Registering starts nothing: list NAME in `ghost-companion-sources' and
 summon the ghost.  STARTER is then called with one argument, EMIT, and
 subscribes to what it reports.  It returns a function that unsubscribes,
-called once without arguments when the ghost is dismissed or NAME is no
-longer listed.
+called once without arguments when the ghost is dismissed or NAME is
+taken off the list.
 
 Call (EMIT ORIGIN) or (EMIT ORIGIN TEXT) for each event.  ORIGIN is the
-file or directory where it happened: an event from outside the summoned
+file or directory where it happened, relative to `default-directory' of
+the call when it is not absolute: an event from outside the summoned
 project is ignored, as is one that comes after the unsubscribing.  TEXT
 says what happened, a command with its status and output say, for the
 ghost to read; keep it short, as only its first part is kept when it is
@@ -278,45 +297,53 @@ long.  Without TEXT the event only counts as activity.  The source need
 not know when a batch is sent, nor to whom."
   (setf (alist-get name ghost-companion--starters) starter))
 
-(defun ghost-companion--sync-sources ()
-  "Start the sources `ghost-companion-sources' lists, and stop the others.
-Without a summoned companion, stop them all."
-  (let* ((session ghost-companion--session)
-         (stopped (seq-remove (lambda (source)
-                                (and session
-                                     (alist-get (car source) ghost-companion-sources)))
-                              ghost-companion--running)))
+(defun ghost-companion--start-sources ()
+  "Start the sources `ghost-companion-sources' lists."
+  (pcase-dolist (`(,name . ,mode) ghost-companion-sources)
+    (when-let* ((starter (and mode
+                              (not (assq name ghost-companion--running))
+                              (alist-get name ghost-companion--starters)))
+                (source (list name nil)))
+      ;; Running as it starts: it may report at once.
+      (push source ghost-companion--running)
+      (condition-case err
+          (setf (cadr source)
+                (funcall starter
+                         (lambda (origin &optional text)
+                           (ghost-companion--emit source origin text))))
+        (error (setq ghost-companion--running (delq source ghost-companion--running))
+               (message "ghost: the source %s did not start: %s"
+                        name (error-message-string err)))))))
+
+(defun ghost-companion--stop-sources (listed)
+  "Stop the running sources that LISTED leaves out, an alist of (NAME . MODE)."
+  (let ((stopped (seq-remove (lambda (source) (alist-get (car source) listed))
+                             ghost-companion--running)))
     ;; Before any is stopped, so that none is stopped twice, and what one
     ;; reports from now on is dropped.
     (setq ghost-companion--running (seq-difference ghost-companion--running stopped #'eq))
     (pcase-dolist (`(,_ ,stop) stopped)
       (when (functionp stop)
-        (with-demoted-errors "ghost: %S" (funcall stop))))
-    (when session
-      (pcase-dolist (`(,name . ,mode) ghost-companion-sources)
-        (when-let* ((starter (and mode
-                                  (not (assq name ghost-companion--running))
-                                  (alist-get name ghost-companion--starters)))
-                    (source (list name nil)))
-          ;; Running as it starts: it may report at once.
-          (push source ghost-companion--running)
-          (condition-case err
-              (setf (cadr source)
-                    (funcall starter
-                             (lambda (origin &optional text)
-                               (ghost-companion--emit source origin text))))
-            (error (setq ghost-companion--running (delq source ghost-companion--running))
-                   (message "ghost: the source %s did not start: %s"
-                            name (error-message-string err)))))))))
+        (with-demoted-errors "ghost: %S" (funcall stop))))))
+
+;; A source taken off the list is stopped then, not at the next summon.
+(add-variable-watcher
+ 'ghost-companion-sources
+ (lambda (_symbol listed operation where)
+   (when (and (eq operation 'set) (not where) (listp listed))
+     (ghost-companion--stop-sources listed))))
 
 (defun ghost-companion--emit (source origin text)
   "Take an event of SOURCE, a started source: TEXT, at ORIGIN."
   (when (memq source ghost-companion--running)
     (let* ((name (car source))
-           (mode (alist-get name ghost-companion-sources)))
+           (mode (alist-get name ghost-companion-sources))
+           ;; Where it is reported, not where the batch is made.
+           (origin (and (stringp origin) (expand-file-name origin))))
       (cond
-       ((not mode) (ghost-companion--sync-sources))
-       ((ghost-companion--within-p origin)
+       ;; Taken off the list in place, which no watcher sees.
+       ((not mode) (ghost-companion--stop-sources ghost-companion-sources))
+       ((and origin (ghost-companion--within-p origin))
         (when (and (stringp text) (not (string-blank-p text)))
           (let* ((whole (string-trim text))
                  (text (ghost-companion--cut whole ghost-companion--event-limit))
@@ -336,14 +363,13 @@ Without a summoned companion, stop them all."
         (unless ghost-companion--timer (ghost-companion--schedule)))))))
 
 (defun ghost-companion--within-p (origin)
-  "Non-nil when ORIGIN, a file or directory, is local and in the summoned project."
-  (and (stringp origin)
-       ;; Edits come from one file, keystroke after keystroke.
-       (or (equal origin ghost-companion--origin)
-           (and (not (file-remote-p origin))
-                (file-in-directory-p origin
-                                     (alist-get 'root (car ghost-companion--session)))
-                (setq ghost-companion--origin origin)))))
+  "Non-nil when ORIGIN, an absolute file name, is local and in the project."
+  ;; Edits come from one file, keystroke after keystroke.
+  (or (equal origin ghost-companion--origin)
+      (and (not (file-remote-p origin))
+           (file-in-directory-p origin
+                                (alist-get 'root (car ghost-companion--session)))
+           (setq ghost-companion--origin origin))))
 
 (defun ghost-companion--bound ()
   "Drop the oldest pending events beyond the bounds, and count them."
@@ -433,40 +459,48 @@ TEXT, nil without a change, says how each changed file differs from its
 baseline, in `ghost-companion--limit' characters.  REVISIONS has an
 \(ENTRY NEW TICK) for each file in TEXT: NEW is its text, the baseline
 once the ghost saw TEXT, and TICK tells whether it changed since."
-  (let ((left ghost-companion--limit) (later 0) changed parts revisions)
+  (let ((left ghost-companion--limit) (later 0) changed parts notes revisions)
     (maphash (lambda (file entry)
                (when (and (ghost-companion--file-p entry)
                           (ghost-companion--file-changed entry))
                  (push (cons file entry) changed)))
              ghost-companion--files)
     (pcase-dolist (`(,file . ,entry) (sort changed (lambda (a b) (string< (car a) (car b)))))
-      (ghost-companion--visit
-       file
-       (lambda ()
-         (let ((old (ghost-companion--file-text entry))
-               (new (and (<= (buffer-size) ghost-companion--baseline-limit)
-                         (ghost-companion--text))))
-           (cond
-            ;; Undone, or typed back.
-            ((and old new (string= old new))
-             (setf (ghost-companion--file-changed entry) nil))
-            ((<= left 0) (cl-incf later))
-            (t (let ((part (ghost-companion--change file entry new left)))
-                 (setq left (- left (length part)))
-                 (push part parts)
-                 (push (list entry new (ghost-companion--file-tick entry)) revisions))))))
-       ;; Too long a file to read back from the disk.
-       (lambda () (cl-incf later))))
+      (pcase (ghost-companion--visit
+              file
+              (lambda ()
+                (let ((old (ghost-companion--file-text entry))
+                      (new (and (<= (buffer-size) ghost-companion--baseline-limit)
+                                (ghost-companion--text))))
+                  (cond
+                   ;; Undone, or typed back.
+                   ((and old new (string= old new))
+                    (setf (ghost-companion--file-changed entry) nil))
+                   ((<= left 0) (cl-incf later))
+                   (t (let ((part (ghost-companion--change file entry new left)))
+                        (setq left (- left (length part)))
+                        (push part parts)
+                        (push (list entry new (ghost-companion--file-tick entry))
+                              revisions)))))))
+        ('long (push (cons entry (format "%s changed.  It is too long to read back.\n"
+                                         (ghost--where file)))
+                     notes))))
     (when (> later 0)
       (push (format "[Omitted: the changes to %d more files.]\n" later) parts))
+    ;; A note alone is nothing to send; it goes with what is.
+    (when parts
+      (pcase-dolist (`(,entry . ,note) notes)
+        (push note parts)
+        (push (list entry nil (ghost-companion--file-tick entry)) revisions)))
     (cons (and parts (string-join (nreverse parts) "\n")) revisions)))
 
-(defun ghost-companion--visit (file fn &optional else)
+(defun ghost-companion--visit (file fn)
   "Call FN where the text of FILE is: its buffer, else a copy of the file.
 The buffer may visit another file by now, or be gone: then what was
 saved is what changed.  A buffer `ghost-ask' now answers in another
-conversation is no longer followed.  Call ELSE for a file too long to
-copy; a file that is gone is passed over."
+conversation is no longer followed, nor is a file that now leads out of
+the project.  Return `long' for a file too long to copy, without calling
+FN; a file that is gone is passed over."
   (let ((buffer (get-file-buffer file))
         (size (file-attribute-size (file-attributes file))))
     (cond
@@ -476,7 +510,10 @@ copy; a file that is gone is passed over."
             (funcall fn)
           (puthash file 'other ghost-companion--files))))
      ((not size))
-     ((> size ghost-companion--baseline-limit) (when else (funcall else)))
+     ;; A link put in its place since.
+     ((not (file-in-directory-p file (alist-get 'root (car ghost-companion--session))))
+      (puthash file 'other ghost-companion--files))
+     ((> size ghost-companion--baseline-limit) 'long)
      (t (with-temp-buffer
           (insert-file-contents file)
           (set-buffer-modified-p nil)
@@ -517,11 +554,13 @@ Nil when `diff' cannot make one."
         (with-temp-buffer
           (write-region old nil from nil 'silent)
           (write-region new nil to nil 'silent)
-          (when (eql 1 (ignore-errors (call-process "diff" nil t nil "-U3" from to)))
+          ;; As text, whatever is in it.
+          (when (eql 1 (ignore-errors (call-process "diff" nil t nil "-a" "-U3" from to)))
             (goto-char (point-min))
             ;; Two lines that name the temporary files.
             (forward-line 2)
-            (buffer-substring (point) (point-max))))
+            (when (looking-at-p "@@ ")
+              (buffer-substring (point) (point-max)))))
       (delete-file from)
       (delete-file to))))
 
@@ -701,8 +740,10 @@ the pending activity with it: what comes now is of the next."
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
   (let* ((changes (ghost-companion--changes))
          (parts (delq nil (list look (ghost-companion--activity) (car changes))))
+         (whole (string-join parts "\n"))
+         (text (ghost-companion--fit whole))
          (batch (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
-                      :text (string-join parts "\n")
+                      :text text
                       :dir (or dir (alist-get 'root (car ghost-companion--session)))
                       :selection (car ghost-companion--session)
                       :files ghost-companion--files
@@ -710,12 +751,27 @@ the pending activity with it: what comes now is of the next."
                       :events ghost-companion--events
                       :omitted ghost-companion--omitted
                       :eligible ghost-companion--eligible
-                      :revisions (cdr changes)
+                      ;; Cut short, the changes come again with the next.
+                      :revisions (and (eq text whole) (cdr changes))
                       :retried nil)))
     (setq ghost-companion--timer nil
           ghost-companion--events nil ghost-companion--omitted 0
           ghost-companion--start nil ghost-companion--eligible nil)
     (when parts (ghost-companion--send batch))))
+
+(defun ghost-companion--fit (text)
+  "TEXT, or as much of it as `ghost observe' takes, and a note of the cut.
+Each part has its bound, but not what fences and paths add to it, and a
+character beyond the BMP counts twice there."
+  (let ((wide (lambda (char) (> char #xFFFF))))
+    (if (<= (+ (length text) (cl-count-if wide text)) ghost-companion--batch-limit)
+        text
+      (let* ((note "\n[Omitted: the rest, more than one observation holds.]\n")
+             (room (- ghost-companion--batch-limit (length note)))
+             (end 0))
+        (while (>= (cl-decf room (if (funcall wide (aref text end)) 2 1)) 0)
+          (cl-incf end))
+        (concat (substring text 0 end) note)))))
 
 (defun ghost-companion--send (batch)
   "Send BATCH, with a watch to bring the remark.
