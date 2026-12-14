@@ -43,15 +43,16 @@
 ;;   (defun my-eshell-source (emit)
 ;;     (let* ((command nil)
 ;;            (keep (lambda ()
-;;                    (setq command (string-trim
-;;                                   (buffer-substring-no-properties
-;;                                    eshell-last-input-start
-;;                                    eshell-last-input-end)))))
+;;                    (setq command
+;;                          (cons default-directory
+;;                                (string-trim (buffer-substring-no-properties
+;;                                              eshell-last-input-start
+;;                                              eshell-last-input-end))))))
 ;;            (report (lambda ()
 ;;                      (when command
-;;                        (funcall emit default-directory
+;;                        (funcall emit (car command)
 ;;                                 (format "$ %s\nexit status %d"
-;;                                         command eshell-last-command-status))
+;;                                         (cdr command) eshell-last-command-status))
 ;;                        (setq command nil)))))
 ;;       (add-hook 'eshell-pre-command-hook keep)
 ;;       (add-hook 'eshell-post-command-hook report)
@@ -116,6 +117,9 @@ is over is omitted, and said to be.")
 (defconst ghost-companion--baseline-limit 200000
   "Characters of a file a baseline holds at most; a longer file has none.")
 
+(defconst ghost-companion--baselines-limit 4000000
+  "Characters the baselines of a session hold together at most.")
+
 (defconst ghost-companion--retry-delay 5
   "Seconds before a batch that may or may not have arrived is sent again.")
 
@@ -144,7 +148,7 @@ longer that table.")
   "When the companion was summoned, or the session last seen to be reset.")
 
 (defvar ghost-companion--origin nil
-  "The origin of the last event found to be in the project.")
+  "The origin of the last event as (ORIGIN . WITHIN), WITHIN whether it was taken.")
 
 (defvar ghost-companion--events nil
   "The pending events that say something, newest first.
@@ -176,8 +180,10 @@ It ended without an outcome, so it may or may not have arrived.")
 TEXT is its baseline, the text the ghost last saw, or the text before
 the first change; nil for a file too long to keep.  SINCE says which.
 CHANGED is where it last changed since the baseline, or nil.  TICK
-counts its changes, to tell whether one came while a batch was out."
-  text since changed (tick 0))
+counts its changes, to tell whether one came while a batch was out.
+BUFFER is where it was last seen: when that no longer visits it, what
+the ghost saw of it may never have been saved."
+  text since changed (tick 0) buffer)
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
@@ -290,7 +296,8 @@ taken off the list.
 Call (EMIT ORIGIN) or (EMIT ORIGIN TEXT) for each event.  ORIGIN is the
 file or directory where it happened, relative to `default-directory' of
 the call when it is not absolute: an event from outside the summoned
-project is ignored, as is one that comes after the unsubscribing.  TEXT
+project or from a project nested in it is ignored, as is one that comes
+after the unsubscribing.  TEXT
 says what happened, a command with its status and output say, for the
 ghost to read; keep it short, as only its first part is kept when it is
 long.  Without TEXT the event only counts as activity.  The source need
@@ -363,13 +370,23 @@ not know when a batch is sent, nor to whom."
         (unless ghost-companion--timer (ghost-companion--schedule)))))))
 
 (defun ghost-companion--within-p (origin)
-  "Non-nil when ORIGIN, an absolute file name, is local and in the project."
+  "Non-nil when ORIGIN, an absolute file name, is of the summoned project.
+It is local, in its directory, and not in a project nested there, where
+`ghost-ask' would reach another conversation."
   ;; Edits come from one file, keystroke after keystroke.
-  (or (equal origin ghost-companion--origin)
-      (and (not (file-remote-p origin))
-           (file-in-directory-p origin
-                                (alist-get 'root (car ghost-companion--session)))
-           (setq ghost-companion--origin origin))))
+  (unless (equal origin (car ghost-companion--origin))
+    (setq ghost-companion--origin
+          (cons origin
+                (let ((root (alist-get 'root (car ghost-companion--session))))
+                  (and (not (file-remote-p origin))
+                       (file-in-directory-p origin root)
+                       (with-temp-buffer
+                         (setq default-directory
+                               (if (file-directory-p origin)
+                                   (file-name-as-directory origin)
+                                 (file-name-directory origin)))
+                         (ignore-errors (file-equal-p (ghost--workspace) root))))))))
+  (cdr ghost-companion--origin))
 
 (defun ghost-companion--bound ()
   "Drop the oldest pending events beyond the bounds, and count them."
@@ -432,12 +449,24 @@ The first call makes it, with the text of the buffer as its baseline:
                               (if (and (ghost-companion--project-file-p)
                                        (ignore-errors (ghost-companion--here-p)))
                                   (ghost-companion--file-create
-                                   :text (and (<= (buffer-size) ghost-companion--baseline-limit)
+                                   :text (and (ghost-companion--room-p (buffer-size) nil)
                                               (ghost-companion--text))
-                                   :since ghost-companion--since)
+                                   :since ghost-companion--since
+                                   :buffer (current-buffer))
                                 'other)
                               files))))
       (and (ghost-companion--file-p entry) entry))))
+
+(defun ghost-companion--room-p (size entry)
+  "Non-nil when there is room for a baseline of SIZE characters for ENTRY.
+One file and all of them together have their bounds."
+  (and (<= size ghost-companion--baseline-limit)
+       (let ((kept size))
+         (maphash (lambda (_file other)
+                    (when (and (ghost-companion--file-p other) (not (eq other entry)))
+                      (cl-incf kept (length (ghost-companion--file-text other)))))
+                  ghost-companion--files)
+         (<= kept ghost-companion--baselines-limit))))
 
 (defun ghost-companion--text ()
   "The whole text of the current buffer."
@@ -450,7 +479,8 @@ The first call makes it, with the text of the buffer as its baseline:
   ;; An error in a change hook empties the hook.
   (ignore-errors
     (when-let* ((entry (ghost-companion--entry)))
-      (setf (ghost-companion--file-changed entry) beg)
+      (setf (ghost-companion--file-changed entry) beg
+            (ghost-companion--file-buffer entry) (current-buffer))
       (cl-incf (ghost-companion--file-tick entry)))))
 
 (defun ghost-companion--changes ()
@@ -461,16 +491,25 @@ baseline, in `ghost-companion--limit' characters.  REVISIONS has an
 once the ghost saw TEXT, and TICK tells whether it changed since."
   (let ((left ghost-companion--limit) (later 0) changed parts notes revisions)
     (maphash (lambda (file entry)
-               (when (and (ghost-companion--file-p entry)
-                          (ghost-companion--file-changed entry))
-                 (push (cons file entry) changed)))
+               (when (ghost-companion--file-p entry)
+                 (let ((buffer (ghost-companion--file-buffer entry)))
+                   ;; Closed or written elsewhere, maybe with edits the
+                   ;; ghost saw and nobody saved: compare what was saved.
+                   (when (and buffer
+                              (not (and (buffer-live-p buffer)
+                                        (equal (buffer-file-name buffer) file))))
+                     (setf (ghost-companion--file-buffer entry) nil)
+                     (unless (ghost-companion--file-changed entry)
+                       (setf (ghost-companion--file-changed entry) 1))))
+                 (when (ghost-companion--file-changed entry)
+                   (push (cons file entry) changed))))
              ghost-companion--files)
     (pcase-dolist (`(,file . ,entry) (sort changed (lambda (a b) (string< (car a) (car b)))))
       (pcase (ghost-companion--visit
               file
               (lambda ()
                 (let ((old (ghost-companion--file-text entry))
-                      (new (and (<= (buffer-size) ghost-companion--baseline-limit)
+                      (new (and (ghost-companion--room-p (buffer-size) entry)
                                 (ghost-companion--text))))
                   (cond
                    ;; Undone, or typed back.
@@ -497,29 +536,29 @@ once the ghost saw TEXT, and TICK tells whether it changed since."
 (defun ghost-companion--visit (file fn)
   "Call FN where the text of FILE is: its buffer, else a copy of the file.
 The buffer may visit another file by now, or be gone: then what was
-saved is what changed.  A buffer `ghost-ask' now answers in another
-conversation is no longer followed, nor is a file that now leads out of
-the project.  Return `long' for a file too long to copy, without calling
-FN; a file that is gone is passed over."
+saved is what changed.  A file that now leads out of the project is no
+longer followed, nor is a buffer `ghost-ask' now answers in another
+conversation.  Return `long' for a file too long to copy, without
+calling FN; a file that is gone or cannot be read is passed over."
   (let ((buffer (get-file-buffer file))
         (size (file-attribute-size (file-attributes file))))
     (cond
+     ;; A link put in its place since.
+     ((not (file-in-directory-p file (alist-get 'root (car ghost-companion--session))))
+      (puthash file 'other ghost-companion--files))
      (buffer
       (with-current-buffer buffer
         (if (ignore-errors (ghost-companion--here-p))
             (funcall fn)
           (puthash file 'other ghost-companion--files))))
      ((not size))
-     ;; A link put in its place since.
-     ((not (file-in-directory-p file (alist-get 'root (car ghost-companion--session))))
-      (puthash file 'other ghost-companion--files))
      ((> size ghost-companion--baseline-limit) 'long)
      (t (with-temp-buffer
-          (insert-file-contents file)
-          (set-buffer-modified-p nil)
-          ;; For the path and the language of an excerpt.
-          (let ((buffer-file-name file))
-            (funcall fn)))))))
+          (when (ignore-errors (insert-file-contents file))
+            (set-buffer-modified-p nil)
+            ;; For the path and the language of an excerpt.
+            (let ((buffer-file-name file))
+              (funcall fn))))))))
 
 (defun ghost-companion--change (file entry new limit)
   "How FILE, of ENTRY and this buffer, changed, in about LIMIT characters.
@@ -535,7 +574,7 @@ latest change."
                 (ghost-companion--block (ghost-companion--cut diff limit) "diff"))
       (format "%s changed%s.  No diff, as %s: the text around the latest change.\n\n%s"
               where unsaved
-              (if (and old new) "`diff' did not run" "no copy is kept of so long a file")
+              (if (and old new) "`diff' did not run" "no copy of its text is kept")
               (save-excursion
                 (save-restriction
                   (widen)
@@ -581,7 +620,8 @@ Nil when `diff' cannot make one."
 (defun ghost-companion--advance (revisions)
   "Make REVISIONS, which the ghost saw, the baselines of their files."
   (pcase-dolist (`(,entry ,text ,tick) revisions)
-    (when text
+    ;; Other files may have taken the room since it was read.
+    (when (and text (ghost-companion--room-p (length text) entry))
       (setf (ghost-companion--file-text entry) text
             (ghost-companion--file-since entry) "the last observation"))
     (when (eql tick (ghost-companion--file-tick entry))

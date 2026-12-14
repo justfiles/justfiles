@@ -635,7 +635,19 @@ Return the batch, once its outcome is taken."
       (funcall ghost-companion-test--emit temporary-file-directory "elsewhere")
       (funcall ghost-companion-test--emit "/ssh:example:/src/" "remote")
       (should-not ghost-companion--start)
-      (funcall ghost-companion-test--emit (expand-file-name "sub/" root) "here")
+      ;; As are those from a project nested in it, another conversation.
+      (let ((sub (expand-file-name "sub/" root))
+            (nested (expand-file-name "vendor/" root)))
+        (make-directory sub)
+        (make-directory nested)
+        (cl-letf (((symbol-function 'project-current)
+                   (lambda (&rest _)
+                     (cons 'transient
+                           (if (file-in-directory-p default-directory nested) nested root)))))
+          (funcall ghost-companion-test--emit nested "nested")
+          (funcall ghost-companion-test--emit (expand-file-name "lib.c" nested) "nested")
+          (should-not ghost-companion--start)
+          (funcall ghost-companion-test--emit sub "here")))
       (should (= (length ghost-companion--events) 1))
       ;; A relative origin is where it was reported from.
       (let ((default-directory root))
@@ -1052,7 +1064,7 @@ Return the batch, once its outcome is taken."
         (let ((batch (ghost-companion-test--deliver 110 :reply ghost-companion-test--silent)))
           (should (string-prefix-p
                    (concat "/count.c changed, with changes not yet saved.  No diff, as no "
-                           "copy is kept of so long a file: the text around the latest "
+                           "copy of its text is kept: the text around the latest "
                            "change.\n\nFrom /count.c, lines 10-50:\n\n```c\nline 10\n")
                    batch))
           (should (string-search "\none two three line 30\n" batch)))
@@ -1080,7 +1092,7 @@ Return the batch, once its outcome is taken."
         (let ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)))
           (should (string-prefix-p
                    (concat "/count.c changed, with changes not yet saved.  No diff, as no "
-                           "copy is kept of so long a file: the text around the latest "
+                           "copy of its text is kept: the text around the latest "
                            "change.\n\n")
                    batch)))
         ;; The text from before is still the baseline, and the long one no copy.
@@ -1251,6 +1263,86 @@ Return the batch, once its outcome is taken."
       (should (string-search "since summon, with changes not yet saved:\n\n```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one two line 1\n"
                              (ghost-companion-test--deliver
                               30 :reply ghost-companion-test--silent))))))
+
+(ert-deftest ghost-companion-test-reads-no-file-that-leads-out-of-the-project ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe)))
+    (let ((file (expand-file-name "wc.c" root))
+          (outside (make-temp-file "ghost-outside" nil ".c" "secret\n")))
+      (unwind-protect
+          (with-current-buffer (find-file-noselect file)
+            (ghost-companion-test--type 0 "int n;\n")
+            (save-buffer 0)
+            ;; A link in its place, and the buffer shows where it leads.
+            (delete-file file)
+            (make-symbolic-link outside file)
+            (revert-buffer t t)
+            (should (equal (buffer-string) "secret\n"))
+            (ghost-companion-test--at 100)
+            (should-not ghost-companion--process)
+            (should (eq (gethash file ghost-companion--files) 'other))
+            (kill-buffer))
+        (delete-file outside)))))
+
+(ert-deftest ghost-companion-test-a-file-it-cannot-read-holds-nothing-back ()
+  (ghost-companion-test--with
+    (let ((file (expand-file-name "wc.c" root)))
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 0 "int n;\n")
+        (save-buffer 0)
+        (kill-buffer))
+      (delete-file file)
+      (make-directory file)
+      (with-current-buffer source
+        (ghost-companion-test--type 0 "one "))
+      (funcall ghost-companion-test--emit root "$ make")
+      (let ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)))
+        (should (string-search "$ make" batch))
+        (should (string-search "+one line 1" batch))
+        (should-not (string-search "wc.c" batch))))))
+
+(ert-deftest ghost-companion-test-tells-of-edits-it-saw-that-were-never-saved ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe) (test . observe)))
+    (let ((file (expand-file-name "wc.c" root)))
+      (write-region "int n;\n" nil file)
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 0 "long m;\n")
+        (should (string-search "+long m;" (ghost-companion-test--deliver
+                                          10 :reply ghost-companion-test--silent)))
+        ;; Thrown away with the buffer: the file is as it was at summon.
+        (set-buffer-modified-p nil)
+        (kill-buffer))
+      (funcall ghost-companion-test--emit root "$ make")
+      (should (string-search
+               (concat "/wc.c changed since the last observation:\n\n"
+                       "```diff\n@@ -1,2 +1 @@\n-long m;\n int n;\n```\n")
+               (ghost-companion-test--deliver 20 :reply ghost-companion-test--silent)))
+      ;; Said once.
+      (funcall ghost-companion-test--emit root "$ make")
+      (should-not (string-search "wc.c" (ghost-companion-test--deliver
+                                         30 :reply ghost-companion-test--silent))))))
+
+(ert-deftest ghost-companion-test-bounds-the-copies-it-keeps-together ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe)))
+    ;; Room for `count.c', and not for the next file with it.
+    (let ((ghost-companion--baselines-limit (+ (buffer-size source) 10)))
+      (with-current-buffer source
+        (ghost-companion-test--type 0 "one "))
+      (with-current-buffer (find-file-noselect (expand-file-name "wc.c" root))
+        (insert "int n;\nint m;\nint o;\n")
+        (set-buffer-modified-p nil)
+        (goto-char (point-min))
+        (ghost-companion-test--type 0 "long ")
+        (let ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)))
+          (should (string-search "/count.c changed since summon" batch))
+          (should (string-search
+                   (concat "/wc.c changed, with changes not yet saved.  No diff, as no "
+                           "copy of its text is kept: the text around the latest change.\n")
+                   batch)))
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
 
 (ert-deftest ghost-companion-test-fits-an-excerpt-in-what-is-left-for-changes ()
   (ghost-companion-test--with

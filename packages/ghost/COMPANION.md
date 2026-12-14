@@ -228,22 +228,24 @@ nothing else is listed, so nothing is sent without a look.
   `(emit ORIGIN TEXT)` reports an event: ORIGIN is the file or directory
   where it happened, and TEXT what the ghost should read of it, of which
   the first 4,000 characters are kept. An event from outside the project,
-  or after dismissal or another summon, is dropped. This one reports the
-  commands that end in Eshell:
+  from a project nested in it, where `ghost-ask` reaches another
+  conversation, or after dismissal or another summon, is dropped. This
+  one reports the commands that end in Eshell, each where it was run:
 
   ```elisp
   (defun my-eshell-source (emit)
     (let* ((command nil)
            (keep (lambda ()
-                   (setq command (string-trim
-                                  (buffer-substring-no-properties
-                                   eshell-last-input-start
-                                   eshell-last-input-end)))))
+                   (setq command
+                         (cons default-directory
+                               (string-trim (buffer-substring-no-properties
+                                             eshell-last-input-start
+                                             eshell-last-input-end))))))
            (report (lambda ()
                      (when command
-                       (funcall emit default-directory
+                       (funcall emit (car command)
                                 (format "$ %s\nexit status %d"
-                                        command eshell-last-command-status))
+                                        (cdr command) eshell-last-command-status))
                        (setq command nil)))))
       (add-hook 'eshell-pre-command-hook keep)
       (add-hook 'eshell-post-command-hook report)
@@ -266,8 +268,10 @@ nothing else is listed, so nothing is sent without a look.
   `diff` may be missing: then the batch has the 20 lines either side of
   the latest change, and says why. Followed are the files a look would
   take. When the buffer of one was closed, or visits another file by
-  now, what was saved of the file is what changed; one too long to read
-  back is only named, with a batch that has more to say.
+  now, what was saved of the file is what changed, edits the ghost saw
+  and nobody saved among it; one too long to read back is only named,
+  with a batch that has more to say. The copies of a session take
+  4,000,000 characters together: a file beyond that has none.
 - **When.** A batch goes once a source listed as `observe` reported,
   `ghost-companion-observation-window` seconds (10) passed since the first
   pending activity, and Emacs saw no input for
