@@ -600,7 +600,7 @@ HOW is `ask', `steer', or a function called with the answer."
 (defun ghost--prompt (label how)
   "The minibuffer prompt for an ask sent as HOW, about LABEL when non-nil."
   (let* ((queue (and (not (eq how 'steer))
-		     (or (alist-get 'busy ghost--status)
+		     (or (ghost--working-p)
 			 (> (or (alist-get 'queued ghost--status) 0) 0))))
 	 (short (and-let* (queue (window (ghost--prompt-window)))
 		  (< (window-body-width window) ghost--lite-columns))))
@@ -1158,7 +1158,7 @@ The header line names LABEL, the region, when non-nil."
 (defun ghost--lighter ()
   "The mode-line lighter: idle, busy, or an unseen answer."
   (when (or ghost--selection ghost--watch ghost--unseen)
-    (let ((busy (alist-get 'busy ghost--status)))
+    (let ((busy (ghost--working-p)))
       (propertize (concat " " (ghost--name)
                           (cond (ghost--unseen "●") (busy "…")))
                   'face (cond (ghost--unseen 'ghost-unseen) (busy 'ghost-busy))
@@ -1305,7 +1305,7 @@ The window stays through `delete-other-windows', as a sidebar does."
   "Current availability, with the queue only when nonempty."
   (let-alist ghost--status
     (concat (cond ((null ghost--status) (propertize "Not watching" 'face 'shadow))
-		  (.busy (propertize "● Busy" 'face 'ghost-busy))
+		  ((ghost--working-p) (propertize "● Busy" 'face 'ghost-busy))
 		  (ghost--sending (propertize "Sending" 'face 'ghost-busy))
 		  (.consolidation.running (propertize "Updating memory" 'face 'ghost-busy))
 		  (t (propertize "● Ready" 'face 'success)))
@@ -1451,7 +1451,7 @@ The window stays through `delete-other-windows', as a sidebar does."
     (let-alist ghost--status
       (string-join
        (delq nil
-             (list (if .busy "busy" "idle")
+             (list (if (ghost--working-p) "busy" "idle")
 		   (ghost--context-indicator .context)
                    (and .queued (> .queued 0) (format "%d queued" .queued))
                    (and .consolidation
@@ -1498,13 +1498,20 @@ Built once per mode, and kept until the watch starts again."
   (when (cdr ghost--avatar) (image-flush (cdr ghost--avatar) t))
   (setq ghost--avatar nil))
 
+(defun ghost--working-p (&optional status)
+  "Whether STATUS, by default the ghost's, shows a turn being answered.
+An observation is background work: busy, which keeps the watch, but
+nothing to show until its remark."
+  (let ((status (or status ghost--status)))
+    (and (alist-get 'busy status) (not (alist-get 'observing status)))))
+
 (defun ghost--event (event)
   "Apply one watch EVENT to `*ghost*' and the status."
   (let-alist event
     (pcase .type
       ("snapshot"
        (setq ghost--status .status ghost--running nil
-             ghost--turn (and .status.busy (list (current-time))))
+             ghost--turn (and (ghost--working-p) (list (current-time))))
        (ghost--render-snapshot .transcript))
       ("entry"
        (when (equal .entry.kind "tool")
@@ -1518,14 +1525,14 @@ Built once per mode, and kept until the watch starts again."
        (unless (alist-get 'busy .status) (setq ghost--running nil))
        (unless (ghost--visible-p) (ghost--arm-idle)))
       ("error" (message "ghost: %s" .message)))
-    (when (alist-get 'busy ghost--status) (setq ghost--sending nil)))
+    (when (ghost--working-p) (setq ghost--sending nil)))
   (ghost--update-activity)
   (force-mode-line-update t))
 
 (defun ghost--set-status (status)
   "Take STATUS as the ghost's, timing its turn from busy to idle."
-  (let ((was (alist-get 'busy ghost--status))
-        (busy (alist-get 'busy status)))
+  (let ((was (ghost--working-p))
+        (busy (ghost--working-p status)))
     (cond ((and busy (not was)) (setq ghost--turn (list (current-time))))
           ((and was (not busy) ghost--turn) (setcdr ghost--turn (current-time)))))
   (setq ghost--status status))
@@ -1867,7 +1874,7 @@ Kept, it would hide the new log's entries up to it."
 
 (defun ghost--activity-label ()
   "What the ghost is doing: a label, `writing', or nil when nothing."
-  (cond ((not (alist-get 'busy ghost--status)) (and ghost--sending "sending"))
+  (cond ((not (ghost--working-p)) (and ghost--sending "sending"))
         (ghost--running
          (concat "running "
                  (string-join (delete-dups (reverse (mapcar #'cdr ghost--running)))

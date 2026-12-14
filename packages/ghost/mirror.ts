@@ -2,7 +2,7 @@ import type { EntryRecord } from '@earendil-works/pi-durable'
 import type { Layout } from './paths.ts'
 import { names, readText } from './sections.ts'
 import { dayInTz } from './timezone.ts'
-import { toEntry } from './transcript.ts'
+import { step } from './transcript.ts'
 import type { ShellRecord, TranscriptEntry, MemoryVolume as Volume } from './types.ts'
 
 /**
@@ -33,6 +33,8 @@ interface MirrorDeps {
 	timeZone: string
 	/** The conversation's entries after `id`, or all of them, oldest first. */
 	scan(after: number | undefined): AsyncIterable<EntryRecord>
+	/** Whether the entries after `id` answer an observation; false for none. */
+	observingAfter(id: number | undefined): Promise<boolean>
 }
 
 /**
@@ -40,15 +42,24 @@ interface MirrorDeps {
  * in order. An entry goes to the day it was said, or to the newest file's day when that is
  * later (an entry without a time, a changed time zone), so the newest file always holds the
  * newest entry. That is read back at open, and a reopened ghost carries on from it. `sync` runs one pass at a time; calls during a pass
- * share the one queued after it.
+ * share the one queued after it. Of an observation it keeps only a remark, as the transcript does.
  */
-export function createMirror({ volume, paths, shellId, timeZone, scan }: MirrorDeps) {
+export function createMirror({
+	volume,
+	paths,
+	shellId,
+	timeZone,
+	scan,
+	observingAfter
+}: MirrorDeps) {
 	const dir = paths.shellTranscripts(shellId)
 	// Read from the files by the first pass; passes run one at a time.
 	let loaded = false
 	let mark: number | undefined
 	let day: string | undefined
 	let torn: string | undefined
+	// Whether the entries after the mark answer an observation, whose work it leaves out.
+	let observing = false
 	let chain: Promise<void> = Promise.resolve()
 	let queued = false
 	let stopped = false
@@ -77,10 +88,14 @@ export function createMirror({ volume, paths, shellId, timeZone, scan }: MirrorD
 	async function pass(): Promise<void> {
 		if (!loaded) {
 			;({ mark, day, torn } = await newest())
+			observing = await observingAfter(mark)
 			loaded = true
 		}
 		for await (const record of scan(mark)) {
-			const entry = toEntry(record)
+			// Stepping a record twice, after a failed pass, gives the same state.
+			const shown = step(record, observing)
+			observing = shown.observing
+			const entry = shown.entry
 			if (entry !== undefined && entry.kind !== 'tool') {
 				const at = new Date(entry.at ?? Date.now())
 				const said = dayInTz(at, timeZone)

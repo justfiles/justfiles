@@ -8,13 +8,14 @@ import { files } from './files.ts'
 import { withHtml } from './html.ts'
 import { main } from './main.ts'
 import { rulesFile, volumeCwd } from './paths.ts'
-import { type Reply, THINKING_LEVELS } from './protocol.ts'
+import { OBSERVATION_LIMIT, type Reply, THINKING_LEVELS } from './protocol.ts'
 import { selection } from './selection.ts'
 
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
   ghost context
   ghost ask "<text>" [--context <text>] [--steer] [--json]
+  ghost observe [--json] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
   ghost watch [--json [--html]]
   ghost new [--handoff <text>]
@@ -24,8 +25,26 @@ const USAGE = `usage:
   ghost login [--device]
   ghost serve`
 
-/** How often an ask is sent again after the daemon went away mid-answer. */
+/** How often an ask or observation is sent again after the daemon went away mid-answer. */
 const RETRIES = 3
+
+/** The exit status of an observation turned away because the ghost was busy. */
+const BUSY = 3
+
+const OPTIONS = {
+	agent: { type: 'string' },
+	workspace: { type: 'string' },
+	kb: { type: 'string' },
+	json: { type: 'boolean' },
+	html: { type: 'boolean' },
+	steer: { type: 'boolean' },
+	system: { type: 'string' },
+	model: { type: 'string' },
+	effort: { type: 'string' },
+	handoff: { type: 'string' },
+	context: { type: 'string' },
+	device: { type: 'boolean' }
+} as const
 
 async function run(argv: string[]): Promise<number> {
 	const {
@@ -34,20 +53,7 @@ async function run(argv: string[]): Promise<number> {
 	} = parseArgs({
 		args: argv,
 		allowPositionals: true,
-		options: {
-			agent: { type: 'string' },
-			workspace: { type: 'string' },
-			kb: { type: 'string' },
-			json: { type: 'boolean' },
-			html: { type: 'boolean' },
-			steer: { type: 'boolean' },
-			system: { type: 'string' },
-			model: { type: 'string' },
-			effort: { type: 'string' },
-			handoff: { type: 'string' },
-			context: { type: 'string' },
-			device: { type: 'boolean' }
-		}
+		options: OPTIONS
 	})
 	const selected = selection(values)
 	const { runtime: dir, home, agent, root } = selected
@@ -117,6 +123,55 @@ async function run(argv: string[]): Promise<number> {
 				} catch (error) {
 					if (!(error instanceof Lost) || attempt === RETRIES) throw error
 					if (printed && !values.json) process.stdout.write('\n')
+				}
+			}
+		}
+		case 'observe': {
+			// Only the selection and --json apply; another option must not be silently dropped.
+			const options = Object.keys(values).filter(
+				(key) => !['agent', 'workspace', 'kb', 'json'].includes(key)
+			)
+			// With --json every outcome is one line on stdout, a local refusal too.
+			const refuse = (message: string, code: number) => {
+				if (values.json) json({ type: 'error', message })
+				else console.error(`ghost: ${message}`)
+				return code
+			}
+			if (options.length > 0 || positionals.length > 0)
+				return refuse('observe takes only --json and the selection flags', 2)
+			if (process.stdin.isTTY) return refuse('observe reads a batch of activity on stdin', 2)
+			const text = await stdin(OBSERVATION_LIMIT)
+			if (text === undefined) return refuse('an observation batch must be UTF-8', 2)
+			if (text.trim() === '') return refuse('observe reads a batch of activity on stdin', 2)
+			if (text.length > OBSERVATION_LIMIT)
+				return refuse(`an observation holds at most ${OBSERVATION_LIMIT} characters`, 2)
+			const request = {
+				type: 'observe' as const,
+				id: randomUUID(),
+				text,
+				cwd: volumeCwd(process.cwd(), root)
+			}
+			// The same id every time: the ghost observes it once, however often it is sent.
+			for (let attempt = 0; ; attempt++) {
+				let code = 1
+				try {
+					await exchange(await connectOrStart(dir), request, (reply) => {
+						if (reply.type !== 'observed' && reply.type !== 'error') return false
+						// A daemon from before `observe` refuses it as an unknown request: a failure.
+						if (values.json) json(reply)
+						else if (reply.type === 'error') console.error(`ghost: ${reply.message}`)
+						else if (reply.status === 'remark') process.stdout.write(`${reply.text}\n`)
+						else if (reply.status === 'busy') console.error('ghost: busy')
+						else if (reply.status === 'failed')
+							console.error(`ghost: ${reply.failure.kind}: ${reply.failure.message}`)
+						if (reply.type === 'observed')
+							code = reply.status === 'busy' ? BUSY : reply.status === 'failed' ? 1 : 0
+						return true
+					})
+					return code
+				} catch (error) {
+					if (error instanceof Lost && attempt < RETRIES) continue
+					return refuse(error instanceof Error ? error.message : String(error), 1)
 				}
 			}
 		}
@@ -208,6 +263,26 @@ async function run(argv: string[]): Promise<number> {
 	return 2
 }
 
+/**
+ * Stdin as UTF-8, read no further than just past `limit` characters; undefined when it is not
+ * UTF-8, which must not reach the model altered.
+ */
+async function stdin(limit: number): Promise<string | undefined> {
+	const decoder = new TextDecoder('utf-8', { fatal: true })
+	let text = ''
+	try {
+		for await (const chunk of process.stdin) {
+			text += decoder.decode(chunk, { stream: true })
+			if (text.length > limit) return text
+		}
+		return text + decoder.decode()
+	} catch (error) {
+		// The decoder's refusal; a failed read is an error of its own.
+		if (error instanceof TypeError) return undefined
+		throw error
+	}
+}
+
 /** A real path as the ghost reaches it: its Volume path, else its path on this machine. */
 function where(path: string, root: string): string {
 	const volumePath = volumeCwd(path, root)
@@ -292,12 +367,26 @@ function printer({ echo }: { echo: boolean }) {
 	}
 }
 
-run(process.argv.slice(2)).then(
+/** Whether `argv` asks for `observe --json`, whose every outcome is one line of JSON. */
+function observesInJson(argv: string[]): boolean {
+	const { values, positionals } = parseArgs({
+		args: argv,
+		allowPositionals: true,
+		strict: false,
+		options: OPTIONS
+	})
+	return positionals[0] === 'observe' && values.json === true
+}
+
+const argv = process.argv.slice(2)
+run(argv).then(
 	(code) => {
 		process.exitCode = code
 	},
 	(error: unknown) => {
-		console.error(`ghost: ${error instanceof Error ? error.message : String(error)}`)
+		const message = error instanceof Error ? error.message : String(error)
+		if (observesInJson(argv)) json({ type: 'error', message })
+		else console.error(`ghost: ${message}`)
 		process.exitCode = 1
 	}
 )

@@ -119,6 +119,14 @@ export interface Ghost {
 		text: string,
 		opts: { id: string; whenBusy?: 'queue' | 'steer'; cwd?: string; context?: string }
 	): Promise<Settled>
+	/**
+	 * Show the agent `batch`, an account of what the user did, in the same conversation as
+	 * their asks. It is not their words: the model reads it as data, may use no tool but
+	 * `stay_silent`, and either remarks or ends silently. Admitted only while idle, never
+	 * queued; a retry with the same `id` waits for the same observation. The transcript shows
+	 * only a remark, as an ordinary answer.
+	 */
+	observe(batch: string, opts: { id: string; cwd?: string }): Promise<Observed>
 	abort(): Promise<void>
 	/**
 	 * Start a new context; the model no longer sees older entries. Notes on the old one go to
@@ -132,6 +140,16 @@ export interface Ghost {
 
 export type Settled =
 	| { id: string; status: 'done'; text: string }
+	| { id: string; status: 'failed'; failure: Failure }
+
+/**
+ * How an observation ended: a remark, the agent choosing silence, `busy` when another input
+ * was being answered so it was never admitted, or failed.
+ */
+export type Observed =
+	| { id: string; status: 'remark'; text: string }
+	| { id: string; status: 'silent' }
+	| { id: string; status: 'busy' }
 	| { id: string; status: 'failed'; failure: Failure }
 
 export interface Failure {
@@ -173,6 +191,8 @@ export type TranscriptEntry = (
 export interface GhostStatus {
 	/** An input is being answered. */
 	busy: boolean
+	/** The input being answered is an observation: background work with nothing to show yet. */
+	observing?: true
 	/** Inputs waiting for the current one. */
 	queued: number
 	/**

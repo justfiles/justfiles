@@ -1,5 +1,5 @@
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
-import type { Settled, TranscriptEvent } from '@justfiles/ghost'
+import type { Observed, Settled, TranscriptEvent } from '@justfiles/ghost'
 
 // The socket protocol: JSON lines, one message per line, each way. A connection gets the
 // ghost's watch stream from the start, snapshot first.
@@ -7,6 +7,11 @@ import type { Settled, TranscriptEvent } from '@justfiles/ghost'
 export type Request =
 	/** `context` says where the user asked from; the model reads it beside `text`. */
 	| { type: 'ask'; id: string; text: string; cwd: string; context?: string; steer?: boolean }
+	/**
+	 * One batch of the user's activity, at most `OBSERVATION_LIMIT` characters, for the agent to
+	 * remark on or pass over in silence. Never an ask: a daemon without it refuses the request.
+	 */
+	| { type: 'observe'; id: string; text: string; cwd: string }
 	/**
 	 * One completion outside the conversation: no transcript, tools or memory. `model` is an
 	 * id on the provider in use, the ghost's model without; `effort` a thinking level.
@@ -22,6 +27,8 @@ export type Reply =
 	| TranscriptEvent
 	/** The ask with this `id` is answered or failed. */
 	| ({ type: 'settled' } & Settled)
+	/** How the observation with this `id` ended, to its client alone. */
+	| ({ type: 'observed' } & Observed)
 	/** The answer to a `quick`, to its client alone. */
 	| { type: 'quick'; text: string }
 	/** An `abort`, `new` or `login` is done. */
@@ -64,6 +71,22 @@ export function decoder(
 	}
 }
 
+/** The most characters one observation's batch holds. */
+export const OBSERVATION_LIMIT = 64 * 1024
+
+/** A normalized absolute Volume path, as `volumeCwd` makes: `/`, or `/a/b` with no `.` or `..`. */
+function isVolumePath(path: unknown): boolean {
+	return (
+		typeof path === 'string' &&
+		(path === '/' ||
+			(path.startsWith('/') &&
+				path
+					.slice(1)
+					.split('/')
+					.every((part) => part !== '' && part !== '.' && part !== '..')))
+	)
+}
+
 /** The thinking levels settings.json and quick commands accept. */
 export const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	'minimal',
@@ -73,6 +96,8 @@ export const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	'xhigh',
 	'max'
 ]
+
+const OBSERVE_FIELDS = new Set(['type', 'id', 'text', 'cwd'])
 
 /** `message` as a request, or undefined when it is not one. */
 export function asRequest(message: unknown): Request | undefined {
@@ -86,6 +111,17 @@ export function asRequest(message: unknown): Request | undefined {
 				typeof m.cwd === 'string' &&
 				optional('context', 'string') &&
 				optional('steer', 'boolean')
+				? (m as Request)
+				: undefined
+		case 'observe':
+			// Nothing else: an option it lacks, such as steer or context, is refused, not dropped.
+			return Object.keys(m).every((key) => OBSERVE_FIELDS.has(key)) &&
+				typeof m.id === 'string' &&
+				m.id !== '' &&
+				typeof m.text === 'string' &&
+				m.text.trim() !== '' &&
+				m.text.length <= OBSERVATION_LIMIT &&
+				isVolumePath(m.cwd)
 				? (m as Request)
 				: undefined
 		case 'quick':

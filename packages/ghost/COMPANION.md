@@ -1,6 +1,7 @@
 # Ghost companion
 
-**Proposal, not shipped.** Summon the selected Ghost to watch a project in
+**Proposal, partly shipped:** [`ghost observe`](#ghost-observe) and the
+observation it makes; the Emacs companion is still proposed. Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
 
@@ -24,8 +25,8 @@ user dialogue.
   Keep the optional companion in `ghost-companion.el` beside
   [ghost.el](../shell/emacs/ghost.el), with public commands and source
   registration available through Ghost. Nothing observes by default.
-- **The shell** carries one bounded batch via a proposed `ghost observe`
-  request. Pass content on stdin, not the command line. Keep the resolved
+- **The shell** carries one bounded batch via a
+  [`ghost observe`](#ghost-observe) request. Pass content on stdin, not the command line. Keep the resolved
   selection, working directory and stable request ID through retries. Reject
   unsupported clients/daemons rather than falling back to an ordinary ask.
 - **Ghost** admits a tagged `ghost.observe` input to the same root used by
@@ -42,6 +43,49 @@ built-in names. Scope restrictions and the working directory to the turn,
 including recovery. Don't grant extra authority through steering or leak the
 restriction into the next ask. Preserve ordinary asks and tool use.
 
+## `ghost observe`
+
+```sh
+ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
+```
+
+- **Input.** One batch of activity as UTF-8 on stdin, at most 65,536
+  characters. Nothing goes on the command line. An empty batch, a longer
+  one, bytes that are not UTF-8, extra arguments or a terminal on stdin
+  exit 2 without contacting the daemon.
+- **Binding.** The selection is resolved as for `ghost ask`. The request
+  carries the working directory as a Volume path and a fresh request ID.
+  A retry after the daemon goes away reuses both, so an accepted batch is
+  observed once, also across a restart and a move to a fresh store; a
+  retry never reports `busy` for its own batch. Of the batches before
+  the latest move to a fresh store, the ghost remembers the newest 50, as
+  it does asks: retry an older one and it is a new batch.
+- **Outcome.** A remark goes to stdout, exit 0. Silence prints nothing,
+  exit 0. Busy prints `ghost: busy` on stderr, exit 3: nothing was
+  admitted, so keep the batch and merge it with later events. A turn
+  running or queued, or state being moved to a fresh store, is busy; the
+  observation never waits for it. A failure
+  goes to stderr, exit 1. A daemon without `observe` refuses it as
+  `not a request`, exit 1; it is never retried as an ask or quick.
+- **`--json`** prints exactly one line, with the same exit statuses:
+  `{"type":"observed","id":…,"status":"remark","text":…}`, `"silent"`,
+  `"busy"`, `"failed"` with `failure: {kind, message}`, or
+  `{"type":"error","message":…}`, also for a refused batch and an
+  unreachable daemon. The request's `cwd` must be a normalized Volume
+  path, and it carries nothing but `type`, `id`, `text` and `cwd`: an
+  ask's or quick's option makes it `not a request`.
+- **Watchers.** Every `ghost watch` gets a remark as one ordinary assistant
+  entry and nothing else of the observation. While it runs, status has
+  `busy: true` for scheduling and `observing: true`, so a client draws no
+  spinner.
+- **Ghost.** Inputs are admitted one at a time, so an ask cannot slip
+  between an observation finding the ghost idle and the new day's reset
+  that observation starts. An ask queued behind an observation that
+  fails runs next, as it would after an answer. The run may call only
+  `stay_silent`. An ask steered into it gets no tools; asks never get
+  `stay_silent`. Notes label the batch
+  `[Observed activity]`, not `[User]`.
+
 ## A remark or silence
 
 A **remark** is one brief, ordinary assistant answer. Prefer a small
@@ -51,8 +95,8 @@ don't demand one. In a by-hand lesson, leave the implementation to the
 learner. The personality comes from the selected soul, not a C tutor prompt
 hard-coded in the client.
 
-Silence is a successful outcome. A proposed observation-only `stay_silent`
-tool can end the run without a further model call (Pi supports a terminating
+Silence is a successful outcome. The observation-only `stay_silent`
+tool ends the run without a further model call (Pi supports a terminating
 tool round). Distinguish silence, a remark, busy rejection and failure.
 A model error is not silence. Don't put a literal silence token into chat.
 

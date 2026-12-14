@@ -66,6 +66,10 @@ export async function serve(
 				const settled = await ghost.ask(text, { id, cwd, context, whenBusy })
 				return send({ type: 'settled', ...settled })
 			}
+			case 'observe': {
+				const { id, text, cwd } = request
+				return send({ type: 'observed', ...(await ghost.observe(text, { id, cwd })) })
+			}
 			case 'quick': {
 				if (opts.quick === undefined) throw new Error('quick is not available')
 				const text = await opts.quick(request, left)
