@@ -42,11 +42,15 @@ to browse in Dired. A draft stays with its original selection until sent.
 
 The default `ghost-avatar` setting, `portrait`, uses the tab line and header
 line for two rows of text beside one portrait. The date is the last reply
-in the current session. Choose `compact`, `banner` or nil for a single row.
-The transcript has its own mode line with shortcuts and activity.
+in the current session. Below 52 text columns, Ghost shortens the queue and
+token counts and moves workspace details into the agent name's tooltip.
+Choose `compact`, `banner` or nil for a single row. The transcript has its
+own mode line with shortcuts and activity. The global mode line shows the
+agent's name and activity without a second portrait.
 
 In a graphical sidebar, `ghost-ask` reads in a temporary minibuffer-only
-child frame directly below the transcript. Long prompts scroll horizontally.
+child frame anchored below the transcript. The prompt wraps up to three
+rows, growing upward over the sidebar, then scrolls to follow the cursor.
 When the transcript is hidden or full-width, or child frames are unavailable,
 Emacs uses its ordinary minibuffer. Use `C-u RET` in the transcript to
 compose a multiline ask.
