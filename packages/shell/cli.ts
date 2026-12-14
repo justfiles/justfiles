@@ -141,6 +141,7 @@ async function run(argv: string[]): Promise<number> {
 				return refuse('observe takes only --json and the selection flags', 2)
 			if (process.stdin.isTTY) return refuse('observe reads a batch of activity on stdin', 2)
 			const text = await stdin(OBSERVATION_LIMIT)
+			if (text === undefined) return refuse('an observation batch must be UTF-8', 2)
 			if (text.trim() === '') return refuse('observe reads a batch of activity on stdin', 2)
 			if (text.length > OBSERVATION_LIMIT)
 				return refuse(`an observation holds at most ${OBSERVATION_LIMIT} characters`, 2)
@@ -262,15 +263,24 @@ async function run(argv: string[]): Promise<number> {
 	return 2
 }
 
-/** Stdin as UTF-8, read no further than just past `limit` characters. */
-async function stdin(limit: number): Promise<string> {
+/**
+ * Stdin as UTF-8, read no further than just past `limit` characters; undefined when it is not
+ * UTF-8, which must not reach the model altered.
+ */
+async function stdin(limit: number): Promise<string | undefined> {
+	const decoder = new TextDecoder('utf-8', { fatal: true })
 	let text = ''
-	process.stdin.setEncoding('utf8')
-	for await (const chunk of process.stdin) {
-		text += chunk
-		if (text.length > limit) break
+	try {
+		for await (const chunk of process.stdin) {
+			text += decoder.decode(chunk, { stream: true })
+			if (text.length > limit) return text
+		}
+		return text + decoder.decode()
+	} catch (error) {
+		// The decoder's refusal; a failed read is an error of its own.
+		if (error instanceof TypeError) return undefined
+		throw error
 	}
-	return text
 }
 
 /** A real path as the ghost reaches it: its Volume path, else its path on this machine. */

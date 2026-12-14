@@ -183,7 +183,12 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 		try {
 			await current.close()
 			generation += 1
-			carried = next
+			// Records the old generation carried still count until newer ones push them out.
+			carried = {
+				...next,
+				asked: newest(next.asked, carried.asked),
+				observed: newest(next.observed, carried.observed)
+			}
 			await useGeneration(db, generation, carried)
 			current = await openGeneration()
 			unwatch = current.watch(forward)
@@ -251,6 +256,22 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 			await db.close()
 		}
 	}
+}
+
+/** The records of `newer`, then those of `older` it lacks, up to the number a rotation carries. */
+function newest<T>(
+	newer: Record<string, T> | undefined,
+	older: Record<string, T> | undefined
+): Record<string, T> {
+	// No prototype, so an id such as `__proto__` is an entry like any other.
+	const kept: Record<string, T> = Object.create(null)
+	for (const records of [newer, older]) {
+		for (const [id, record] of Object.entries(records ?? {})) {
+			if (Object.keys(kept).length >= ASKS_CARRIED) return kept
+			if (!Object.hasOwn(kept, id)) kept[id] = record
+		}
+	}
+	return kept
 }
 
 /** `db` for one generation's storage, which closes it when the database outlives it. */
@@ -442,7 +463,12 @@ async function open(
 		{
 			models: deps.models,
 			registry,
-			settings: { compaction: compactionPolicy(deps.settings?.compaction) }
+			settings: {
+				compaction: compactionPolicy(deps.settings?.compaction),
+				// Inputs queued behind a failed run go on, as after an answer, rather than wait for
+				// another input that a rotation waiting on them would hold up.
+				afterFailedRun: 'continue'
+			}
 		},
 		context
 	)

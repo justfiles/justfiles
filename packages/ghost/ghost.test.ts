@@ -2546,7 +2546,7 @@ describe('observations', () => {
 		expect(await ghost.observe('saved a.c', { id: 'o' })).toEqual({ id: 'o', status: 'silent' })
 	})
 
-	it('turns an observation away while a failed run left an ask queued', async () => {
+	it('answers an ask queued behind an observation that failed', async () => {
 		const ghost = await openOn(':memory:')
 		let fail!: () => void
 		const held = new Promise<void>((resolve) => {
@@ -2556,21 +2556,17 @@ describe('observations', () => {
 			async () => {
 				await held
 				return fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'upstream exploded' })
-			}
+			},
+			fauxAssistantMessage('Paris')
 		])
-		const first = ghost.ask('first', { id: 'a1' })
-		await vi.waitFor(() => expect(snapshotOf(ghost).status.busy).toBe(true))
-		const queued = ghost.ask('second', { id: 'a2' }).catch(() => undefined)
+		const observed = ghost.observe('saved a.c', { id: 'o' })
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.observing).toBe(true))
+		const asked = ghost.ask('Capital of France?', { id: 'a' })
 		await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(1))
 		fail()
-		expect(await first).toMatchObject({ status: 'failed' })
-		await vi.waitFor(() => expect(snapshotOf(ghost).status.busy).toBe(false))
 
-		expect(await ghost.observe('saved a.c', { id: 'o' })).toEqual({ id: 'o', status: 'busy' })
-		expect(snapshotOf(ghost).status.queued).toBe(1)
-		expect(faux.state.callCount).toBe(1)
-		await ghost.close()
-		await queued
+		expect(await observed).toMatchObject({ status: 'failed' })
+		expect(await asked).toEqual({ id: 'a', status: 'done', text: 'Paris' })
 	})
 
 	it('gives overlapping retries of one observation the same outcome, never busy', async () => {
@@ -2662,6 +2658,28 @@ describe('observations', () => {
 		expect(faux.state.callCount).toBe(2)
 		const users = snapshotOf(rotated).transcript.entries
 		expect(users).toEqual([])
+	})
+
+	it('keeps an observation retry record across successive rotations', async () => {
+		const path = join(dir, 'state.sqlite')
+		faux.setResponses([silence()])
+		const first = await openOn(path)
+		await first.observe('saved a.c', { id: 'o' })
+		await first.close()
+
+		// Bounded at nothing, it rotates at open and again after every call, which waits for it.
+		faux.setResponses([fauxAssistantMessage('- Watched a build.')])
+		const state = await openNodeSqliteState(path)
+		const rotated = await openBounded(state, volume(memStore()), 0)
+		const generation = async () =>
+			(await state.get<{ generation: number }>('SELECT generation FROM ghost_state'))?.generation
+		const silent = { id: 'o', status: 'silent' }
+		expect(await rotated.observe('saved a.c', { id: 'o' })).toEqual(silent)
+		const after = await generation()
+		await vi.waitFor(async () => expect(await generation()).toBeGreaterThan(after ?? 0))
+		expect(await rotated.observe('saved a.c', { id: 'o' })).toEqual(silent)
+		await expect(rotated.ask('Why?', { id: 'o' })).rejects.toThrow(/request o/)
+		expect(faux.state.callCount).toBe(2)
 	})
 
 	it('starts no rotation when it turns an observation away, so the next is turned away at once', async () => {

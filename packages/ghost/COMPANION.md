@@ -51,8 +51,8 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
 
 - **Input.** One batch of activity as UTF-8 on stdin, at most 65,536
   characters. Nothing goes on the command line. An empty batch, a longer
-  one, extra arguments or a terminal on stdin exit 2 without contacting
-  the daemon.
+  one, bytes that are not UTF-8, extra arguments or a terminal on stdin
+  exit 2 without contacting the daemon.
 - **Binding.** The selection is resolved as for `ghost ask`. The request
   carries the working directory as a Volume path and a fresh request ID.
   A retry after the daemon goes away reuses both, so an accepted batch is
@@ -73,7 +73,8 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
   entry and nothing else of the observation. While it runs, status has
   `busy: true` for scheduling and `observing: true`, so a client draws no
   spinner.
-- **Ghost.** The run may call only `stay_silent`. An ask steered into it
+- **Ghost.** An ask queued behind an observation that fails runs next,
+  as it would after an answer. The run may call only `stay_silent`. An ask steered into it
   gets no tools; asks never get `stay_silent`. Notes label the batch
   `[Observed activity]`, not `[User]`.
 
