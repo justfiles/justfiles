@@ -98,7 +98,7 @@ export function memoryTools(
 			const key = scope === 'daily' ? paths.dailyDir + (file === '/' ? '' : file) : file
 			const text = await readText(target, key)
 			if (text === undefined && !(await target.exists(key))) throw new Error('No such entry')
-			return bounded(text ?? (await names(target, key)).join('\n'), 4000, scope)
+			return bounded(text ?? (await names(target, key)).join('\n'), 4000, scope).text
 		}
 	)
 

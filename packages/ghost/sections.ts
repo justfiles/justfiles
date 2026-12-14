@@ -31,6 +31,7 @@ const KEYS = [
 ] as const
 
 type Rendered = Record<(typeof KEYS)[number], string | undefined>
+const sectionLimits: Partial<Record<keyof Rendered, number>> = limits
 
 interface SectionDeps {
 	volume: Volume
@@ -62,7 +63,15 @@ export function ghostSections(
 		const counts: Record<string, number> = {}
 		for (const key of KEYS) {
 			const text = rendered[key]
-			if (text) counts[key] = tokenCount(text)
+			if (!text) continue
+			const limit = sectionLimits[key]
+			if (limit === undefined) {
+				counts[key] = tokenCount(text)
+			} else {
+				const capped = bounded(text, limit, key)
+				rendered[key] = capped.text
+				counts[key] = capped.count
+			}
 		}
 		measured(counts)
 		return rendered
@@ -141,10 +150,6 @@ async function render({
 			await recentNotes(volume, paths, [today, dayBefore(today)])
 		),
 		expression: block('# expression', EXPRESSION_PROMPT)
-	}
-	for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
-		const section = sections[key]
-		if (section) sections[key] = bounded(section, limits[key], key)
 	}
 	return sections
 }

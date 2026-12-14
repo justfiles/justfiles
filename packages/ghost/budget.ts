@@ -12,19 +12,20 @@ export const limits = {
 // Treat special-token spellings in Markdown as ordinary user text.
 const tokens = (text: string) => encode(text, { disallowedSpecial: new Set<string>() })
 export const tokenCount = (text: string) => tokens(text).length
-export const fits = (text: string, limit: number) => tokens(text).length <= limit
+export const fits = (text: string, limit: number) => tokenCount(text) <= limit
 
 /** Hard ceiling even after manual edits. Warn in the prompt and on the host. */
 export function bounded(text: string, limit: number, section: string, warn = console.warn) {
 	const ids = tokens(text)
-	if (ids.length <= limit) return text
+	if (ids.length <= limit) return { text, count: ids.length }
 	warn(`Ghost: ${section} exceeds ${limit} tokens, omitting excess content`)
 	const warning = '\n[Section truncated. Tell the user.]'
-	let end = limit - tokens(warning).length - 1
+	let end = limit - tokenCount(warning) - 1
 	while (end > 0) {
 		const result = decode(ids.slice(0, end)).replace(/�$/, '') + warning
-		if (fits(result, limit)) return result
+		const count = tokenCount(result)
+		if (count <= limit) return { text: result, count }
 		end--
 	}
-	return ''
+	return { text: '', count: 0 }
 }

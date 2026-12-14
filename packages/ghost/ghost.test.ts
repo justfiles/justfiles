@@ -2188,14 +2188,25 @@ describe('independent agent home, workspace and KB', () => {
 		const home = volume(memStore())
 		const body = `${'中文🙂 <|endoftext|> '.repeat(2000)}secret tail`
 		await put(home, '/agents/ada/soul.md', body)
-		const { ghost } = await start(home, 'ada', 'work')
-		const prompts = capturePrompts()
+		let soul = ''
+		faux.setResponses([
+			(context) => {
+				soul = sectionsOf(context).soul ?? ''
+				return fauxAssistantMessage('ok')
+			}
+		])
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 		try {
+			const { ghost } = await start(home, 'ada', 'work')
+			const preview = snapshotOf(ghost).status.context?.sections.soul
+			warn.mockClear()
 			await ghost.ask('ok', { id: 'a' })
-			expect(snapshotOf(ghost).status.context?.sections.soul).toBeLessThanOrEqual(limits.soul)
-			expect(prompts[0]).toContain('Section truncated')
-			expect(prompts[0]).not.toContain('secret tail')
+			expect(soul).toContain('Section truncated')
+			expect(soul).not.toContain('secret tail')
+			const count = tokenCount(soul)
+			expect(count).toBeLessThanOrEqual(limits.soul)
+			expect(preview).toBe(count)
+			expect(snapshotOf(ghost).status.context?.sections.soul).toBe(count)
 			expect(warn).toHaveBeenCalled()
 			expect(dec(await home.readFile('/agents/ada/soul.md'))).toBe(body)
 		} finally {
