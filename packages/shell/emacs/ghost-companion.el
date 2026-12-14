@@ -42,11 +42,6 @@ and its outcome is dropped when this is no longer that list.")
 (defvar ghost-companion--process nil
   "The `ghost observe' process of the look in flight, or nil.")
 
-(defvar ghost-companion--pending nil
-  "A look waiting for the watch to connect, or nil.
-It is (SESSION TEXT DIR WATCH TIME): the watch it waits for, and when
-it was invited.")
-
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
   "Summon the ghost to the project of the current buffer, or dismiss it.
@@ -57,9 +52,7 @@ KB; switching to another dismisses it.  Summoning calls no model:
   :group 'ghost
   :lighter " Companion"
   (remove-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
-  (remove-hook 'ghost-snapshot-functions #'ghost-companion--connected)
-  (setq ghost-companion--session nil ghost-companion--process nil
-        ghost-companion--pending nil)
+  (setq ghost-companion--session nil ghost-companion--process nil)
   (when ghost-companion-mode
     (condition-case err
         (progn
@@ -91,10 +84,7 @@ remark on it in `*ghost*', or stay silent."
   (unless (ghost-companion--source-p)
     (user-error "Not a file of the summoned project, %s"
                 (alist-get 'root (car ghost-companion--session))))
-  (when (or (process-live-p ghost-companion--process)
-            (and ghost-companion--pending
-                 (eq (nth 3 ghost-companion--pending) ghost--watch)
-                 (process-live-p ghost--watch)))
+  (when (process-live-p ghost-companion--process)
     (user-error "The ghost is still looking"))
   (if (ghost-companion--busy-p)
       (ghost-companion--busy)
@@ -166,44 +156,15 @@ what is left out: the end of a region, or what lies farthest from point."
   (or (> ghost--asks 0) (alist-get 'busy ghost--status)))
 
 (defun ghost-companion--send (session text dir)
-  "Send TEXT from DIR in SESSION once the watch has connected.
-The remark then comes to the watch as a new entry, which marks it
-unseen when `*ghost*' is hidden; drawn in the snapshot of a watch that
-started after it, it would not be."
-  (if ghost--status
-      (ghost-companion--observe session text dir)
-    (condition-case err
-        (progn
-          (ghost--ensure-watch)
-          (setq ghost-companion--pending
-                (list session text dir ghost--watch (current-time)))
-          (add-hook 'ghost-snapshot-functions #'ghost-companion--connected))
-      (file-error
-       (ghost-companion--unavailable err)))))
-
-(defun ghost-companion--connected (transcript)
-  "Send the look that waited for the watch, whose snapshot has TRANSCRIPT.
-Summoning or dismissing drops a waiting look.  It is dropped too when
-this is another watch, as the one it waited for ended without a
-snapshot; when the session was reset since the look; or when the ghost
-is busy."
-  (remove-hook 'ghost-snapshot-functions #'ghost-companion--connected)
-  (pcase-let ((`(,session ,text ,dir ,watch ,time) ghost-companion--pending))
-    (setq ghost-companion--pending nil)
-    (cond ((not (and session (eq watch ghost--watch))))
-          ((ghost-companion--reset-since-p transcript time)
-           (message "ghost: a new session began; the look was not sent"))
-          ((ghost-companion--busy-p) (ghost-companion--busy))
-          (t (ghost-companion--observe session text dir)))))
-
-(defun ghost-companion--reset-since-p (transcript time)
-  "Non-nil when TRANSCRIPT has a reset at TIME or after."
-  (seq-some (lambda (entry)
-              (let-alist entry
-                (and (equal .kind "reset") .at
-                     (ignore-errors
-                       (not (time-less-p (encode-time (iso8601-parse .at)) time))))))
-            (alist-get 'entries transcript)))
+  "Send TEXT from DIR in SESSION, with a watch to bring the remark.
+The remark is an ordinary answer: one the watch brings live while
+`*ghost*' is hidden is marked unseen; one already written when a watch
+it started connects is in its snapshot, unmarked, as any answer there."
+  (condition-case err
+      (progn
+        (ghost--ensure-watch)
+        (ghost-companion--observe session text dir))
+    (file-error (ghost-companion--unavailable err))))
 
 (defun ghost-companion--observe (session text dir)
   "Send TEXT with `ghost observe' from DIR in the selection of SESSION."
