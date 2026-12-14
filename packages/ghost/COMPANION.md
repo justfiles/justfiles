@@ -58,11 +58,11 @@ A model error is not silence. Don't put a literal silence token into chat.
 
 The durable session and the conversation people read are different views:
 
-| In the session | In chat and the companion strip |
+| In the session | In the existing Ghost transcript |
 | --- | --- |
 | Observation input, intermediate reasoning or tools | Nothing |
 | Silent completion | Nothing, not even an unread badge |
-| Spoken remark | One answer in chat; the strip shows that same answer |
+| Spoken remark | One ordinary assistant answer |
 | Normal ask and answer | Ordinary Ghost behaviour |
 
 Apply this distinction before publishing live text, tools or activity, not
@@ -84,9 +84,9 @@ must distinguish witnessed output from user decisions and preferences.
 - `ghost-companion-look` invites a look now, even with only context or the
   current source excerpt. Bypass the timers, not scope, busy checks or the
   agent's discretion. `ghost-ask` is still how to request an answer.
-- Show the existing name and portrait and the latest remark in a small,
-  stable bottom strip. Don't steal focus, move point or open the sidebar.
-  Keep ordinary chat available through `ghost-transcript`.
+- Use only the existing `*ghost*` sidebar. A remark appears there just like
+  an answer to `ghost-ask`. Don't take focus or open a hidden sidebar on
+  arrival; the remark is there when the user reopens `ghost-transcript`.
 
 Proposed first trial, not a prescription for how often to speak:
 
