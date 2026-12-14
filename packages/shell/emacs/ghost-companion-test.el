@@ -200,7 +200,8 @@ Return the batch, once its outcome is taken."
   (apply #'ghost-companion-test--env env)
   (let ((old ghost-companion--process))
     (ghost-companion-test--at time)
-    (should (process-live-p ghost-companion--process))
+    ;; It may have ended by now; its sentinel has not run.
+    (should (processp ghost-companion--process))
     (should-not (eq ghost-companion--process old)))
   (ghost-companion-test--wait ghost-companion--process)
   (ghost-companion-test--file ghost-companion-test--bin "observe.in"))
@@ -1084,27 +1085,62 @@ Return the batch, once its outcome is taken."
     (setq ghost-companion-sources '((buffer-edit . observe)))
     (with-current-buffer source
       (let ((ghost-companion--baseline-limit 1000)
-            (entry nil))
+            (entry nil)
+            (no-copy (concat "/count.c changed, with changes not yet saved.  No diff, as no "
+                             "copy of its text is kept: the text around the latest "
+                             "change.\n\n")))
         (ghost-companion-test--type 0 "one ")
         (setq entry (ghost-companion--entry))
         (should (string-prefix-p "line 1\n" (ghost-companion--file-text entry)))
         (save-excursion
           (goto-char (point-max))
           (dotimes (_ 20) (insert (make-string 79 ?x) "\n")))
-        (let ((batch (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)))
-          (should (string-prefix-p
-                   (concat "/count.c changed, with changes not yet saved.  No diff, as no "
-                           "copy of its text is kept: the text around the latest "
-                           "change.\n\n")
-                   batch)))
-        ;; The text from before is still the baseline, and the long one no copy.
-        (should (string-prefix-p "line 1\n" (ghost-companion--file-text entry)))
+        (should (string-prefix-p no-copy (ghost-companion-test--deliver
+                                          10 :reply ghost-companion-test--silent)))
+        ;; The text from before is not what the ghost last saw: no diff
+        ;; is made from it, and typing it back is a change.
+        (should-not (ghost-companion--file-text entry))
         (setq ghost-companion-test--input 20)
         (delete-region (- (point-max) 1600) (point-max))
+        (delete-region (point-min) (+ (point-min) 4))
+        (should (string-prefix-p no-copy (ghost-companion-test--deliver
+                                          30 :reply ghost-companion-test--silent)))
+        ;; Short again, there is a copy of what the ghost saw then.
+        (should (string-prefix-p "line 1\n" (ghost-companion--file-text entry)))
+        (goto-char (point-min))
+        (ghost-companion-test--type 40 "two ")
         (should (string-search
-                 "/count.c changed since summon, with changes not yet saved:\n\n```diff\n@@ -1,4 +1,4 @@\n-line 1\n+one line 1\n"
-                 (ghost-companion-test--deliver 30 :reply ghost-companion-test--silent)))
-        (should (string-prefix-p "one line 1\n" (ghost-companion--file-text entry)))))))
+                 "/count.c changed since the last observation, with changes not yet saved:\n\n```diff\n@@ -1,4 +1,4 @@\n-line 1\n+two line 1\n"
+                 (ghost-companion-test--deliver 50 :reply ghost-companion-test--silent)))))))
+
+(ert-deftest ghost-companion-test-keeps-a-digest-when-the-room-went-meanwhile ()
+  (ghost-companion-test--with
+    (setq ghost-companion-sources '((buffer-edit . observe)))
+    (with-current-buffer source
+      (ghost-companion-test--type 0 "één ")
+      (let ((entry (ghost-companion--entry))
+            (go (expand-file-name "go" bin)))
+        (ghost-companion-test--env :reply ghost-companion-test--silent :wait go)
+        (ghost-companion-test--at 10)
+        ;; While the ghost looks, the room for copies goes.
+        (let ((ghost-companion--baselines-limit 0))
+          (write-region "" nil go)
+          (ghost-companion-test--wait ghost-companion--process))
+        (should-not (ghost-companion--file-text entry))
+        (should-not (ghost-companion--file-changed entry))
+        ;; An edit taken back is nothing to say.
+        (ghost-companion-test--type 20 "x")
+        (delete-char -1)
+        (ghost-companion-test--at 40)
+        (should-not ghost-companion--process)
+        (should-not (ghost-companion--file-changed entry))
+        ;; Back to the text at summon, which is not what the ghost saw.
+        (goto-char (point-min))
+        (delete-char 4)
+        (setq ghost-companion-test--now 50 ghost-companion-test--input 50)
+        (should (string-search "No diff, as no copy of its text is kept"
+                               (ghost-companion-test--deliver
+                                70 :reply ghost-companion-test--silent)))))))
 
 (ert-deftest ghost-companion-test-takes-what-was-saved-when-the-buffer-left ()
   (ghost-companion-test--with

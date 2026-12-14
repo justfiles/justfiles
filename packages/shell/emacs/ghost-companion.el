@@ -40,20 +40,22 @@
 ;; to something, and returns a function that unsubscribes.  This one
 ;; reports each command that ends in Eshell, with its exit status:
 ;;
+;;   (defvar-local my-eshell-command nil)
+;;
 ;;   (defun my-eshell-source (emit)
-;;     (let* ((command nil)
-;;            (keep (lambda ()
-;;                    (setq command
-;;                          (cons default-directory
-;;                                (string-trim (buffer-substring-no-properties
-;;                                              eshell-last-input-start
-;;                                              eshell-last-input-end))))))
-;;            (report (lambda ()
-;;                      (when command
-;;                        (funcall emit (car command)
-;;                                 (format "$ %s\nexit status %d"
-;;                                         (cdr command) eshell-last-command-status))
-;;                        (setq command nil)))))
+;;     (let ((keep (lambda ()
+;;                   (setq my-eshell-command
+;;                         (cons default-directory
+;;                               (string-trim (buffer-substring-no-properties
+;;                                             eshell-last-input-start
+;;                                             eshell-last-input-end))))))
+;;           (report (lambda ()
+;;                     (when my-eshell-command
+;;                       (funcall emit (car my-eshell-command)
+;;                                (format "$ %s\nexit status %d"
+;;                                        (cdr my-eshell-command)
+;;                                        eshell-last-command-status))
+;;                       (setq my-eshell-command nil)))))
 ;;       (add-hook 'eshell-pre-command-hook keep)
 ;;       (add-hook 'eshell-post-command-hook report)
 ;;       (lambda ()
@@ -181,12 +183,12 @@ It ended without an outcome, so it may or may not have arrived.")
                                      (:copier nil))
   "A followed file.
 TEXT is its baseline, the text the ghost last saw, or the text before
-the first change; nil for a file too long to keep.  SINCE says which.
+the first change; nil when there is no room for a copy, and DIGEST tells
+it then, to know an edit taken back.  SINCE says which text it is.
 CHANGED is where it last changed since the baseline, or nil.  TICK
 counts its changes, to tell whether one came while a batch was out.
 BUFFER is where it was last seen: when that no longer visits it, what
-the ghost saw of it may never have been saved.  DIGEST tells what the
-ghost last saw when TEXT is no copy of it, to know an edit taken back."
+the ghost saw of it may never have been saved."
   text since changed (tick 0) buffer digest)
 
 ;;;###autoload
@@ -506,11 +508,13 @@ One file and all of them together have their bounds."
                   ghost-companion--files)
          (<= kept ghost-companion--baselines-limit))))
 
-(defun ghost-companion--digest ()
-  "A digest of the whole text of the current buffer."
-  (save-restriction
-    (widen)
-    (secure-hash 'md5 (current-buffer))))
+(defun ghost-companion--digest (&optional text)
+  "A digest of TEXT, or of the whole text of the current buffer."
+  ;; The same for the same text, whatever the buffer is saved as.
+  (let ((coding-system-for-write 'utf-8-emacs-unix))
+    (save-restriction
+      (widen)
+      (secure-hash 'md5 (or text (current-buffer))))))
 
 (defun ghost-companion--text ()
   "The whole text of the current buffer."
@@ -533,8 +537,9 @@ TEXT, nil without a change, says how each changed file differs from its
 baseline, in `ghost-companion--limit' characters.  A file too long to
 read back is only named, when the batch has MORE to say or another file
 changed.  REVISIONS has an (ENTRY NEW TICK DIGEST) for each file in
-TEXT: NEW is its text, the baseline once the ghost saw TEXT, or nil with
-its DIGEST when no copy is kept, and TICK tells whether it changed since."
+TEXT: NEW is its text, the baseline once the ghost saw TEXT, or nil when
+there is no room for a copy, with its DIGEST then; TICK tells whether it
+changed since."
   (let ((left ghost-companion--limit) (later 0) changed parts notes revisions)
     (maphash (lambda (file entry)
                (when (ghost-companion--file-p entry)
@@ -557,12 +562,12 @@ its DIGEST when no copy is kept, and TICK tells whether it changed since."
                 (let* ((old (ghost-companion--file-text entry))
                        (new (and (ghost-companion--room-p (buffer-size) entry)
                                  (ghost-companion--text)))
-                       (seen (ghost-companion--file-digest entry))
-                       (digest (and (or seen (not new)) (ghost-companion--digest))))
+                       (digest (unless (and old new) (ghost-companion--digest))))
                   (cond
                    ;; Undone, or typed back.
-                   ((or (and old new (string= old new))
-                        (and seen (equal seen digest)))
+                   ((if old
+                        (and new (string= old new))
+                      (equal digest (ghost-companion--file-digest entry)))
                     (setf (ghost-companion--file-changed entry) nil))
                    ((<= left 0) (cl-incf later))
                    (t (let ((part (ghost-companion--change file entry new)))
@@ -573,7 +578,7 @@ its DIGEST when no copy is kept, and TICK tells whether it changed since."
                           (setq left (- left (length part)))
                           (push part parts)
                           (push (list entry new (ghost-companion--file-tick entry)
-                                      (unless new digest))
+                                      digest)
                                 revisions))))))))
         ('long (push (cons entry (format "%s changed.  It is too long to read back.\n"
                                          (ghost--where file)))
@@ -687,8 +692,11 @@ long line is cut itself, which may be all there is to a change."
       (setf (ghost-companion--file-text entry) text
             (ghost-companion--file-digest entry) nil
             (ghost-companion--file-since entry) "the last observation"))
-     ;; The copy from before stays what a diff is from.
-     (digest (setf (ghost-companion--file-digest entry) digest)))
+     ;; The copy from before is not what the ghost last saw.
+     ((or text digest)
+      (setf (ghost-companion--file-text entry) nil
+            (ghost-companion--file-digest entry)
+            (or digest (ghost-companion--digest text)))))
     (when (eql tick (ghost-companion--file-tick entry))
       (setf (ghost-companion--file-changed entry) nil))))
 

@@ -234,20 +234,22 @@ nothing else is listed, so nothing is sent without a look.
   one reports the commands that end in Eshell, each where it was run:
 
   ```elisp
+  (defvar-local my-eshell-command nil)
+
   (defun my-eshell-source (emit)
-    (let* ((command nil)
-           (keep (lambda ()
-                   (setq command
-                         (cons default-directory
-                               (string-trim (buffer-substring-no-properties
-                                             eshell-last-input-start
-                                             eshell-last-input-end))))))
-           (report (lambda ()
-                     (when command
-                       (funcall emit (car command)
-                                (format "$ %s\nexit status %d"
-                                        (cdr command) eshell-last-command-status))
-                       (setq command nil)))))
+    (let ((keep (lambda ()
+                  (setq my-eshell-command
+                        (cons default-directory
+                              (string-trim (buffer-substring-no-properties
+                                            eshell-last-input-start
+                                            eshell-last-input-end))))))
+          (report (lambda ()
+                    (when my-eshell-command
+                      (funcall emit (car my-eshell-command)
+                               (format "$ %s\nexit status %d"
+                                       (cdr my-eshell-command)
+                                       eshell-last-command-status))
+                      (setq my-eshell-command nil)))))
       (add-hook 'eshell-pre-command-hook keep)
       (add-hook 'eshell-post-command-hook report)
       (lambda ()
