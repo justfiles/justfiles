@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context'
 import { LiveDoc, type PromptInput, type PromptSection, section } from '@earendil-works/pi-durable'
-import { bounded, limits } from './budget.ts'
+import { bounded, limits, tokenCount } from './budget.ts'
 import { type Layout, layout } from './paths.ts'
 import {
 	DEFAULT_AGENT_NAME,
@@ -51,7 +51,23 @@ interface SectionDeps {
  * Volume once per turn, the answer to one input, and served from that through all of its tool
  * rounds, so they stay byte-stable between turn boundaries, the current time included.
  */
-export function ghostSections(deps: SectionDeps): PromptSection[] {
+export function ghostSections(
+	deps: SectionDeps,
+	measured: (sections: Record<string, number>) => void
+) {
+	// Measure exactly the post-cap strings used by this turn. A preview for an
+	// empty conversation must never populate the turn cache.
+	async function measure() {
+		const rendered = await render(deps)
+		const counts: Record<string, number> = {}
+		for (const key of KEYS) {
+			const text = rendered[key]
+			if (text) counts[key] = tokenCount(text)
+		}
+		measured(counts)
+		return rendered
+	}
+
 	let turn: { input: string; rendered: Promise<Rendered> } | undefined
 
 	async function rendered(input: PromptInput, context: Context) {
@@ -59,7 +75,7 @@ export function ghostSections(deps: SectionDeps): PromptSection[] {
 		// The input the running turn answers; each request of the turn has its own task.
 		const answering = String(live?.run?.inputs[0] ?? '')
 		if (turn?.input !== answering) {
-			const next = render(deps)
+			const next = measure()
 			turn = { input: answering, rendered: next }
 			// A failed read is not this run's prompt; the next request reads again.
 			next.catch(() => {
@@ -69,9 +85,19 @@ export function ghostSections(deps: SectionDeps): PromptSection[] {
 		return turn.rendered
 	}
 
-	return KEYS.map((key) =>
+	const sections: PromptSection[] = KEYS.map((key) =>
 		section(key, async (input, context) => (await rendered(input, context))[key], { tag: false })
 	)
+	return {
+		sections,
+		async preview() {
+			try {
+				await measure()
+			} catch {
+				// Missing/unreadable memory must not prevent the daemon from starting.
+			}
+		}
+	}
 }
 
 async function render({

@@ -443,6 +443,24 @@
     (should (equal (ghost--prompt "/a.md:1-2" 'steer)
                    "Steer ghost about /a.md:1-2: "))))
 
+(ert-deftest ghost-test-context-before-the-first-ask-and-after-reply ()
+  (let* ((context '((model . "example") (windowTokens . 128000)
+                    (injectedTokens . 3200) (toolTokens . 1700)
+                    (sections (soul . 1500))))
+         (ghost--status (list (cons 'context context))))
+    (should (string-match-p (regexp-quote "base ~3200/128k (2.50%)") (ghost--header-line)))
+    (should (equal "base ~3200" (ghost--context-indicator '((injectedTokens . 3200)))))
+    (should (equal "base ~3200" (ghost--context-indicator '((injectedTokens . 3200) (windowTokens . 0)))))
+    (unwind-protect
+        (save-window-excursion
+          (ghost--context-report (cons '(lastInputTokens . 6400) ghost--status))
+          (with-current-buffer "*Ghost context*"
+            (should (string-match-p "128000 token window" (buffer-string)))
+            (should (string-match-p "Agent soul +1500" (buffer-string)))
+            (should (string-match-p "Tool definitions +1700" (buffer-string)))
+            (should (string-match-p "Last request input +6400 +(5.00%)" (buffer-string)))))
+      (when (get-buffer "*Ghost context*") (kill-buffer "*Ghost context*")))))
+
 ;; A 1x1 PNG.
 (defconst ghost-test--png
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")

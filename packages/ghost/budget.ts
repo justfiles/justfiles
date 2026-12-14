@@ -11,6 +11,7 @@ export const limits = {
 
 // Treat special-token spellings in Markdown as ordinary user text.
 const tokens = (text: string) => encode(text, { disallowedSpecial: new Set<string>() })
+export const tokenCount = (text: string) => tokens(text).length
 export const fits = (text: string, limit: number) => tokens(text).length <= limit
 
 /** Hard ceiling even after manual edits. Warn in the prompt and on the host. */

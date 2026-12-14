@@ -11,6 +11,7 @@ import {
 import { type Volume, volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { limits, tokenCount } from './budget.ts'
 import { openRotating } from './ghost.ts'
 import {
 	agentName,
@@ -2040,6 +2041,54 @@ describe('independent agent home, workspace and KB', () => {
 		open.push(ghost)
 		return { ghost, world }
 	}
+	it('previews the starting load and measures the sections actually sent on each turn', async () => {
+		const home = volume(memStore())
+		const { ghost } = await start(home, 'ada', 'work')
+		const before = snapshotOf(ghost).status
+		const base = before.context
+		if (!base) throw new Error('missing estimate before the first ask')
+		expect(before.lastInputTokens).toBeUndefined()
+		expect(base.model).toBe('faux-1')
+		expect(base.windowTokens).toBe(faux.getModel().contextWindow)
+		expect(base.toolTokens).toBeGreaterThan(0)
+		expect(base.injectedTokens).toBe(
+			Object.values(base.sections).reduce((a, b) => a + b, base.toolTokens)
+		)
+		expect(base.percent).toBeCloseTo((100 * base.injectedTokens) / faux.getModel().contextWindow)
+		expect(base.sections.shared).toBeUndefined()
+
+		await put(home, '/user/core.md', 'Use metric units.')
+		let sent: Record<string, string> = {}
+		faux.setResponses([
+			(context) => {
+				sent = sectionsOf(context)
+				return fauxAssistantMessage('ok')
+			},
+			fauxAssistantMessage('again'),
+			fauxAssistantMessage('')
+		])
+		await ghost.ask('first', { id: 'a' })
+		expect(sent.shared).toContain('Use metric units.')
+		const first = snapshotOf(ghost).status
+		expect(first.context?.sections).toEqual(
+			Object.fromEntries(Object.entries(sent).map(([key, section]) => [key, tokenCount(section)]))
+		)
+		const input = first.usage.input + first.usage.cacheRead + first.usage.cacheWrite
+		expect(input).toBeGreaterThan(0)
+		expect(first.lastInputTokens).toBe(input)
+		await ghost.ask('second', { id: 'b' })
+		const second = snapshotOf(ghost).status
+		expect(second.lastInputTokens).toBe(
+			second.usage.input + second.usage.cacheRead + second.usage.cacheWrite - input
+		)
+
+		await put(home, '/user/core.md', 'Use metric units and a 24-hour clock. '.repeat(15))
+		await ghost.newSession()
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.lastInputTokens).toBeUndefined())
+		expect(snapshotOf(ghost).status.context?.sections.shared).toBeGreaterThan(
+			tokenCount(sent.shared ?? '')
+		)
+	})
 	it('shares user facts, keeps private lessons per agent and recent notes per task', async () => {
 		const home = volume(memStore())
 		await put(home, '/agents/ada/soul.md', '---\nagent_name: Ada\n---\nPrivate soul')
@@ -2144,6 +2193,7 @@ describe('independent agent home, workspace and KB', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 		try {
 			await ghost.ask('ok', { id: 'a' })
+			expect(snapshotOf(ghost).status.context?.sections.soul).toBeLessThanOrEqual(limits.soul)
 			expect(prompts[0]).toContain('Section truncated')
 			expect(prompts[0]).not.toContain('secret tail')
 			expect(warn).toHaveBeenCalled()

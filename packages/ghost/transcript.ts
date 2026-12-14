@@ -18,6 +18,14 @@ export function createTranscript(snapshot: SnapshotEvent) {
 	let sent: string
 	let status: GhostStatus
 	let consolidation: GhostStatus['consolidation']
+	let measuredContext: GhostStatus['context']
+
+	function measured(next: NonNullable<GhostStatus['context']>): TranscriptEvent[] {
+		if (JSON.stringify(next) === JSON.stringify(measuredContext)) return []
+		measuredContext = next
+		status = { ...status, context: next }
+		return [{ type: 'status', status }]
+	}
 
 	function load(event: SnapshotEvent): void {
 		records = [...event.entries]
@@ -28,6 +36,8 @@ export function createTranscript(snapshot: SnapshotEvent) {
 			busy: event.run !== undefined,
 			queued: event.inbox.length,
 			...(consolidation === undefined ? {} : { consolidation }),
+			...(measuredContext ? { context: measuredContext } : {}),
+			...lastInput(records),
 			usage: total(event.usage)
 		}
 	}
@@ -77,6 +87,7 @@ export function createTranscript(snapshot: SnapshotEvent) {
 					const record = event.entry
 					const entry = toEntry(record)
 					if (entry?.kind === 'assistant') {
+						status = { ...status, ...lastInput([record]) }
 						if (partial !== undefined) flush(entry.text)
 						partial = undefined
 						sent = ''
@@ -89,6 +100,7 @@ export function createTranscript(snapshot: SnapshotEvent) {
 						const head = record.head
 						const kept = records.findIndex((entry) => entry.head === undefined && entry.id >= head)
 						records = [record, ...(kept < 0 ? [] : records.slice(kept))]
+						status = { ...status, ...lastInput(records) }
 						snapshot = true
 					}
 					break
@@ -125,13 +137,12 @@ export function createTranscript(snapshot: SnapshotEvent) {
 	function consolidating(next: GhostStatus['consolidation']): TranscriptEvent[] {
 		if (next?.from === consolidation?.from && next?.running === consolidation?.running) return []
 		consolidation = next
-		const { busy, queued, usage } = status
-		status = { busy, queued, ...(next === undefined ? {} : { consolidation: next }), usage }
+		status = { ...status, consolidation: next }
 		return [{ type: 'status', status }]
 	}
 
 	load(snapshot)
-	return { current, apply, consolidating }
+	return { current, apply, consolidating, measured }
 }
 
 /** Our record of one pi entry; undefined for bookkeeping the transcript does not show. */
@@ -210,4 +221,12 @@ function total(state: UsageState): GhostStatus['usage'] {
 		sum.cost += usage.cost.total
 	}
 	return sum
+}
+
+/** Only the latest request. The session-wide usage counter adds every tool round. */
+function lastInput(records: readonly EntryRecord[]) {
+	const message = records.findLast((r) => r.kind === 'pi.assistant')?.model?.[0]
+	const usage = message?.role === 'assistant' ? message.usage : undefined
+	const input = usage && usage.input + usage.cacheRead + usage.cacheWrite
+	return { lastInputTokens: input || undefined }
 }

@@ -25,6 +25,7 @@
 ;;   `ghost-abort'        stop the turn in progress.
 ;;   `ghost-new'          start a new session with a handoff.
 ;;   `ghost-transcript'   show or hide `*ghost*'.
+;;   `ghost-context-usage' show starting token counts and model capacity.
 ;;   `ghost-clear'        hide what `*ghost*' shows so far, also after a
 ;;                        restart; the ghost keeps it.  With C-u, show it.
 ;;
@@ -650,7 +651,7 @@ rest from the watch, which may have ended while the ask was written."
     (file-name-as-directory (expand-file-name ghost-root))))
 
 (defun ghost--run (args done)
-  "Run the CLI with ARGS, and say DONE when it succeeds."
+  "Run the CLI with ARGS.  On success call DONE with its output or echo DONE."
   (let ((buffer (generate-new-buffer " *ghost-run*"))
         (default-directory (ghost--local-dir nil))
         (process-environment (ghost--environment ghost--selection)))
@@ -662,9 +663,9 @@ rest from the watch, which may have ended while the ask was written."
                    (let ((out (with-current-buffer buffer
                                 (string-trim (buffer-string)))))
                      (kill-buffer buffer)
-                     (message "%s" (if (zerop (process-exit-status proc))
-                                       (concat "ghost: " done)
-                                     out))))))))
+                     (cond ((not (zerop (process-exit-status proc))) (message "%s" out))
+                           ((functionp done) (funcall done out))
+                           (t (message "ghost: %s" done)))))))))
 
 (defun ghost--name ()
   "The agent's name, as `ghost name' reads it from the soul.
@@ -1056,6 +1057,7 @@ The header line names LABEL, the region, when non-nil."
   "y" #'ghost-copy-answer
   "RET" #'ghost-ask
   "TAB" #'ghost-toggle-call
+  "C-c C-i" #'ghost-context-usage
   "C-c M-o" #'ghost-clear)
 
 (define-derived-mode ghost-transcript-mode special-mode "Ghost"
@@ -1065,7 +1067,8 @@ or point moves away; a line at the end says when a turn is done.
 `ghost-clear' hides what it shows so far, from this view only: the
 ghost keeps it in its context.
 \\{ghost-transcript-mode-map}"
-  (setq-local header-line-format '(:eval (ghost--header-line)))
+  ;; Redisplay interprets percent escapes in the string returned by :eval.
+  (setq-local header-line-format '(:eval (string-replace "%" "%%" (ghost--header-line))))
   (add-hook 'kill-buffer-hook #'ghost--killed nil t)
   (visual-line-mode 1))
 
@@ -1136,6 +1139,59 @@ In `banner' mode, see `ghost-avatar', the agent's name comes first."
               (propertize " " 'display `(space :align-to (- right ,avatar)))
               (propertize " " 'display avatar)))))
 
+(defun ghost--context-indicator (context)
+  "Compact estimate of the injected prompt and its share of the model window."
+  (let-alist context
+    (when (numberp .injectedTokens)
+      (propertize
+       (if (and (numberp .windowTokens) (> .windowTokens 0))
+           (format "base ~%d/%s (%.2f%%)" .injectedTokens
+                   (if (= 0 (% .windowTokens 1000))
+                       (format "%dk" (/ .windowTokens 1000))
+                     (number-to-string .windowTokens))
+                   (/ (* 100.0 .injectedTokens) .windowTokens))
+         (format "base ~%d" .injectedTokens))
+       'help-echo "Estimated system prompt and tools. C-c C-i shows the breakdown."))))
+
+(defun ghost--context-report (status)
+  "Summarize STATUS without including any actual prompt content."
+  (let-alist status
+    (unless .context (user-error "No context estimate available"))
+    (let ((window .context.windowTokens)
+          (sections .context.sections))
+      (with-help-window "*Ghost context*"
+        (princ (format "%s  ·  %s\n\n" (or .context.model "Ghost")
+                       (if (and window (> window 0))
+                           (format "%d token window" window)
+                         "window size unknown")))
+        (dolist (item '((soul . "Agent soul") (user . "User profile")
+                        (shared . "Shared memory") (memory . "Agent memory")
+                        (skills . "Skill catalogue") (recent . "Recent notes")
+                        (filesystem . "Workspace instructions") (time . "Time")
+                        (expression . "Expression instructions")))
+          (princ (format "%-26s %8d\n" (cdr item) (or (alist-get (car item) sections) 0))))
+        (princ (format "%-26s %8d\n\n" "Tool definitions" .context.toolTokens))
+        (dolist (row (list (cons "Estimated starting load" .context.injectedTokens)
+                           (cons "Last request input" .lastInputTokens)))
+          (when (cdr row)
+            (princ (format "%-26s %8d%s\n" (car row) (cdr row)
+                           (if (and window (> window 0))
+                               (format "  (%0.2f%%)" (/ (* 100.0 (cdr row)) window))
+                             "")))))
+        (princ "\nStarting load estimates the rendered system prompt and tool definitions.\n")
+        (princ "It excludes conversation history, your ask, selections and tool results.\n")
+        (princ "Last request input includes those and any cached input reported by the model.\n")))))
+
+;;;###autoload
+(defun ghost-context-usage ()
+  "Show prompt sizes and model capacity, even before the first ask."
+  (interactive)
+  (ghost--select)
+  (if (and ghost--watch ghost--status)
+      (ghost--context-report ghost--status)
+    (ghost--run '("status")
+                (lambda (out) (ghost--context-report (ghost--parse out))))))
+
 (defun ghost--status-line ()
   "The status snapshot, in a line."
   (if (null ghost--status)
@@ -1144,6 +1200,7 @@ In `banner' mode, see `ghost-avatar', the agent's name comes first."
       (string-join
        (delq nil
              (list (if .busy "busy" "idle")
+                   (ghost--context-indicator .context)
                    (and .queued (> .queued 0) (format "%d queued" .queued))
                    (and .consolidation
                         (if .consolidation.running

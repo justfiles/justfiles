@@ -181,6 +181,22 @@ again when building the prompt because people can edit files directly.
 Count with the `o200k_base` tokenizer. Warn when content is omitted and leave the original files intact. Never
 automatically rewrite a user-authored profile or soul to make it fit.
 
+### Monitoring the starting load
+
+Before the first ask, the Emacs transcript header shows the estimated
+starting load and its share of the model's context window, for example
+`base ~2153/272k (0.79%)`. Use `M-x ghost-context-usage` or `C-c C-i` in
+the transcript for the breakdown. The same counts appear in `ghost status`
+under `context`. If the model has no known window size, omit the ratio.
+
+Ghost previews the rendered sections on open and reset and measures them
+again on each turn after applying the individual caps. The estimate adds
+the tool declarations and excludes provider formatting, conversation
+history, the ask, selected text and tool results. It imposes no extra cap.
+After a reply, `lastInputTokens` shows the provider's input for the latest
+request, including cached tokens. The existing `usage` totals accumulate
+across requests and can exceed the window.
+
 ## Where a new observation goes
 
 The system prompt teaches the ownership rules. Tools bind a write to the

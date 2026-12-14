@@ -23,6 +23,7 @@ import {
 	createReadTool,
 	createWriteTool
 } from '@earendil-works/pi-durable/tools'
+import { tokenCount } from './budget.ts'
 import {
 	armConsolidation,
 	type ConsolidationState,
@@ -51,6 +52,7 @@ import type {
 	Ghost,
 	GhostDeps,
 	GhostSettings,
+	GhostStatus,
 	Settled,
 	StateDatabase,
 	Tool,
@@ -337,23 +339,48 @@ async function open(
 		...memoryTools(deps, paths, notes.append)
 	])
 	const capabilities = [...volumeTools, ...ownTools, ...shellTools].map((tool) => tool.name)
+	const tools = [
+		...volumeTools.map((tool) => inAskedCwd(tool, env.at)),
+		...[...ownTools, ...shellTools].map(toPiTool)
+	]
+	// Providers serialize tools differently. Count just the declarations, including
+	// shell overrides, without tokenizing their implementations or any results.
+	const toolTokens = tokenCount(
+		JSON.stringify(
+			tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
+		)
+	)
+	const windowTokens = model && deps.models.getModel(model.provider, model.modelId)?.contextWindow
+	let report: (usage: NonNullable<GhostStatus['context']>) => void = () => {}
+	const prompt = ghostSections(
+		{
+			kb: !!deps.kb,
+			volume,
+			paths,
+			shell: deps.shell,
+			builtIns: [...volumeTools, ...ownTools].map((tool) => tool.name),
+			machineTools: shellTools.map((tool) => tool.name),
+			daily: dayBoundary !== false,
+			timeZone
+		},
+		(sections) => {
+			const injectedTokens = Object.values(sections).reduce((a, b) => a + b, toolTokens)
+			report({
+				model: model?.modelId,
+				sections,
+				toolTokens,
+				injectedTokens,
+				...(windowTokens && windowTokens > 0
+					? { windowTokens, percent: (100 * injectedTokens) / windowTokens }
+					: {})
+			})
+		}
+	)
 	registry.install(
 		defineExtension({
 			name: 'ghost',
-			tools: [
-				...volumeTools.map((tool) => inAskedCwd(tool, env.at)),
-				...[...ownTools, ...shellTools].map(toPiTool)
-			],
-			sections: ghostSections({
-				kb: !!deps.kb,
-				volume,
-				paths,
-				shell: deps.shell,
-				builtIns: [...volumeTools, ...ownTools].map((tool) => tool.name),
-				machineTools: shellTools.map((tool) => tool.name),
-				daily: dayBoundary !== false,
-				timeZone
-			}),
+			tools,
+			sections: prompt.sections,
 			hooks: [
 				hook(CompactionTask, {
 					// Notes on the entries about to be summarized, then pi's own summary goes ahead.
@@ -437,6 +464,8 @@ async function open(
 				}
 			}
 	}
+	report = (usage) => emit(transcript.measured(usage))
+	await prompt.preview()
 	stream.start(async (events) => {
 		const changes = transcript.apply(events)
 		for (const event of changes) {
@@ -477,6 +506,7 @@ async function open(
 		// that failed is taken again at the next open.
 		noting = noting.then(() => noteNewestReset(alive.context).catch(() => {}))
 		await noting
+		await prompt.preview()
 	}
 
 	/** Start a new session when the context began on an earlier day than the one now. */

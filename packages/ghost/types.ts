@@ -177,6 +177,17 @@ export interface GhostStatus {
 	 * core.md yet, and `running` says a run is going, which the host keeps running for.
 	 */
 	consolidation?: { from: string; running: boolean }
+	/** Estimated starting load, independent of the conversation's cumulative usage. */
+	context?: {
+		model?: string
+		windowTokens?: number
+		injectedTokens: number
+		percent?: number
+		toolTokens: number
+		sections: Record<string, number>
+	}
+	/** Provider-reported input of the last model request, including cached input. */
+	lastInputTokens?: number
 	usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }
 }
 
