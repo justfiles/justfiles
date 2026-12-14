@@ -74,6 +74,19 @@ export function decoder(
 /** The most characters one observation's batch holds. */
 export const OBSERVATION_LIMIT = 64 * 1024
 
+/** A normalized absolute Volume path, as `volumeCwd` makes: `/`, or `/a/b` with no `.` or `..`. */
+function isVolumePath(path: unknown): boolean {
+	return (
+		typeof path === 'string' &&
+		(path === '/' ||
+			(path.startsWith('/') &&
+				path
+					.slice(1)
+					.split('/')
+					.every((part) => part !== '' && part !== '.' && part !== '..')))
+	)
+}
+
 /** The thinking levels settings.json and quick commands accept. */
 export const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	'minimal',
@@ -104,7 +117,7 @@ export function asRequest(message: unknown): Request | undefined {
 				typeof m.text === 'string' &&
 				m.text.trim() !== '' &&
 				m.text.length <= OBSERVATION_LIMIT &&
-				typeof m.cwd === 'string'
+				isVolumePath(m.cwd)
 				? (m as Request)
 				: undefined
 		case 'quick':

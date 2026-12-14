@@ -56,7 +56,8 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
 - **Binding.** The selection is resolved as for `ghost ask`. The request
   carries the working directory as a Volume path and a fresh request ID.
   A retry after the daemon goes away reuses both, so an accepted batch is
-  observed once, also across a restart.
+  observed once, also across a restart; a retry never reports `busy` for
+  its own batch.
 - **Outcome.** A remark goes to stdout, exit 0. Silence prints nothing,
   exit 0. Busy prints `ghost: busy` on stderr, exit 3: nothing was
   admitted, so keep the batch and merge it with later events. A failure
@@ -65,7 +66,9 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] < batch
 - **`--json`** prints exactly one line, with the same exit statuses:
   `{"type":"observed","id":…,"status":"remark","text":…}`, `"silent"`,
   `"busy"`, `"failed"` with `failure: {kind, message}`, or
-  `{"type":"error","message":…}`.
+  `{"type":"error","message":…}`, also for a refused batch and an
+  unreachable daemon. The request's `cwd` must be a normalized Volume
+  path.
 - **Watchers.** Every `ghost watch` gets a remark as one ordinary assistant
   entry and nothing else of the observation. While it runs, status has
   `busy: true` for scheduling and `observing: true`, so a client draws no

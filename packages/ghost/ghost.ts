@@ -626,11 +626,7 @@ async function open(
 		const admitted = await root.commit(async (tx) => {
 			const known = await requested(tx, root.id, draft.requestId)
 			if (known !== undefined && known !== kind) throw named(draft.requestId, kind)
-			if (known === undefined && kind === OBSERVE) {
-				const live = await tx.doc(LiveDoc, root.id)
-				const inbox = await tx.doc(InboxDoc, root.id)
-				if (live.run !== undefined || inbox.items.length > 0) return undefined
-			}
+			if (known === undefined && kind === OBSERVE && (await occupied(tx))) return undefined
 			try {
 				return await root.admit(tx, draft)
 			} catch (error) {
@@ -639,6 +635,13 @@ async function open(
 			}
 		}, context)
 		return admitted === undefined ? undefined : harness.submission(admitted, context)
+	}
+
+	/** Whether a run is going or inputs wait in the inbox, as a failed run leaves them. */
+	async function occupied(tx: Tx): Promise<boolean> {
+		const live = await tx.doc(LiveDoc, root.id)
+		const inbox = await tx.doc(InboxDoc, root.id)
+		return live.run !== undefined || inbox.items.length > 0
 	}
 
 	/** Once nothing more is queued, consolidation may run without holding up an answer. */
@@ -691,13 +694,15 @@ async function open(
 		},
 		async observe(batch, { id, cwd }) {
 			if (batch.trim() === '') throw new Error('an observation needs something observed')
-			const known = await root.commit((tx) => requested(tx, root.id, id), context)
+			// Read together, so a retry of one already admitted is never mistaken for busy.
+			const { known, busy } = await root.commit(
+				async (tx) => ({ known: await requested(tx, root.id, id), busy: await occupied(tx) }),
+				context
+			)
 			if (known !== undefined && known !== OBSERVE) throw named(id, OBSERVE)
 			if (known === undefined) {
 				// A busy ghost turns it away anyway; a new day's reset must not cut the running turn.
-				const live = await harness.snapshot(LiveDoc, root.id, context)
-				const inbox = await harness.snapshot(InboxDoc, root.id, context)
-				if (live?.run !== undefined || (inbox?.items.length ?? 0) > 0) return { id, status: 'busy' }
+				if (busy) return { id, status: 'busy' }
 				await renewDay()
 			}
 			const submission = await admit(

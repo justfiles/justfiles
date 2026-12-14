@@ -62,6 +62,12 @@ describe('asRequest', () => {
 			{ type: 'observe', id: 'o', text: ' \n', cwd: '/' },
 			{ type: 'observe', id: 'o', text: 'x'.repeat(OBSERVATION_LIMIT + 1), cwd: '/' },
 			{ type: 'observe', id: 'o', text: 'compile: ok' },
+			...['', 'counter', '/counter/', '/a//b', '/a/../b', '/./a'].map((cwd) => ({
+				type: 'observe',
+				id: 'o',
+				text: 'compile: ok',
+				cwd
+			})),
 			{ type: 'quick' },
 			{ type: 'quick', text: 'hi', effort: 'lots' },
 			{ type: 'quick', text: 'hi', model: 1 },

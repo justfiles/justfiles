@@ -2573,6 +2573,17 @@ describe('observations', () => {
 		await queued
 	})
 
+	it('gives overlapping retries of one observation the same outcome, never busy', async () => {
+		const ghost = await openOn(':memory:')
+		faux.setResponses([fauxAssistantMessage('Check the last line.')])
+
+		const all = await Promise.all([1, 2, 3].map(() => ghost.observe('ran ./count', { id: 'o' })))
+
+		const remark = { id: 'o', status: 'remark', text: 'Check the last line.' }
+		expect(all).toEqual([remark, remark, remark])
+		expect(faux.state.callCount).toBe(1)
+	})
+
 	it('settles only one of an ask and an observation racing with one id', async () => {
 		const ghost = await openOn(':memory:')
 		faux.setResponses([fauxAssistantMessage('Paris'), silence()])

@@ -129,16 +129,19 @@ async function run(argv: string[]): Promise<number> {
 			const options = Object.keys(values).filter(
 				(key) => !['agent', 'workspace', 'kb', 'json'].includes(key)
 			)
-			if (options.length > 0 || positionals.length > 0 || process.stdin.isTTY) break
+			// With --json every outcome is one line on stdout, a local refusal too.
+			const refuse = (message: string, code: number) => {
+				if (values.json) json({ type: 'error', message })
+				else console.error(`ghost: ${message}`)
+				return code
+			}
+			if (options.length > 0 || positionals.length > 0)
+				return refuse('observe takes only --json and the selection flags', 2)
+			if (process.stdin.isTTY) return refuse('observe reads a batch of activity on stdin', 2)
 			const text = await stdin(OBSERVATION_LIMIT)
-			if (text.trim() === '') {
-				console.error('ghost: observe reads a batch of activity on stdin')
-				return 2
-			}
-			if (text.length > OBSERVATION_LIMIT) {
-				console.error(`ghost: an observation holds at most ${OBSERVATION_LIMIT} characters`)
-				return 2
-			}
+			if (text.trim() === '') return refuse('observe reads a batch of activity on stdin', 2)
+			if (text.length > OBSERVATION_LIMIT)
+				return refuse(`an observation holds at most ${OBSERVATION_LIMIT} characters`, 2)
 			const request = {
 				type: 'observe' as const,
 				id: randomUUID(),
@@ -164,7 +167,8 @@ async function run(argv: string[]): Promise<number> {
 					})
 					return code
 				} catch (error) {
-					if (!(error instanceof Lost) || attempt === RETRIES) throw error
+					if (error instanceof Lost && attempt < RETRIES) continue
+					return refuse(error instanceof Error ? error.message : String(error), 1)
 				}
 			}
 		}
