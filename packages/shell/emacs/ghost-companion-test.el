@@ -170,6 +170,13 @@ Return the look's process."
                       (should-error (ghost-companion-look) :type 'user-error)
                     (kill-buffer))))))
         (delete-file outside)))
+    ;; An agent set for this buffer since: `ghost-ask' would go elsewhere.
+    (with-current-buffer source
+      (setq-local ghost-agent "bob")
+      (unwind-protect
+          (should-error (ghost-companion-look) :type 'user-error)
+        (kill-local-variable 'ghost-agent))
+      (should ghost-companion-mode))
     (should-not ghost-companion--process)
     (should-not (file-exists-p (expand-file-name "observe.in" bin)))))
 

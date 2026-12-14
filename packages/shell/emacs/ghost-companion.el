@@ -19,8 +19,9 @@
 ;; A look is a `ghost observe' of the excerpt: activity, not a question.
 ;; The ghost may make a remark, which `*ghost*' shows as an ordinary answer
 ;; when it arrives, without opening or selecting it, or stay silent.  Ask it
-;; "Why?" with `ghost-ask' as after any answer.  Only a local file whose
-;; Ghost workspace is the summoned project is looked at.  A switch of agent, workspace or KB dismisses the
+;; "Why?" with `ghost-ask' as after any answer.  Only a local file of the
+;; summoned project, which `ghost-ask' would answer in the same
+;; conversation, is looked at.  A switch of agent, workspace or KB dismisses the
 ;; companion; a look already sent stays with the conversation it was sent
 ;; to.  See packages/ghost/COMPANION.md.
 
@@ -84,6 +85,10 @@ remark on it in `*ghost*', or stay silent."
   (unless (ghost-companion--source-p)
     (user-error "Not a file of the summoned project, %s"
                 (alist-get 'root (car ghost-companion--session))))
+  ;; Where `ghost-ask' from here would go, so "Why?" can follow a remark:
+  ;; a nested project, or an agent or KB set since, names another.
+  (unless (equal (ghost--resolve) (car ghost-companion--session))
+    (user-error "Ghost answers this buffer in another conversation; summon it here"))
   (when (process-live-p ghost-companion--process)
     (user-error "The ghost is still looking"))
   (if (ghost-companion--busy-p)
@@ -95,16 +100,12 @@ remark on it in `*ghost*', or stay silent."
       (ghost-companion--send session text dir))))
 
 (defun ghost-companion--source-p ()
-  "Non-nil when the current buffer visits a local file of the summoned project.
-Its Ghost workspace must be the summoned one too, as for a file of a
-nested project it is not: `ghost-ask' from there would go elsewhere."
+  "Non-nil when the current buffer visits a local file of the summoned project."
   (let ((file (buffer-file-name))
         (root (alist-get 'root (car ghost-companion--session))))
     (and file root
          (not (file-remote-p file))
-         (file-in-directory-p file root)
-         (equal (directory-file-name (file-truename (ghost--workspace)))
-                (directory-file-name (file-truename root))))))
+         (file-in-directory-p file root))))
 
 (defun ghost-companion--batch ()
   "Where the look was invited, and the region or the lines around point.

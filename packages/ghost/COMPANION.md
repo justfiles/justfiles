@@ -148,8 +148,9 @@ from the directory of ghost.el on `load-path`:
   as does a command that follows another project.
 - `ghost-companion-look` sends the region, else the 20 lines either side of
   point, as one `ghost observe --json` batch. It looks only at a local file
-  whose Ghost workspace is the summoned one, so not at a file of a nested
-  project, where `ghost-ask` would reach another conversation. The batch
+  of the summoned project from which `ghost-ask` would reach the summoned
+  conversation: not a file of a nested project, nor one after another
+  agent or KB was set. The batch
   says where the look was invited and holds a fenced, labelled excerpt of
   at most 16,000 characters: the start of a long region, or the text
   nearest point. Unsaved text is said to be unsaved and a cut to be cut. No question is added. One look is in flight at a time;
