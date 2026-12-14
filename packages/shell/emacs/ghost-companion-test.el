@@ -1813,6 +1813,20 @@ for it."
         (should-not ghost-companion--start)
         (let ((default-directory (expand-file-name "src/" root)))
           (ghost-companion-test--build "echo here")))
+      ;; One that starts or ends where `ghost-ask' reaches another
+      ;; conversation, with another agent set, is not told.
+      (let ((late (let ((ghost-agent "bob"))
+                    (ghost-companion-test--build "echo elsewhere")
+                    (ghost-companion-test--start
+                     (ghost-companion-test--gated (expand-file-name "go" bin) "late"))))
+            (early (ghost-companion-test--start
+                    (ghost-companion-test--gated (expand-file-name "go" bin) "early"))))
+        (let ((ghost-agent "bob"))
+          (write-region "" nil (expand-file-name "go" bin))
+          (ghost-companion-test--end late)
+          (ghost-companion-test--end early))
+        (delete-file (expand-file-name "go" bin)))
+      (should (= (length ghost-companion--events) 1))
       ;; As is one started in Comint.
       (ghost-companion-test--build "echo typed" t)
       (should (equal (mapcar (lambda (event) (take 3 event)) ghost-companion--events)
@@ -2042,16 +2056,72 @@ for it."
                      (concat "exited abnormally with code 1, without output\n```\n\n"
                              "compilation-finished, at /:\n\n```\n$ echo\nfinished\n\n```\n")
                      batch))))
-        ;; The last failure is whole, cut only as any long event is.
+        ;; The last failure is whole, cut only as any long event is: of
+        ;; much output the start is taken, and no more is copied.
         (ghost-companion-test--at 30)
-        (ghost-companion-test--build "seq 1 2000; exit 2")
+        (let ((copied 0)
+              (substring (symbol-function 'buffer-substring-no-properties)))
+          (cl-letf (((symbol-function 'buffer-substring-no-properties)
+                     (lambda (start end)
+                       (setq copied (max copied (- end start)))
+                       (funcall substring start end))))
+            (ghost-companion-test--build "seq 1 200000; exit 2")
+            ;; Alike to the end, it is counted; another end is told again.
+            (ghost-companion-test--build "seq 1 200000; exit 2")
+            (ghost-companion-test--build "seq 1 199999; echo 200001; exit 2 #"))
+          (should (<= copied ghost-companion--event-limit)))
         (let ((batch (ghost-companion-test--deliver 40 :reply ghost-companion-test--silent)))
           (should (string-prefix-p
                    (concat "Activity in Emacs, oldest first:\n\n"
-                           "compilation-finished, at /:\n\n```\n$ seq 1 2000; exit 2\n"
+                           "compilation-finished, at /, 2 times alike:\n\n```\n"
+                           "$ seq 1 200000; exit 2\n"
                            "exited abnormally with code 2\n1\n2\n")
                    batch))
-          (should (string-match-p "\n\\[Omitted: [0-9]+ more characters\\.\\]\n```\n\\'" batch)))))))
+          (should (string-match "\n\\[Omitted: \\([0-9]+\\) more characters\\.\\]\n```\n\n" batch))
+          ;; All that was printed is counted: 1288895 characters.
+          (should (= (+ (string-to-number (match-string 1 batch))
+                        (- (match-beginning 0)
+                           (string-search "\n1\n2\n" batch)))
+                     1288895))
+          (should (< (length batch) 9000))
+          (should (string-search "$ seq 1 199999; echo 200001; exit 2 #\n" batch)))
+        ;; Of a file that cannot be read back, two builds are not known
+        ;; to be alike.
+        (ghost-companion-test--at 50)
+        (set-buffer-modified-p t)
+        (let ((ghost-companion--baseline-limit 10))
+          (ghost-companion-test--build "echo same")
+          (ghost-companion-test--build "echo same"))
+        (set-buffer-modified-p nil)
+        (should (= (length ghost-companion--events) 2))))))
+
+(ert-deftest ghost-companion-test-a-failure-is-run-again-by-a-later-build-only ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--summon '(compilation-finished . observe))
+      (let ((script (expand-file-name "step.sh" root)))
+        ;; The same command twice at once: the one that started first
+        ;; passes after the other failed.
+        (write-region (concat "touch read; "
+                              (ghost-companion-test--gated (expand-file-name "go" bin) "passed"))
+                      nil script)
+        (let ((first (ghost-companion-test--start "sh step.sh"))
+              (deadline (+ (float-time) 10)))
+          ;; Once the shell has read it, the script is another.
+          (while (and (not (file-exists-p (expand-file-name "read" root)))
+                      (< (float-time) deadline))
+            (accept-process-output nil 0.05))
+          (delete-file script)
+          (write-region "echo failed; exit 1\n" nil script)
+          (ghost-companion-test--build "sh step.sh")
+          (write-region "" nil (expand-file-name "go" bin))
+          (ghost-companion-test--end first))
+        (should (equal (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent)
+                       (concat "Activity in Emacs, oldest first:\n\n"
+                               "compilation-finished, at /:\n\n```\n$ sh step.sh\n"
+                               "exited abnormally with code 1\nfailed\n```\n\n"
+                               "compilation-finished, at /:\n\n```\n$ sh step.sh\n"
+                               "finished\npassed\n```\n")))))))
 
 (ert-deftest ghost-companion-test-says-what-it-does-not-know-of-a-build ()
   (ghost-companion-test--with

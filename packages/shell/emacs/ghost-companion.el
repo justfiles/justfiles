@@ -181,8 +181,8 @@ Each is (NAME ORIGIN TEXT COUNT DIGEST . DETAILS): COUNT is how often it
 came in a row, and DIGEST tells apart texts that were cut alike, nil for
 a whole one.  DETAILS is a plist of what a build has more: `:saved', the
 files as saved when it started, from `ghost-companion--saved', the
-digest of its whole `:command', and how it `:failed', nil when it did
-not.")
+digest of its whole `:command', that of its `:output' when TEXT has
+only the start of it, and how it `:failed', nil when it did not.")
 
 (defvar ghost-companion--omitted 0
   "How many pending events were dropped to keep within the bounds.")
@@ -407,19 +407,24 @@ DETAILS is what a build has more, as in `ghost-companion--events'."
                ;; Two long results may differ only in what is cut.
                (digest (and (not (eq text whole)) (secure-hash 'md5 whole)))
                (last (car ghost-companion--events)))
-          ;; Alike only when of the same files, too, whenever it started,
-          ;; and of the same command, cut or not.
           (if (and (equal (take 3 last) (list name origin text))
                    (equal (nth 4 last) digest)
-                   (equal (plist-get (nthcdr 5 last) :command)
-                          (plist-get details :command))
-                   (equal (cdr (plist-get (nthcdr 5 last) :saved))
-                          (cdr (plist-get details :saved))))
+                   (ghost-companion--same-p (nthcdr 5 last) details))
               (cl-incf (nth 3 last))
             (push (append (list name origin text 1 digest) details)
                   ghost-companion--events)
             (ghost-companion--bound)))
         (ghost-companion--pend origin mode))))))
+
+(defun ghost-companion--same-p (a b)
+  "Non-nil when the details A and B are of the same build of the same files.
+Whenever each started: the same command and output, whatever was cut of
+them, and files that are known to have been saved alike."
+  (let ((files (cdr (plist-get a :saved))))
+    (and (equal (plist-get a :command) (plist-get b :command))
+         (equal (plist-get a :output) (plist-get b :output))
+         (equal files (cdr (plist-get b :saved)))
+         (not (rassq nil (cdr files))))))
 
 (defun ghost-companion--pend (origin mode)
   "Count an event at ORIGIN, of a source listed as MODE, as pending activity."
@@ -519,7 +524,8 @@ seen to start is reported, with the files as they were saved then."
                (when (and (or (eq major-mode 'compilation-mode)
                               (and (eq major-mode 'comint-mode)
                                    compilation-shell-minor-mode))
-                          (ghost-companion--within-p dir))
+                          (ghost-companion--within-p dir)
+                          (ignore-errors (ghost-companion--here-p)))
                  (setq ghost-companion--job
                        (list emit dir (car compilation-arguments) (point-max)
                              (ghost-companion--saved))))))))
@@ -529,12 +535,17 @@ seen to start is reported, with the files as they were saved then."
              (with-current-buffer buffer
                (pcase-let ((`(,own ,dir ,command ,start ,saved) ghost-companion--job))
                  (setq ghost-companion--job nil)
-                 ;; Its own callback: one of an earlier summon is dead.
-                 (when own
+                 ;; Its own callback: one of an earlier summon is dead.  An
+                 ;; agent or KB set as it ran names another conversation.
+                 (when (and own (ignore-errors (ghost-companion--here-p)))
                    (let ((outcome (string-trim outcome)))
-                     (funcall own dir (ghost-companion--result command outcome start)
-                              :saved saved :command (secure-hash 'md5 command)
-                              :failed (and (not (equal outcome "finished")) outcome))))))))))
+                     (pcase-let ((`(,text . ,output)
+                                  (ghost-companion--result command outcome start)))
+                       (funcall own dir text
+                                :saved saved :command (secure-hash 'md5 command)
+                                :output output
+                                :failed (and (not (equal outcome "finished"))
+                                             outcome)))))))))))
     (add-hook 'compilation-start-hook started)
     (add-hook 'compilation-finish-functions finished)
     (lambda ()
@@ -542,23 +553,45 @@ seen to start is reported, with the files as they were saved then."
       (remove-hook 'compilation-finish-functions finished))))
 
 (defun ghost-companion--result (command outcome start)
-  "What the build of this buffer said: COMMAND, OUTCOME and its output.
-OUTCOME is how Emacs says it ended, of the command as a whole: which of
-its steps ran is for the output to tell.  The output starts at START and
-ends where Emacs wrote that it ended; colours are left out of it."
+  "What the build of this buffer said, as (TEXT . DIGEST).
+TEXT has COMMAND, OUTCOME and the output.  OUTCOME is how Emacs says it
+ended, of the command as a whole: which of its steps ran is for the
+output to tell.  The output starts at START and ends where Emacs wrote
+that it ended; colours are left out of it.  Of a long one TEXT has the
+start, as much as an event holds, and DIGEST tells the whole of it: no
+more of it is copied, however much was printed."
   (save-restriction
     (widen)
     (let* ((start (min start (point-max)))
            (end (or (text-property-any start (point-max) 'compilation-handle-exit t)
                     (point-max)))
+           (head (format "$ %s\n%s"
+                         (ghost-companion--cut command ghost-companion--command-limit)
+                         outcome))
+           ;; Less the line that says what is left out.
+           (room (- ghost-companion--event-limit (length head) 50))
+           (more (- end start room))
            (ansi-color-context nil)
            (output (ansi-color-filter-apply
-                    (buffer-substring-no-properties start end))))
-      (format "$ %s\n%s%s"
-              (ghost-companion--cut command ghost-companion--command-limit)
-              outcome
-              ;; A blank line is output.
-              (if (string-empty-p output) ", without output" (concat "\n" output))))))
+                    (buffer-substring-no-properties start (min end (+ start room))))))
+      (cond
+       ;; A blank line is output.
+       ((= start end) (list (concat head ", without output")))
+       ((<= more 0) (list (concat head "\n" output)))
+       (t (cons (concat head "\n" (ghost-companion--cut output room more))
+                (ghost-companion--digest-from start end)))))))
+
+(defun ghost-companion--digest-from (start end)
+  "A digest of the text of this buffer from START to END, a piece at a time."
+  (let ((coding-system-for-write 'utf-8-emacs-unix)
+        (digest ""))
+    (while (< start end)
+      (let ((next (min end (+ start 65536))))
+        (setq digest (secure-hash 'md5 (concat digest
+                                               (secure-hash 'md5 (current-buffer)
+                                                            start next)))
+              start next)))
+    digest))
 
 (ghost-companion-register-source 'buffer-edit #'ghost-companion--buffer-edit)
 (ghost-companion-register-source 'file-saved #'ghost-companion--file-saved)
@@ -866,17 +899,20 @@ Nil when `diff' cannot make one."
       (delete-file from)
       (delete-file to))))
 
-(defun ghost-companion--cut (text limit)
+(defun ghost-companion--cut (text limit &optional more)
   "TEXT, or its first LIMIT characters, and what is left out.
 The cut is at the end of a line, unless that drops most of them: then a
-long line is cut itself, which may be all there is to a change."
-  (if (<= (length text) limit)
+long line is cut itself, which may be all there is to a change.  With
+MORE, TEXT is the start of a text with as many characters more."
+  (if (and (<= (length text) limit) (not more))
       text
-    (let* ((newline (cl-position ?\n text :end limit :from-end t))
+    (let* ((limit (min limit (length text)))
+           (more (or more 0))
+           (newline (cl-position ?\n text :end limit :from-end t))
            (lines (and newline (> newline (/ limit 2))))
            (end (if lines (1+ newline) limit)))
       (format "%s%s[Omitted: %d more characters.]"
-              (substring text 0 end) (if lines "" "\n") (- (length text) end)))))
+              (substring text 0 end) (if lines "" "\n") (+ more (- (length text) end))))))
 
 (defun ghost-companion--block (text &optional lang)
   "TEXT in a code fence that nothing in it closes, as LANG."
@@ -1063,7 +1099,11 @@ them: SHOWN, from `ghost-companion--changes', else their baselines."
                                      (and (eq (car other) name)
                                           (equal (nth 1 other) origin)
                                           (equal (plist-get (nthcdr 5 other) :command)
-                                                 (plist-get details :command))))
+                                                 (plist-get details :command))
+                                          ;; Not one that only ended later.
+                                          (time-less-p
+                                           (car saved)
+                                           (car (plist-get (nthcdr 5 other) :saved)))))
                                    later))))
            (concat
             (format "%s, at %s%s%s:\n\n%s"

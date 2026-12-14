@@ -341,15 +341,18 @@ listed as `observe` as it comes.
   `compilation-mode` itself, or in Comint when started so. Not grep or
   another mode made from `compilation-mode`. It is seen to start while the
   ghost is summoned, from a directory of the project where `ghost-ask`
-  reaches the summoned conversation: where Emacs started it, not where a
-  `cd` in its command leads. One that started before the summon, or ends
+  reaches the summoned conversation, as it starts and again as it ends:
+  where Emacs started it, not where a `cd` in its command leads, and not
+  with another agent or KB set. One that started before the summon, or ends
   after dismissal or in a buffer killed meanwhile, is not told.
 - **An event.** One for each job when it ends, however many steps its
   command has: the command, of which 1,000 characters are kept, how Emacs
   says it ended, as `finished` or `exited abnormally with code 1`, and its
   output without terminal colours, or `without output` when there is
   none; a blank line is output. Like any event it
-  is kept to 4,000 characters, the first ones, with the cut marked. The
+  is kept to 4,000 characters, the first ones, with the cut marked and
+  all that is left out counted; of long output no more than that is
+  copied. The
   ending is of the command as a whole: for `cc count.c && ./a.out` it does
   not say which step failed, nor that the program ran, which only the
   output can show.
@@ -372,13 +375,14 @@ listed as `observe` as it comes.
   file too long to read back, one whose baseline was not saved, or after
   a reset. At most 5 files are named for one build, and the rest counted.
 - **Run again.** A failed build that the same command in the same place
-  follows in the batch is cut to its first 400 characters and marked with
+  follows in the batch, started later, is cut to its first 400 characters and marked with
   how it ended and `run again below`; it stays in its place, with what it
   found. A failure not
   run again and every build that finished stay whole, odd output and all.
   The same result of the same command and saved files in a row is
   counted, `2 times alike`; one of other files is told again, as is one
-  of a command that differs only past what is kept of it. A build run again unchanged
+  of a command or of output that differs only past what is kept of it,
+  and one where what was saved of a file is not known. A build run again unchanged
   after the ghost saw the changes has its result and no diff.
 
 ### The setup as it comes
