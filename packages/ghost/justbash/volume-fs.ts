@@ -66,18 +66,23 @@ export function volumeFs(
 				})
 				paths = next
 			} while (dirty)
+		} catch {
+			// A Volume that cannot be scanned keeps the paths last seen; its calls say why.
 		} finally {
 			refreshing = false
 		}
 	}
 	void refresh()
-	const unwatch = vol.watch(
-		'/',
-		() => {
-			void refresh()
-		},
-		{ recursive: true }
-	)
+	// One that cannot be watched leaves nothing to stop.
+	const unwatch = vol
+		.watch(
+			'/',
+			() => {
+				void refresh()
+			},
+			{ recursive: true }
+		)
+		.catch(() => () => {})
 
 	async function realpath(p: string): Promise<string> {
 		const resolved = await reached(vol, p)

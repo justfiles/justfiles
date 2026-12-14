@@ -106,8 +106,10 @@ the run may call `read_source` with a `path` and an optional first `line`.
   written for the device's disk finds nothing. The host's `deny` paths are
   refused as named and as reached. Home and KB aren't in the Volume. The
   Volume reads by path, so the bytes are handed over only when they are the
-  content the checked file held, by its hash: a link that stood in the way
-  during the read gives nothing. The first read opens the workspace as any
+  content the checked file held, by its hash, and the path still leads to
+  that file: a link put in the way gives nothing, whether it stays or goes
+  again. Only a swap timed around every one of those checks could pass, and
+  ruling that out takes a read by handle, which the Volume doesn't have. The first read opens the workspace as any
   file tool does, so later ones see what was saved on disk since. In the
   shell that can create the workspace's `.jfs` index, the one thing an
   observation may leave on disk. The size limit is checked before the read,

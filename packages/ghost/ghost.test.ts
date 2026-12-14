@@ -3306,6 +3306,50 @@ describe('observations', () => {
 			expect(JSON.stringify(results)).not.toContain('SECRET')
 		})
 
+		it('hands over nothing when a link is put in the way between the check and the read', async () => {
+			const world = volume(memStore())
+			await put(world, '/counter/count.c', 'int main() {}\n')
+			// Where the Volume lands a link that climbs past its root.
+			await put(world, '/etc/count.c', 'CLAMPED')
+			let looks = 0
+			// Once the path is checked, its directory becomes a link out of the workspace, to stay.
+			const racing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'lstat') return Reflect.get(target, key)
+					return async (file: string) => {
+						if (file === '/counter/count.c' && ++looks === 2) {
+							await target.rename('/counter', '/aside')
+							await target.symlink('../etc', '/counter')
+						}
+						return target.lstat(file)
+					}
+				}
+			})
+			const ghost = await openOn(':memory:', undefined, racing)
+
+			const results = await reading(ghost, [{ path: 'count.c' }], '/counter')
+
+			expect(looks).toBeGreaterThanOrEqual(2)
+			expect(results).toMatchObject([{ isError: true }])
+			expect(JSON.stringify(results)).not.toContain('CLAMPED')
+		})
+
+		it('still answers when the workspace cannot be scanned or watched', async () => {
+			const world = volume(memStore())
+			await put(world, '/a.c', 'int a;\n')
+			const failing = new Proxy(world, {
+				get(target, key) {
+					if (key !== 'scan' && key !== 'watch') return Reflect.get(target, key)
+					return () => Promise.reject(new Error('EIO: the workspace is gone'))
+				}
+			})
+			const ghost = await openOn(':memory:', undefined, failing)
+
+			const results = await reading(ghost, [{ path: 'a.c' }, { path: 'missing.c' }])
+
+			expect(results).toMatchObject([{ isError: false }, { isError: true }])
+		})
+
 		it('counts a read that reuses the id of an earlier one', async () => {
 			const world = volume(memStore())
 			const ghost = await openOn(':memory:', undefined, world)

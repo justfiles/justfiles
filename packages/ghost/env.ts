@@ -272,10 +272,14 @@ export function volumeEnv(
 		if (found?.type !== FileType.Regular) throw new Error(`${at} is not a file.`)
 		if (found.size > maxBytes) throw new Error(`${at} is larger than ${maxBytes} bytes.`)
 		const bytes = await fs.readFileBuffer(at)
-		// The Volume reads by path, so a link that stood in the way meanwhile would have been
-		// followed. Hand over only the content the checked file held; an empty one may have no hash.
+		// The Volume reads by path, so a link put in the way since the check would have been
+		// followed. Hand over only the content the checked file held, an empty one may have no
+		// hash, and only when the path still leads to that file.
 		const held = found.contentHash ?? (found.size === 0n ? await sha256Hex(new Uint8Array()) : '')
-		if ((await sha256Hex(bytes)) !== held) throw new Error(`${at} changed while it was read.`)
+		const still = await confined(volume, deny, at).catch(() => undefined)
+		const now = await volume.lstat(at).catch(() => undefined)
+		if ((await sha256Hex(bytes)) !== held || still !== at || now?.ino !== found.ino)
+			throw new Error(`${at} changed while it was read.`)
 		return { at, bytes }
 	}
 	return { at, read, close: () => fs.close() }
