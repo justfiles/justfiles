@@ -10,7 +10,9 @@ import {
 	type EntryId,
 	Harness,
 	hook,
+	InboxDoc,
 	LiveDoc,
+	type Submission,
 	type SubmissionRecord,
 	type ToolRegistration,
 	ToolTask,
@@ -36,7 +38,14 @@ import { classifyFailure } from './failure.ts'
 import { memoryTools } from './memory-tools.ts'
 import { createMirror, writeShellRecord } from './mirror.ts'
 import { createNotes } from './notes.ts'
-import { observation, observationPolicy, observedOf, STAY_SILENT, staySilent } from './observe.ts'
+import {
+	observation,
+	observationPolicy,
+	observedOf,
+	STAY_SILENT,
+	silentRound,
+	staySilent
+} from './observe.ts'
 import { layout } from './paths.ts'
 import {
 	type Carried,
@@ -403,7 +412,7 @@ async function open(
 			sections: prompt.sections,
 			hooks: [
 				// Every call, the shell's and nested ones too, passes the observation policy first.
-				hook(ToolTask, { beforeTool: observationPolicy }),
+				hook(ToolTask, { beforeTool: observationPolicy, afterTool: silentRound }),
 				hook(CompactionTask, {
 					// Notes on the entries about to be summarized, then pi's own summary goes ahead.
 					async beforeCompact({ messages }, api, context) {
@@ -604,6 +613,34 @@ async function open(
 		await root.submit({ type: 'write', entry: { kind: NOTED, data: { reset } } }, context)
 	}
 
+	/**
+	 * Admit `draft`, an input of entry kind `kind`, in one commit with the checks it needs: a
+	 * request id naming another kind of input is refused, so two racing requests cannot share
+	 * one submission, and a new observation is turned away (undefined) unless the conversation
+	 * is idle with nothing queued, since pi queues behind inputs a failed run left.
+	 */
+	async function admit(
+		draft: Parameters<typeof root.admit>[1] & { requestId: string },
+		kind: string
+	): Promise<Submission | undefined> {
+		const admitted = await root.commit(async (tx) => {
+			const known = await requested(tx, root.id, draft.requestId)
+			if (known !== undefined && known !== kind) throw named(draft.requestId, kind)
+			if (known === undefined && kind === OBSERVE) {
+				const live = await tx.doc(LiveDoc, root.id)
+				const inbox = await tx.doc(InboxDoc, root.id)
+				if (live.run !== undefined || inbox.items.length > 0) return undefined
+			}
+			try {
+				return await root.admit(tx, draft)
+			} catch (error) {
+				if (error instanceof ConversationBusy) return undefined
+				throw error
+			}
+		}, context)
+		return admitted === undefined ? undefined : harness.submission(admitted, context)
+	}
+
 	/** Once nothing more is queued, consolidation may run without holding up an answer. */
 	function answered(): void {
 		void root.waitForIdle(alive.context).then(
@@ -622,7 +659,7 @@ async function open(
 			const known = await root.commit((tx) => requested(tx, root.id, id), context)
 			if (known !== undefined && known !== ASK) throw named(id, ASK)
 			if (known === undefined && whenBusy !== 'steer') await renewDay()
-			const submission = await root.submit(
+			const submission = await admit(
 				{
 					type: 'input',
 					// The context is a block of its own, so the transcript tells it from the words.
@@ -645,8 +682,9 @@ async function open(
 					requestId: id,
 					whenBusy: whenBusy === 'steer' ? 'steer' : 'followUp'
 				},
-				context
+				ASK
 			)
+			if (submission === undefined) throw new Error(`ask ${id} was not admitted`)
 			const record = await submission.wait(context)
 			answered()
 			return root.commit((tx) => settledOf(tx, id, record), context)
@@ -657,27 +695,22 @@ async function open(
 			if (known !== undefined && known !== OBSERVE) throw named(id, OBSERVE)
 			if (known === undefined) {
 				// A busy ghost turns it away anyway; a new day's reset must not cut the running turn.
-				if ((await harness.snapshot(LiveDoc, root.id, context))?.run !== undefined)
-					return { id, status: 'busy' }
+				const live = await harness.snapshot(LiveDoc, root.id, context)
+				const inbox = await harness.snapshot(InboxDoc, root.id, context)
+				if (live?.run !== undefined || (inbox?.items.length ?? 0) > 0) return { id, status: 'busy' }
 				await renewDay()
 			}
-			let submission: Awaited<ReturnType<typeof root.submit>>
-			try {
-				submission = await root.submit(
-					{
-						type: 'input',
-						content: observation(batch),
-						entry: { kind: OBSERVE, data: { id, ...(cwd === undefined ? {} : { cwd }) } },
-						requestId: id,
-						// Never queued: a stale batch must not run after the turn it waited for.
-						whenBusy: 'reject'
-					},
-					context
-				)
-			} catch (error) {
-				if (error instanceof ConversationBusy) return { id, status: 'busy' }
-				throw error
-			}
+			const submission = await admit(
+				{
+					type: 'input',
+					content: observation(batch),
+					entry: { kind: OBSERVE, data: { id, ...(cwd === undefined ? {} : { cwd }) } },
+					requestId: id,
+					whenBusy: 'reject'
+				},
+				OBSERVE
+			)
+			if (submission === undefined) return { id, status: 'busy' }
 			const record = await submission.wait(context)
 			answered()
 			return root.commit((tx) => observedOf(tx, id, record), context)

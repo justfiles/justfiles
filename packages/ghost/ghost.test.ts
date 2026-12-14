@@ -2546,6 +2546,65 @@ describe('observations', () => {
 		expect(await ghost.observe('saved a.c', { id: 'o' })).toEqual({ id: 'o', status: 'silent' })
 	})
 
+	it('turns an observation away while a failed run left an ask queued', async () => {
+		const ghost = await openOn(':memory:')
+		let fail!: () => void
+		const held = new Promise<void>((resolve) => {
+			fail = resolve
+		})
+		faux.setResponses([
+			async () => {
+				await held
+				return fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'upstream exploded' })
+			}
+		])
+		const first = ghost.ask('first', { id: 'a1' })
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.busy).toBe(true))
+		const queued = ghost.ask('second', { id: 'a2' }).catch(() => undefined)
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(1))
+		fail()
+		expect(await first).toMatchObject({ status: 'failed' })
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.busy).toBe(false))
+
+		expect(await ghost.observe('saved a.c', { id: 'o' })).toEqual({ id: 'o', status: 'busy' })
+		expect(snapshotOf(ghost).status.queued).toBe(1)
+		expect(faux.state.callCount).toBe(1)
+		await ghost.close()
+		await queued
+	})
+
+	it('settles only one of an ask and an observation racing with one id', async () => {
+		const ghost = await openOn(':memory:')
+		faux.setResponses([fauxAssistantMessage('Paris'), silence()])
+
+		const [asked, observed] = await Promise.allSettled([
+			ghost.ask('Capital of France?', { id: 'x' }),
+			ghost.observe('saved a.c', { id: 'x' })
+		])
+
+		expect([asked.status, observed.status].sort()).toEqual(['fulfilled', 'rejected'])
+		const lost = asked.status === 'rejected' ? asked : observed
+		expect((lost as PromiseRejectedResult).reason).toMatchObject({ message: /request x/ })
+		expect(faux.state.callCount).toBe(1)
+	})
+
+	it('ends silently when stay_silent shares its round with a refused call', async () => {
+		const bash = shellTool('bash')
+		const ghost = await openOn(':memory:', [bash.tool])
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall('bash', { command: 'make' }), fauxToolCall('stay_silent', {})],
+				{ stopReason: 'toolUse' }
+			),
+			fauxAssistantMessage('This should never be said.')
+		])
+
+		expect(await ghost.observe('saved a.c', { id: 'o' })).toEqual({ id: 'o', status: 'silent' })
+		expect(faux.state.callCount).toBe(1)
+		expect(bash.got).toEqual([])
+		expect(snapshotOf(ghost).transcript.entries).toEqual([])
+	})
+
 	it('admits one of two racing observations and turns the other away', async () => {
 		const ghost = await openOn(':memory:')
 		faux.setResponses([silence(), silence()])

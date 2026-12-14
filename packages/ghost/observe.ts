@@ -5,6 +5,7 @@ import {
 	type HookApi,
 	LiveDoc,
 	type SubmissionRecord,
+	type ToolExecutionResult,
 	type ToolHookCall,
 	type Tx
 } from '@earendil-works/pi-durable'
@@ -63,18 +64,38 @@ export async function observationPolicy(
 	context: Context
 ): Promise<{ block: string } | undefined> {
 	const inputs = await runInputs(api, context)
-	const observed = inputs.has(OBSERVE)
-	const asked = inputs.has(ASK) || inputs.has('pi.user')
 	if (call.name === STAY_SILENT)
-		return observed && !asked
+		return onlyObserved(inputs)
 			? undefined
 			: { block: '`stay_silent` only ends an observation. Answer the user.' }
-	return observed
+	return inputs.has(OBSERVE)
 		? {
 				block:
 					'No tool is available while you look at an observation. Reply with one brief remark, or call `stay_silent`.'
 			}
 		: undefined
+}
+
+/**
+ * `afterTool`: a round that calls `stay_silent` in an observation ends there, its other calls,
+ * all blocked, asking to end it too: pi ends a round only when every call does.
+ */
+export async function silentRound(
+	call: ToolHookCall,
+	result: ToolExecutionResult,
+	api: HookApi,
+	context: Context
+): Promise<ToolExecutionResult | undefined> {
+	if (call.parent !== undefined || call.name === STAY_SILENT) return undefined
+	const live = await api.snapshot(LiveDoc, api.conversationId, context)
+	if (!live?.tools?.some((slot) => slot.name === STAY_SILENT)) return undefined
+	if (!onlyObserved(await runInputs(api, context))) return undefined
+	return { ...result, control: { terminate: true } }
+}
+
+/** Whether a run's inputs are observations alone, which `stay_silent` may end. */
+function onlyObserved(inputs: Set<string>): boolean {
+	return inputs.has(OBSERVE) && !inputs.has(ASK) && !inputs.has('pi.user')
 }
 
 /** The kinds of the current run's inputs; for a run without a recorded start, the newest input's. */
