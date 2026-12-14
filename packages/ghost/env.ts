@@ -17,6 +17,7 @@ import {
 	type TextLine
 } from '@earendil-works/pi-durable/env'
 import type { Volume } from '@justfiles/fs'
+import { sha256Hex } from '@justfiles/fs/store'
 import { FileType } from '@justfiles/fs/types'
 import { Bash, type CommandName, type FsStat, getCommandNames } from 'just-bash'
 import { confined, volumeFs } from './justbash/volume-fs.ts'
@@ -271,12 +272,10 @@ export function volumeEnv(
 		if (found?.type !== FileType.Regular) throw new Error(`${at} is not a file.`)
 		if (found.size > maxBytes) throw new Error(`${at} is larger than ${maxBytes} bytes.`)
 		const bytes = await fs.readFileBuffer(at)
-		// The Volume reads by path, so a link put in the way since the check would have been
-		// followed. Hand the bytes over only when the path still leads to the file checked.
-		const still = await confined(volume, deny, at).catch(() => undefined)
-		const now = await volume.lstat(at).catch(() => undefined)
-		if (still !== at || now?.ino !== found.ino || bytes.length > maxBytes)
-			throw new Error(`${at} changed while it was read.`)
+		// The Volume reads by path, so a link that stood in the way meanwhile would have been
+		// followed. Hand over only the content the checked file held; an empty one may have no hash.
+		const held = found.contentHash ?? (found.size === 0n ? await sha256Hex(new Uint8Array()) : '')
+		if ((await sha256Hex(bytes)) !== held) throw new Error(`${at} changed while it was read.`)
 		return { at, bytes }
 	}
 	return { at, read, close: () => fs.close() }

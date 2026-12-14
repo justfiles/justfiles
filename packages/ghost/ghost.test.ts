@@ -3211,6 +3211,7 @@ describe('observations', () => {
 			await world.symlink('loop', '/counter/loop')
 			await world.writeFile('/counter/count.o', new Uint8Array([0x7f, 0x45, 0xff, 0xfe]))
 			await world.writeFile('/counter/nul.c', enc('int a;\0'))
+			await world.writeFile('/counter/empty.c', new Uint8Array())
 			await world.writeFile('/counter/big.c', new Uint8Array(1024 * 1024 + 1).fill(0x61))
 
 			const allowed = await reading(ghost, [{ path: 'alias.c' }], '/counter')
@@ -3231,7 +3232,8 @@ describe('observations', () => {
 				['count.o', /could not be read as text/],
 				['nul.c', /could not be read as text/],
 				['big.c', /is larger than 1048576 bytes/],
-				['count.c', /has 1 lines; none at 2/]
+				['count.c', /has 1 lines; none at 2/],
+				['empty.c', /has 0 lines; none at 1/]
 			]
 			for (let i = 0; i < refused.length; i += 4) {
 				const batch = refused.slice(i, i + 4)
@@ -3245,13 +3247,17 @@ describe('observations', () => {
 			}
 		})
 
-		it('reads nothing where the host denies the whole workspace', async () => {
+		it.each([
+			['the whole workspace', '/'],
+			['a directory spelled with a trailing slash', '/counter/'],
+			['a directory spelled with dots', '/other/../counter/.']
+		])('reads nothing where the host denies %s', async (_what, denied) => {
 			const world = volume(memStore())
 			const home = volume(memStore())
 			const ghost = await openGhost({
 				...depsOn(await openNodeSqliteState(':memory:'), world),
 				home: { volume: home, agent: 'sensei', task: 'counter' },
-				deny: ['/']
+				deny: [denied]
 			})
 			open.push(ghost)
 			await put(world, '/counter/count.c', 'SECRET')
@@ -3266,20 +3272,24 @@ describe('observations', () => {
 			expect(JSON.stringify(results)).not.toContain('SECRET')
 		})
 
-		it('hands over nothing read through a link put in the way after the check', async () => {
+		it('hands over nothing read through a link that stood in the way only during the read', async () => {
 			const world = volume(memStore())
-			await put(world, '/counter/count.c', 'int main() {}\n')
-			await put(world, '/private/key', 'SECRET')
-			// Between the check and the read, the file becomes a link into what is denied.
+			const source = 'int main() {}\n'
+			await put(world, '/counter/count.c', source)
+			await put(world, '/private/count.c', 'SECRET')
+			// For the length of the read alone, its directory is a link into what is denied; the
+			// file itself is the same one before and after.
 			const racing = new Proxy(world, {
 				get(target, key) {
 					if (key !== 'readFile') return Reflect.get(target, key)
 					return async (file: string) => {
-						if (file === '/counter/count.c') {
-							await target.rm(file)
-							await target.symlink('/private/key', file)
-						}
-						return target.readFile(file)
+						if (file !== '/counter/count.c') return target.readFile(file)
+						await target.rename('/counter', '/aside')
+						await target.symlink('/private', '/counter')
+						const bytes = await target.readFile(file)
+						await target.rm('/counter')
+						await target.rename('/aside', '/counter')
+						return bytes
 					}
 				}
 			})
@@ -3319,6 +3329,20 @@ describe('observations', () => {
 			await ghost.observe('diff: a.c', { id: 'o' })
 
 			expect(results.map((result) => result.isError)).toEqual([false, false, false, false, true])
+
+			// Within one answer an id names one call: none of those that share it runs.
+			faux.setResponses([
+				round('call_1', 'call_0', 'call_0', 'call_0', 'call_0', 'call_0'),
+				(context) => {
+					results = resultsIn(context)
+						.filter((result) => result.name === 'read_source')
+						.slice(5)
+					return silence()
+				}
+			])
+			await ghost.observe('diff: a.c', { id: 'o2' })
+
+			expect(results.filter((result) => !result.isError)).toHaveLength(1)
 		})
 
 		it('reads four excerpts in one observation and no more, each observation anew', async () => {

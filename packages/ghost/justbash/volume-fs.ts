@@ -153,9 +153,12 @@ export function volumeFs(
 	return fs
 }
 
-/** Whether `deny` names `p` or a directory above it. */
+/** Whether `deny`, however its paths are spelled, names `p` or a directory above it. */
 function covers(deny: readonly string[], p: string): boolean {
-	return deny.some((d) => d === '/' || p === d || p.startsWith(`${d}/`))
+	return deny.some((d) => {
+		const dir = resolvePath('/', d)
+		return dir === '/' || p === dir || p.startsWith(`${dir}/`)
+	})
 }
 
 /**

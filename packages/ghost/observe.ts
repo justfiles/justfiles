@@ -156,9 +156,12 @@ export async function observationPolicy(
 	if (call.name === READ_SOURCE) {
 		if (!onlyObserved(inputs))
 			return { block: '`read_source` only serves an observation. Answer the user.' }
-		// Counted by place, not by id: a model may give a call an id it has used before.
+		// Counted by place, not by id: a model may give a call an id it has used before. One it
+		// shares within its own answer has no place, and does not run.
 		const [round = [], ...earlier] = reads
-		return round.includes(call.id) && earlier.flat().length + round.indexOf(call.id) < MAX_READS
+		const place = round.indexOf(call.id)
+		const once = place >= 0 && place === round.lastIndexOf(call.id)
+		return once && earlier.flat().length + place < MAX_READS
 			? undefined
 			: {
 					block: `An observation reads at most ${MAX_READS} excerpts. Reply with one brief remark, or call \`stay_silent\`.`
