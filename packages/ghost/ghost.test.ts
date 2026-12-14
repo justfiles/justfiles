@@ -3343,6 +3343,24 @@ describe('observations', () => {
 			await ghost.observe('diff: a.c', { id: 'o2' })
 
 			expect(results.filter((result) => !result.isError)).toHaveLength(1)
+
+			// Nor one that shares its id with a call of another tool.
+			faux.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall('read_source', { path: 'a.c' }, { id: 'call_0' }),
+						fauxToolCall('bash', { command: 'ls' }, { id: 'call_0' })
+					],
+					{ stopReason: 'toolUse' }
+				),
+				(context) => {
+					results = resultsIn(context).slice(-2)
+					return silence()
+				}
+			])
+			await ghost.observe('diff: a.c', { id: 'o3' })
+
+			expect(results).toMatchObject([{ isError: true }, { isError: true }])
 		})
 
 		it('reads four excerpts in one observation and no more, each observation anew', async () => {

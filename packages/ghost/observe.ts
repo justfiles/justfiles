@@ -148,7 +148,7 @@ export async function observationPolicy(
 	api: HookApi,
 	context: Context
 ): Promise<{ block: string } | undefined> {
-	const { inputs, reads } = await currentRun(api, context)
+	const { inputs, rounds } = await currentRun(api, context)
 	if (call.name === STAY_SILENT)
 		return onlyObserved(inputs)
 			? undefined
@@ -157,11 +157,12 @@ export async function observationPolicy(
 		if (!onlyObserved(inputs))
 			return { block: '`read_source` only serves an observation. Answer the user.' }
 		// Counted by place, not by id: a model may give a call an id it has used before. One it
-		// shares within its own answer has no place, and does not run.
-		const [round = [], ...earlier] = reads
-		const place = round.indexOf(call.id)
-		const once = place >= 0 && place === round.lastIndexOf(call.id)
-		return once && earlier.flat().length + place < MAX_READS
+		// shares with another call of its own answer names no single call, and does not run.
+		const [round = [], ...earlier] = rounds
+		const once = round.filter((made) => made.id === call.id).length === 1
+		const reads = (calls: typeof round) => calls.filter((made) => made.name === READ_SOURCE)
+		const place = reads(round).findIndex((made) => made.id === call.id)
+		return once && place >= 0 && reads(earlier.flat()).length + place < MAX_READS
 			? undefined
 			: {
 					block: `An observation reads at most ${MAX_READS} excerpts. Reply with one brief remark, or call \`stay_silent\`.`
@@ -198,18 +199,17 @@ function onlyObserved(inputs: Set<string>): boolean {
 }
 
 /**
- * The current run: the kinds of its inputs, and the ids of the `read_source` calls in each of
- * the model's answers in it, the newest answer first. A run without a recorded start begins
- * at the newest input.
+ * The current run: the kinds of its inputs, and the tool calls of each of the model's answers
+ * in it, the newest answer first. A run without a recorded start begins at the newest input.
  */
 async function currentRun(
 	api: HookApi,
 	context: Context
-): Promise<{ inputs: Set<string>; reads: string[][] }> {
+): Promise<{ inputs: Set<string>; rounds: { id: string; name: string }[][] }> {
 	const live = await api.snapshot(LiveDoc, api.conversationId, context)
 	const first = live?.run?.first
 	const inputs = new Set<string>()
-	const reads: string[][] = []
+	const rounds: { id: string; name: string }[][] = []
 	let cursor: Cursor | undefined
 	do {
 		const query = { minEntryId: first, order: 'descending' as const }
@@ -217,18 +217,18 @@ async function currentRun(
 		for (const entry of page.items) {
 			const message = entry.model?.[0]
 			if (message?.role === 'assistant')
-				reads.push(
+				rounds.push(
 					message.content.flatMap((block) =>
-						block.type === 'toolCall' && block.name === READ_SOURCE ? [block.id] : []
+						block.type === 'toolCall' ? [{ id: block.id, name: block.name }] : []
 					)
 				)
 			if (!INPUTS.has(entry.kind)) continue
 			inputs.add(entry.kind)
-			if (first === undefined) return { inputs, reads }
+			if (first === undefined) return { inputs, rounds }
 		}
 		cursor = page.next
 	} while (cursor !== undefined)
-	return { inputs, reads }
+	return { inputs, rounds }
 }
 
 /** How the observation `id` that `record` settled ended. */
