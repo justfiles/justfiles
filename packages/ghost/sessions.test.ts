@@ -734,6 +734,38 @@ describe('a new session each day', () => {
 		expect(snapshotOf(ghost).transcript.session).not.toBe(session)
 	})
 
+	it('leaves a queued handoff to Pi without judging the outgoing session by its date', async () => {
+		const ghost = await openOn(':memory:')
+		const held = gate()
+		faux.setResponses([
+			async () => {
+				await held.wait
+				return fauxAssistantMessage('one')
+			},
+			fauxAssistantMessage('two'),
+			fauxAssistantMessage('- First.')
+		])
+		const first = ghost.ask('First.', { id: '1' })
+		await vi.waitFor(() => expect(faux.state.callCount).toBe(1))
+		vi.setSystemTime(new Date('2026-10-20T04:00:00Z'))
+		const reset = ghost.newSession('keep this')
+		const day = vi.spyOn(timezone, 'sessionDay')
+		const followUp = ghost.ask('Second.', { id: '2' })
+		try {
+			await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(2))
+			expect(day).not.toHaveBeenCalled()
+		} finally {
+			day.mockRestore()
+			held.resolve()
+			await Promise.all([first, reset, followUp])
+		}
+		expect(snapshotOf(ghost).transcript.entries).toMatchObject([
+			{ kind: 'reset', handoff: 'keep this' },
+			{ kind: 'user', text: 'Second.' },
+			{ kind: 'assistant', text: 'two' }
+		])
+	})
+
 	it('lets a steer into the running turn, whatever the day', async () => {
 		const ghost = await openOn(':memory:')
 		const { wait: answering, resolve: started } = gate()

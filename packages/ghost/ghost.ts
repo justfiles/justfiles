@@ -33,7 +33,7 @@ import {
 	consolidationFrom,
 	consolidationTask
 } from './consolidation.ts'
-import { conversation, settledRequests } from './conversation.ts'
+import { conversation, hasReset, settledRequests } from './conversation.ts'
 import { volumeEnv } from './env.ts'
 import { memoryTools } from './memory-tools.ts'
 import { createMirror, writeShellRecord } from './mirror.ts'
@@ -395,12 +395,6 @@ async function openOn(
 	const queuedReset = hasReset(stream.value.docs['pi.inbox'] as InboxState | undefined)
 	let noting = queuedReset || initialReset ? recoverNotes(queuedReset) : Promise.resolve(undefined)
 
-	function hasReset(inbox?: InboxState) {
-		return (
-			inbox?.items.some((item) => item.mode === 'write' && item.entry.kind === 'pi.reset') ?? false
-		)
-	}
-
 	function recoverNotes(waitForReset: boolean) {
 		return notePendingResets(alive.context, waitForReset).catch(() => undefined)
 	}
@@ -420,8 +414,7 @@ async function openOn(
 		const began = Math.min(...messages.map((message) => message.timestamp))
 		if (began === Number.POSITIVE_INFINITY) return false
 		const day = (at: Date) => sessionDay(at, timeZone, dayBoundary)
-		if (day(new Date(began)) >= day(new Date())) return false
-		return root.commit(async (tx) => !hasReset(await tx.doc(InboxDoc, root.id)), context)
+		return day(new Date(began)) < day(new Date())
 	}
 
 	async function markNoted(reset: number, context: Context) {

@@ -4,6 +4,7 @@ import {
 	type ConversationId,
 	type Cursor,
 	InboxDoc,
+	type InboxState,
 	type InputSubmissionDraft,
 	LiveDoc,
 	type SubmissionRecord,
@@ -22,6 +23,12 @@ type Input<K = typeof ASK | typeof OBSERVE> = InputSubmissionDraft & {
 	entry: { kind: K }
 }
 type Outcome = Observed | Settled
+
+export function hasReset(inbox?: InboxState) {
+	return (
+		inbox?.items.some((item) => item.mode === 'write' && item.entry.kind === 'pi.reset') ?? false
+	)
+}
 
 export async function conversation(
 	{ state: db, bash }: GhostDeps,
@@ -62,11 +69,10 @@ export async function conversation(
 		return next
 	}
 
-	async function occupied(tx: Tx) {
-		return (
-			(await tx.doc(LiveDoc, root.id)).run !== undefined ||
-			(await tx.doc(InboxDoc, root.id)).items.length > 0
-		)
+	async function activity(tx: Tx) {
+		const inbox = await tx.doc(InboxDoc, root.id)
+		const busy = inbox.items.length > 0 || (await tx.doc(LiveDoc, root.id)).run !== undefined
+		return { busy, resetting: hasReset(inbox) }
 	}
 
 	async function recalled(id: string, kind: string) {
@@ -82,18 +88,18 @@ export async function conversation(
 		} = draft
 		const retired = await recalled(id, kind)
 		if (retired) return { outcome: Promise.resolve(retired) }
-		const { known, busy } = await root.commit(async (tx) => {
+		const { known, busy, resetting } = await root.commit(async (tx) => {
 			const known = await requested(tx, root.id, id)
-			return { known, busy: !known && (await occupied(tx)) }
+			return { known, ...(!known && (await activity(tx))) }
 		}, context)
 		if (busy && kind === OBSERVE) return
 		if (known !== undefined && known !== kind) throw named(id, kind)
-		if (!known && draft.whenBusy !== 'steer' && (await session.newDay())) {
+		if (!known && !resetting && draft.whenBusy !== 'steer' && (await session.newDay())) {
 			const { finished } = await session.reset()
 			if (!busy) await finished
 		}
 		const submitted = await root.commit(async (tx) => {
-			if (!known && kind === OBSERVE && (await occupied(tx))) return
+			if (!known && kind === OBSERVE && (await activity(tx)).busy) return
 			try {
 				return await root.admit(tx, draft)
 			} catch (error) {
