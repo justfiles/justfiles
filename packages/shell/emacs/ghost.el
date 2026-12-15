@@ -1031,18 +1031,19 @@ The header line names LABEL, the region, when non-nil."
 
 (defvar-keymap ghost-transcript-mode-map
   :parent special-mode-map
-  "n" #'ghost-next-turn
-  "p" #'ghost-previous-turn
-  "y" #'ghost-copy-answer
   "RET" #'ghost-ask
   "TAB" #'ghost-toggle-call
+  "C-c C-n" #'ghost-next-turn
+  "C-c C-p" #'ghost-previous-turn
+  "C-c C-y" #'ghost-copy-answer
   "C-c C-i" #'ghost-context-usage
   "C-c M-o" #'ghost-clear)
 
 (define-derived-mode ghost-transcript-mode special-mode "Ghost"
   "The ghost's conversation, drawn from `ghost watch'.
 It keeps its end on the bottom line, as a chat does, until scrolled up
-or point moves away; a line at the end says when a turn is done.
+or point moves away.  Selecting text pauses following the end.
+A line at the end says when a turn is done.
 `ghost-clear' hides what it shows so far, from this view only: the
 ghost keeps it in its context.
 \\{ghost-transcript-mode-map}"
@@ -1127,10 +1128,11 @@ The window stays through `delete-other-windows', as a sidebar does."
 	 (propertize (format "%s · %s" (if (eq label 'writing) "Writing" label)
 			     (ghost--duration (cdr ghost--activity)))
 		     'face 'ghost-busy)))
-      ((< room 15) "RET Ask")
-      ((< room 30) "RET Ask  y Copy")
-      ((< (or (window-end) (point-max)) (point-max)) "n Next    p Previous    y Copy")
-      (t "RET Ask   y Copy   TAB Toggle"))
+      ((< room 19) "RET Ask")
+      ((and (>= room 30) (< (or (window-end) (point-max)) (point-max)))
+       "C-c C-n Next  C-c C-p Previous")
+      ((< room 38) "RET Ask  TAB Toggle")
+      (t "RET Ask  TAB Toggle  C-c C-y Copy last"))
      room nil nil "…")))
 
 (defun ghost--setup-header (style)
@@ -1475,7 +1477,7 @@ nothing to show until its remark."
 A CONTINUATION appends text to an already highlighted streaming reply."
   (with-current-buffer (ghost--buffer)
     (let ((inhibit-read-only t)
-          (follow (= (point) (point-max)))
+          (follow (and (not (region-active-p)) (= (point) (point-max))))
           (windows (ghost--followers)))
       (save-excursion
 	(funcall fn)
@@ -1496,14 +1498,15 @@ A CONTINUATION appends text to an already highlighted streaming reply."
 
 (defun ghost--followers ()
   "The windows of `*ghost*' that show its end, which follow what comes in.
-One scrolled up from the end is left where the user put it, as is the
-selected one with point moved away from the end."
-  (let ((end (point-max)))
-    (seq-filter (lambda (window)
-                  (if (eq window (selected-window))
-                      (= (window-point window) end)
-                    (pos-visible-in-window-p end window t)))
-                (get-buffer-window-list nil nil t))))
+Leave an active selection alone, as well as windows scrolled up or
+the selected window with point moved away from the end."
+  (unless (region-active-p)
+    (let ((end (point-max)))
+      (seq-filter (lambda (window)
+		    (if (eq window (selected-window))
+			(= (window-point window) end)
+		      (pos-visible-in-window-p end window t)))
+		  (get-buffer-window-list nil nil t)))))
 
 (defun ghost--follow (windows)
   "Show the end of `*ghost*' on the bottom line of WINDOWS, with point there."

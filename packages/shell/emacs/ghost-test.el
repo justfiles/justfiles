@@ -345,6 +345,29 @@
      (should (string-match-p "Carry on\\." text))
      (should (string-match-p "◆ ghost › On my own\\." text)))))
 
+(ert-deftest ghost-test-transcript-leaves-text-keys-alone ()
+  (ghost-test--with-transcript
+   (with-current-buffer (ghost--buffer)
+     (should-error (insert "edit") :type 'buffer-read-only)
+     (dolist (key '("y" "n" "p"))
+       (should-not (local-key-binding key)))
+     (should (eq (key-binding (kbd "C-c C-n")) #'ghost-next-turn))
+     (should (eq (key-binding (kbd "C-c C-p")) #'ghost-previous-turn))
+     (should (eq (key-binding (kbd "C-c C-y")) #'ghost-copy-answer)))))
+
+(ert-deftest ghost-test-arrivals-do-not-extend-a-selection-at-the-end ()
+  (ghost-test--with-transcript
+   (ghost--show)
+   (with-selected-window (get-buffer-window "*ghost*")
+     (let ((transient-mark-mode t))
+       (ghost--event (ghost-test--snapshot
+		      (ghost-test--entry :id 1 :kind "user" :text "One" :askId "a")))
+       (push-mark (- (point-max) 4) t t)
+       (ghost--event '((type . "text") (delta . "Two")))
+       (should (use-region-p))
+       (should (equal (buffer-substring-no-properties (region-beginning) (region-end))
+		      "One\n"))))))
+
 (ert-deftest ghost-test-moves-between-turns ()
   (ghost-test--with-transcript
    (ghost--event
