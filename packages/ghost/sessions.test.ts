@@ -4,6 +4,7 @@ import { memStore } from '@justfiles/fs/mem'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ghost } from './index.ts'
 import { parseLines } from './mirror.ts'
+import { REQUESTS_KEPT, stageRequests } from './rotation.ts'
 import { openNodeSqliteState } from './state/node-sqlite.ts'
 import {
 	dailyOf,
@@ -19,6 +20,7 @@ import {
 	today
 } from './test-support.ts'
 import * as timezone from './timezone.ts'
+import { ASK } from './transcript.ts'
 
 describe('state rotation', () => {
 	function answerWithNotes(note: (messages: readonly object[]) => string | undefined) {
@@ -60,6 +62,28 @@ describe('state rotation', () => {
 		expect(snapshotOf(ghost).transcript.entries).toMatchObject([{ kind: 'reset' }])
 		expect(await ghost.ask('first', { id: 'a' })).toEqual(first)
 		expect(faux.state.callCount).toBe(2)
+	})
+
+	it('keeps the previous retry window until a rotation succeeds', async () => {
+		const state = await openNodeSqliteState(':memory:')
+		const ghost = await openBounded(state, volume(memStore()), 0)
+		await stageRequests(
+			state,
+			Array.from({ length: REQUESTS_KEPT }, (_, i) => ({
+				id: String(i),
+				kind: ASK,
+				outcome: { id: String(i), status: 'done', text: 'old answer' },
+				seq: i - REQUESTS_KEPT
+			}))
+		)
+		let offline = true
+		answerWithNotes(() => (offline ? undefined : '- Asked.'))
+		await ghost.ask('new', { id: 'new' })
+		await ghost.newSession()
+		expect(await ghost.ask('old', { id: '0' })).toMatchObject({ text: 'old answer' })
+		offline = false
+		await ghost.newSession()
+		expect(await ghost.ask('old', { id: '0' })).toMatchObject({ text: 'ok' })
 	})
 
 	it('recovers every pending reset in order after an outage spans two renewals', async () => {

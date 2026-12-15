@@ -43,7 +43,7 @@ import {
 	staySilent
 } from './observe.ts'
 import { layout } from './paths.ts'
-import { prefixOf, rememberRequests } from './rotation.ts'
+import { prefixOf, stageRequests } from './rotation.ts'
 import { ghostSections } from './sections.ts'
 import { DEFAULT_TIMEZONE, sessionDay } from './timezone.ts'
 import { ASK, createTranscript, type Loaded, OBSERVE } from './transcript.ts'
@@ -454,7 +454,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			)
 			const newest = (await root.entries({}, 1, undefined, context)).items[0]?.id ?? 0
 			const idsBefore = opts.idsBefore + newest
-			await rememberRequests(opts.state, requests)
+			await stageRequests(opts.state, requests)
 			const { messages } = await root.context(context)
 			await notes.append(await notes.take(messages, alive.context.abortSignal))
 			return { from, idsBefore }

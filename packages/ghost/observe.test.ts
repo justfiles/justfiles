@@ -428,6 +428,40 @@ describe('observations', () => {
 		expect(users).toEqual([])
 	})
 
+	it('never reports busy for a retry whose lookup fails during renewal', async () => {
+		const path = stateFile()
+		const state = await openNodeSqliteState(path)
+		const ghost = await openBounded(state, volume(memStore()), Infinity)
+		const held = gate()
+		const started = gate()
+		faux.setResponses([
+			silence(),
+			async () => {
+				started.resolve()
+				await held.wait
+				return fauxAssistantMessage('notes')
+			}
+		])
+		const observed = await ghost.observe('build', { id: 'o' })
+		const renewal = ghost.newSession()
+		await started.wait
+		const get = state.get.bind(state)
+		state.get = (sql, ...args) => {
+			if (sql.includes('request_id')) throw new Error('lookup failed')
+			return get(sql, ...args)
+		}
+		try {
+			await expect(ghost.observe('build', { id: 'o' })).rejects.toThrow('lookup failed')
+		} finally {
+			state.get = get
+			held.resolve()
+			await renewal
+		}
+		await ghost.close()
+		const reopened = await openOn(path)
+		expect(await reopened.observe('build', { id: 'o' })).toEqual(observed)
+	})
+
 	it('retains an observation across two explicit renewals and preserves the handoff', async () => {
 		const ghost = await openBounded(await openNodeSqliteState(':memory:'), volume(memStore()), 0)
 		faux.setResponses([silence(), fauxAssistantMessage('notes')])

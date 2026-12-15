@@ -93,11 +93,18 @@ export async function conversation(
 			(await session.root.commit(occupied, context))
 		)
 			return false
-		const next = await session.retire().catch(() => undefined)
-		if (!next || closed) return false
+		let next: Carried | undefined
+		try {
+			next = await session.retire()
+			if (!next || closed) return false
+			await useGeneration(db, generation + 1, next)
+		} catch {
+			return false
+		}
+		generation++
 		try {
 			await session.close()
-			await useGeneration(db, ++generation, next)
+			await dropOtherGenerations(db, generation)
 			session = await start(generation, next, emit)
 		} catch (error) {
 			failed = error
@@ -178,9 +185,7 @@ export async function conversation(
 		}
 		if (pending && kind === OBSERVE) {
 			const { root } = session
-			const known = await root
-				.commit((tx) => requested(tx, root.id, id), context)
-				.catch(() => undefined)
+			const known = await root.commit((tx) => requested(tx, root.id, id), context)
 			if (!known && !(await recalledRequest(db, id))) return { id, status: 'busy' }
 		}
 		const outcome = exclusive(() => admit(draft)).then(

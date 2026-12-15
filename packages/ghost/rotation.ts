@@ -38,14 +38,9 @@ export interface Request {
 	seq: number
 }
 
-/**
- * Keep `requests` and, of each kind, the newest `keep` the ledger holds, so a retry of one is
- * answered instead of asked again. Taking the same request twice keeps the first.
- */
-export async function rememberRequests(
+export async function stageRequests(
 	db: StateDatabase,
-	requests: readonly Request[],
-	keep = REQUESTS_KEPT
+	requests: readonly Request[]
 ): Promise<void> {
 	await db.transaction(async (tx) => {
 		for (const { id, kind, outcome, seq } of requests)
@@ -55,13 +50,6 @@ export async function rememberRequests(
 				kind,
 				JSON.stringify(outcome),
 				seq
-			)
-		for (const kind of new Set(requests.map((request) => request.kind)))
-			await tx.run(
-				`DELETE FROM ${REQUESTS} WHERE kind = ? AND id NOT IN (SELECT id FROM ${REQUESTS} WHERE kind = ? ORDER BY seq DESC LIMIT ?)`,
-				kind,
-				kind,
-				keep
 			)
 	})
 }
@@ -100,8 +88,8 @@ export async function currentGeneration(
 			...Object.entries(asked ?? {}).map(([id, outcome]) => ({ id, kind: ASK, outcome })),
 			...Object.entries(observed ?? {}).map(([id, outcome]) => ({ id, kind: OBSERVE, outcome }))
 		].map((request) => ({ ...request, seq: 0 }))
-		await rememberRequests(db, requests, requests.length)
-		await useGeneration(db, generation, carried)
+		await stageRequests(db, requests)
+		await useGeneration(db, generation, carried, requests.length)
 	}
 	return { generation, carried }
 }
@@ -112,21 +100,26 @@ interface Legacy {
 	observed?: Record<string, Observed>
 }
 
-/**
- * Make `generation` the one in use, handed `carried`, then drop every other table and give
- * their space back.
- */
 export async function useGeneration(
 	db: StateDatabase,
 	generation: number,
-	carried: Carried
+	carried: Carried,
+	keep = REQUESTS_KEPT
 ): Promise<void> {
-	await db.run(
-		`INSERT INTO ${META} (singleton, generation, carried) VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET generation = excluded.generation, carried = excluded.carried`,
-		generation,
-		JSON.stringify(carried)
-	)
-	await dropOtherGenerations(db, generation)
+	await db.transaction(async (tx) => {
+		await tx.run(
+			`INSERT INTO ${META} (singleton, generation, carried) VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET generation = excluded.generation, carried = excluded.carried`,
+			generation,
+			JSON.stringify(carried)
+		)
+		for (const kind of [ASK, OBSERVE])
+			await tx.run(
+				`DELETE FROM ${REQUESTS} WHERE kind = ? AND id NOT IN (SELECT id FROM ${REQUESTS} WHERE kind = ? ORDER BY seq DESC LIMIT ?)`,
+				kind,
+				kind,
+				keep
+			)
+	})
 }
 
 /** Drop the tables of every generation but `generation`; the ghost owns the whole database. */
