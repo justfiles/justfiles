@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai'
+import { ExecutionError } from '@earendil-works/pi-durable/env'
 import { type Volume, volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { describe, expect, it, vi } from 'vitest'
@@ -87,6 +88,32 @@ describe('the Volume is the world', () => {
 
 		expect(toolResults(ghost)).toMatchObject([
 			{ name: 'read', isError: false, text: '{"token":"SECRET"}' }
+		])
+	})
+
+	it('reports the default device timeout and honors an explicit override', async () => {
+		const timeouts: (number | undefined)[] = []
+		const ghost = await openGhost({
+			...depsOn(await openNodeSqliteState(':memory:'), volume(memStore())),
+			bash: {
+				scope: 'device',
+				async exec(_, options) {
+					timeouts.push(options?.timeout)
+					return { ok: false, error: new ExecutionError('timeout', 'timed out') }
+				},
+				async cleanup() {}
+			}
+		})
+		open.push(ghost)
+		faux.setResponses([
+			...calls(['bash', { command: 'slow' }], ['bash', { command: 'slow', timeout: 5 }]),
+			fauxAssistantMessage('done')
+		])
+		await ghost.ask('run', { id: 'a' })
+		expect(timeouts).toEqual([120, 5])
+		expect(toolResults(ghost)).toMatchObject([
+			{ text: expect.stringContaining('120 seconds') },
+			{ text: expect.stringContaining('5 seconds') }
 		])
 	})
 

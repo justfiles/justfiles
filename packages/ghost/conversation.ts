@@ -17,9 +17,9 @@ import {
 	currentGeneration,
 	dropOtherGenerations,
 	liveBytes,
+	REQUESTS_KEPT,
 	type Request,
 	recalledRequest,
-	rememberRequests,
 	useGeneration
 } from './rotation.ts'
 import { ASK, OBSERVE, text } from './transcript.ts'
@@ -93,10 +93,8 @@ export async function conversation(
 			(await session.root.commit(occupied, context))
 		)
 			return false
-		const retired = await session.retire().catch(() => undefined)
-		if (!retired || closed) return false
-		const { requests, ...next } = retired
-		await rememberRequests(db, requests, REQUESTS_KEPT)
+		const next = await session.retire().catch(() => undefined)
+		if (!next || closed) return false
 		try {
 			await session.close()
 			await useGeneration(db, ++generation, next)
@@ -130,12 +128,13 @@ export async function conversation(
 			return { outcome: Promise.resolve(retired.outcome) }
 		}
 		const root = session.root
-		const known = await root.commit((tx) => requested(tx, root.id, id), context)
+		const { known, busy } = await root.commit(async (tx) => {
+			const known = await requested(tx, root.id, id)
+			return { known, busy: !known && kind === OBSERVE && (await occupied(tx)) }
+		}, context)
+		if (busy) return
 		if (known !== undefined && known !== kind) throw named(id, kind)
-		if (!known && draft.whenBusy !== 'steer' && (await session.newDay())) {
-			if (kind === OBSERVE && (await root.commit(occupied, context))) return
-			await renew()
-		}
+		if (!known && draft.whenBusy !== 'steer' && (await session.newDay())) await renew()
 		const current = session
 		const submitted = await current.root.commit(async (tx) => {
 			if (!known && kind === OBSERVE && (await occupied(tx))) return
@@ -267,9 +266,6 @@ function named(id: string, kind: string): Error {
 		`request ${id} already names another input than ${kind === ASK ? 'an ask' : 'an observation'}`
 	)
 }
-
-/** How many of the latest asks, and apart from them observations, the request ledger keeps. */
-const REQUESTS_KEPT = 50
 
 /**
  * How the newest asks and observations on `conversationId` settled, newest first, up to

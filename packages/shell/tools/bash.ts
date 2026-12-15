@@ -23,7 +23,6 @@ export function deviceShell({
 				{
 					...options,
 					cwd: devicePath(options?.cwd ?? '/', root),
-					timeout: options?.timeout ?? 120,
 					env: { ...options?.env, GHOST_VOLUME: root },
 					spill: undefined
 				},

@@ -10,6 +10,9 @@ const META = 'ghost_state'
 /** How the inputs of retired generations settled, by request id; it outlives every rotation. */
 const REQUESTS = 'ghost_requests'
 
+/** How many of the latest asks, and apart from them observations, the request ledger keeps. */
+export const REQUESTS_KEPT = 50
+
 /** pi's table prefix for `generation`. */
 export function prefixOf(generation: number): string | undefined {
 	return generation === 0 ? undefined : `g${generation}_`
@@ -42,7 +45,7 @@ export interface Request {
 export async function rememberRequests(
 	db: StateDatabase,
 	requests: readonly Request[],
-	keep: number
+	keep = REQUESTS_KEPT
 ): Promise<void> {
 	await db.transaction(async (tx) => {
 		for (const { id, kind, outcome, seq } of requests)

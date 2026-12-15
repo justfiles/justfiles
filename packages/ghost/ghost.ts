@@ -43,7 +43,7 @@ import {
 	staySilent
 } from './observe.ts'
 import { layout } from './paths.ts'
-import { prefixOf } from './rotation.ts'
+import { prefixOf, rememberRequests } from './rotation.ts'
 import { ghostSections } from './sections.ts'
 import { DEFAULT_TIMEZONE, sessionDay } from './timezone.ts'
 import { ASK, createTranscript, type Loaded, OBSERVE } from './transcript.ts'
@@ -177,15 +177,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		createReadTool(),
 		createWriteTool(),
 		createEditTool(),
-		...(deps.bash
-			? [
-					{
-						...createBashTool(),
-						description:
-							'Run Bash in the current directory. Returns the tail of combined stdout and stderr. Timeout is in seconds.'
-					}
-				]
-			: [])
+		...(deps.bash ? [bashTool(deps.bash.scope)] : [])
 	])
 	const ownTools = builtIn([
 		transcriptTool(volume, paths, timeZone),
@@ -455,8 +447,6 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			await notePendingResets(alive.context)
 			await root.waitForIdle(context)
 			if (!(await mirror.sync())) return
-			const { messages } = await root.context(context)
-			await notes.append(await notes.take(messages, alive.context.abortSignal))
 			const from = await consolidationFrom(root, context)
 			const requests = await root.commit(
 				(tx) => settledRequests(tx, root.id, opts.idsBefore),
@@ -464,7 +454,10 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			)
 			const newest = (await root.entries({}, 1, undefined, context)).items[0]?.id ?? 0
 			const idsBefore = opts.idsBefore + newest
-			return from === undefined ? { requests, idsBefore } : { from, requests, idsBefore }
+			await rememberRequests(opts.state, requests)
+			const { messages } = await root.context(context)
+			await notes.append(await notes.take(messages, alive.context.abortSignal))
+			return { from, idsBefore }
 		},
 		async close() {
 			alive.cancel()
@@ -478,6 +471,26 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			await recording
 			await env.close()
 		}
+	}
+}
+
+function bashTool(scope: 'device' | 'volume'): ReturnType<typeof createBashTool> {
+	const tool = createBashTool()
+	const description =
+		'Run Bash in the current directory. Returns the tail of combined stdout and stderr.'
+	if (scope === 'volume') return { ...tool, description }
+	const timeout = 120
+	return {
+		...tool,
+		description,
+		parameters: {
+			...tool.parameters,
+			properties: {
+				...(tool.parameters.properties as object),
+				timeout: { type: 'number', description: `Timeout in seconds (default ${timeout})` }
+			}
+		},
+		execute: (args, api, context) => tool.execute({ timeout, ...args }, api, context)
 	}
 }
 

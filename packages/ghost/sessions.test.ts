@@ -18,6 +18,7 @@ import {
 	tables,
 	today
 } from './test-support.ts'
+import * as timezone from './timezone.ts'
 
 describe('state rotation', () => {
 	function answerWithNotes(note: (messages: readonly object[]) => string | undefined) {
@@ -46,6 +47,19 @@ describe('state rotation', () => {
 		await ghost.ask('first', { id: 'a' })
 		await ghost.newSession('next')
 		expect(snapshotOf(ghost).transcript.entries).toMatchObject([{ kind: 'reset', handoff: 'next' }])
+	})
+
+	it('resets without losing retries or repeating notes when the ledger rejects a write', async () => {
+		const state = await openNodeSqliteState(':memory:')
+		const ghost = await openBounded(state, volume(memStore()), 0)
+		await state.exec(`CREATE TRIGGER fail_write BEFORE INSERT ON ghost_requests
+			BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END;`)
+		faux.setResponses([fauxAssistantMessage('one'), fauxAssistantMessage('- Asked.')])
+		const first = await ghost.ask('first', { id: 'a' })
+		await ghost.newSession()
+		expect(snapshotOf(ghost).transcript.entries).toMatchObject([{ kind: 'reset' }])
+		expect(await ghost.ask('first', { id: 'a' })).toEqual(first)
+		expect(faux.state.callCount).toBe(2)
 	})
 
 	it('recovers every pending reset in order after an outage spans two renewals', async () => {
@@ -385,9 +399,15 @@ describe('a new session each day', () => {
 		// Steered in, so it does not open the day itself; the observation must not either.
 		const late = ghost.ask('One more thing.', { id: '2', whenBusy: 'steer' })
 		await vi.waitFor(() => expect(snapshotOf(ghost).status.busy).toBe(true))
-		expect(await ghost.observe('saved a.c', { id: 'o1' })).toMatchObject({ status: 'busy' })
-		release()
-		expect(await late).toMatchObject({ status: 'done', text: 'late answer' })
+		const day = vi.spyOn(timezone, 'sessionDay')
+		try {
+			expect(await ghost.observe('saved a.c', { id: 'o1' })).toMatchObject({ status: 'busy' })
+			expect(day).not.toHaveBeenCalled()
+		} finally {
+			day.mockRestore()
+			release()
+			expect(await late).toMatchObject({ status: 'done', text: 'late answer' })
+		}
 		expect(kinds(ghost)).not.toContain('reset')
 
 		expect(await ghost.observe('saved a.c', { id: 'o2' })).toMatchObject({ status: 'remark' })
