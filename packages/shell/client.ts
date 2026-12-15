@@ -55,12 +55,13 @@ export async function retryLost<T>(attempt: () => Promise<T>): Promise<T> {
 export async function connectOrStart(dir: string): Promise<Socket> {
 	const first = await connect(socketPath(dir))
 	if (first !== undefined) return first
-	start(dir)
+	let daemon = start(dir)
 	const deadline = Date.now() + 30_000
 	while (Date.now() < deadline) {
 		await new Promise((resolve) => setTimeout(resolve, 100))
 		const socket = await connect(socketPath(dir))
 		if (socket !== undefined) return socket
+		if (daemon.exitCode === 0 && Date.now() < deadline) daemon = start(dir)
 	}
 	throw new Error(`the daemon did not start; see ${join(dir, 'serve.log')}`)
 }
@@ -74,12 +75,14 @@ export function connect(path: string): Promise<Socket | undefined> {
 }
 
 /** `ghost serve`, detached from this process, logging into the shell directory. */
-function start(dir: string): void {
+function start(dir: string) {
 	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	const log = openSync(join(dir, 'serve.log'), 'a')
-	spawn(process.execPath, [...process.execArgv, process.argv[1], 'serve'], {
+	const daemon = spawn(process.execPath, [...process.execArgv, process.argv[1], 'serve'], {
 		detached: true,
 		stdio: ['ignore', log, log]
-	}).unref()
+	})
+	daemon.unref()
 	closeSync(log)
+	return daemon
 }

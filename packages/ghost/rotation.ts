@@ -30,7 +30,7 @@ export interface Carried {
 
 /**
  * A settled input of a retired generation: its request id, entry kind and outcome, and `seq`,
- * its entry id counted across generations, which orders the newest.
+ * its submission id counted across generations, which orders the newest.
  */
 export interface Request {
 	id: string

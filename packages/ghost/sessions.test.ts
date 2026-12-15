@@ -310,7 +310,7 @@ describe('state rotation', () => {
 		await db.close()
 	})
 
-	it('rotates after a recovered reset and counts the recovery marker', async () => {
+	it('rotates after a recovered reset preserving the marker number and aborted queued asks', async () => {
 		const path = stateFile()
 		const state = await openNodeSqliteState(path)
 		const ghost = await openBounded(state, volume(memStore()), 0)
@@ -318,10 +318,12 @@ describe('state rotation', () => {
 		faux.setResponses([holdUntilAborted(started), fauxAssistantMessage('Notes')])
 		const ask = ghost.ask('question', { id: 'a' })
 		await started.wait
+		const queued = ghost.ask('queued', { id: 'b' })
 		const reset = ghost.newSession()
-		await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(1))
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(2))
 		await ghost.abort()
-		await Promise.all([ask, reset])
+		const [aborted] = await Promise.all([queued, ask, reset])
+		expect(aborted.status).toBe('failed')
 		const last = await state.get<{ id: number; record: string }>(
 			'SELECT id, record FROM entries ORDER BY id DESC LIMIT 1'
 		)
@@ -331,6 +333,9 @@ describe('state rotation', () => {
 		const db = await openNodeSqliteState(path)
 		expect((await currentGeneration(db)).carried.idsBefore).toBe(last.id)
 		await db.close()
+		const reopened = await openOn(path)
+		faux.setResponses([fauxAssistantMessage('unexpected retry')])
+		expect(await reopened.ask('queued', { id: 'b' })).toEqual(aborted)
 	})
 
 	it('closes during a reset that resumed a stranded ask', async () => {

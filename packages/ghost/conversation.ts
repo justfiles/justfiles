@@ -7,6 +7,7 @@ import {
 	type InboxState,
 	type InputSubmissionDraft,
 	LiveDoc,
+	type Storage,
 	type SubmissionRecord,
 	type Tx
 } from '@earendil-works/pi-durable'
@@ -89,7 +90,7 @@ export async function conversation(
 		const retired = await recalled(id, kind)
 		if (retired) return { outcome: Promise.resolve(retired) }
 		const { known, busy, resetting } = await root.commit(async (tx) => {
-			const known = await requested(tx, root.id, id)
+			const known = await submissionKind(tx, await tx.submissionByRequest(root.id, id))
 			return { known, ...(!known && (await activity(tx))) }
 		}, context)
 		if (busy && kind === OBSERVE) return
@@ -133,7 +134,7 @@ export async function conversation(
 			return joined.outcome
 		}
 		if (pending && kind === OBSERVE) {
-			if (!(await root.commit((tx) => requested(tx, root.id, id), context)))
+			if (!(await root.commit((tx) => tx.submissionByRequest(root.id, id), context)))
 				return (await recalled(id, kind)) ?? { id, status: 'busy' }
 		}
 		const outcome = exclusive(() => admit(draft)).then(
@@ -199,16 +200,7 @@ export async function conversation(
 	}
 }
 
-/**
- * The entry kind of the input `id` already names on `conversationId`, undefined when none.
- * Only an ask is ever queued before its entry is placed.
- */
-async function requested(
-	tx: Tx,
-	conversationId: ConversationId,
-	id: string
-): Promise<string | undefined> {
-	const record = await tx.submissionByRequest(conversationId, id)
+async function submissionKind(tx: Tx, record?: SubmissionRecord) {
 	if (record === undefined) return undefined
 	if (record.type !== 'input') return record.type
 	return record.entry === undefined ? ASK : (await tx.entry(record.entry))?.kind
@@ -223,10 +215,11 @@ function named(id: string, kind: string): Error {
 
 /**
  * How the newest asks and observations on `conversationId` settled, newest first, up to
- * `REQUESTS_KEPT` of each kind; those still waiting left out. Entry ids count on from `idsBefore`.
+ * `REQUESTS_KEPT` of each kind; those still waiting left out. Submission ids count on from `idsBefore`.
  */
 export async function settledRequests(
 	tx: Tx,
+	storage: Storage,
 	conversationId: ConversationId,
 	idsBefore: number
 ): Promise<Request[]> {
@@ -235,16 +228,20 @@ export async function settledRequests(
 	const seen = { [ASK]: 0, [OBSERVE]: 0 }
 	let cursor: Cursor | undefined
 	do {
-		const page = await tx.scanEntries({ conversationId }, 50, cursor)
-		for (const entry of page.items) {
-			if (entry.kind !== ASK && entry.kind !== OBSERVE) continue
-			const id = (entry.data as { id?: string }).id
-			if (id === undefined || seen[entry.kind]++ >= REQUESTS_KEPT) continue
-			const record = await tx.submissionByRequest(conversationId, id)
-			if (record?.status !== 'done' && record?.status !== 'unanswered') continue
+		const page = await storage.scanSubmissions(
+			{ conversationId, order: 'descending' },
+			50,
+			cursor,
+			context
+		)
+		for (const record of page.items) {
+			const id = record.requestId
+			if (id === undefined || (record.status !== 'done' && record.status !== 'unanswered')) continue
+			const kind = await submissionKind(tx, record)
+			if ((kind !== ASK && kind !== OBSERVE) || seen[kind]++ >= REQUESTS_KEPT) continue
 			const outcome =
-				entry.kind === ASK ? await settledOf(tx, id, record) : await observedOf(tx, id, record)
-			requests.push({ id, kind: entry.kind, outcome, seq: idsBefore + entry.id })
+				kind === ASK ? await settledOf(tx, id, record) : await observedOf(tx, id, record)
+			requests.push({ id, kind, outcome, seq: idsBefore + record.id })
 		}
 		cursor = seen[ASK] < REQUESTS_KEPT || seen[OBSERVE] < REQUESTS_KEPT ? page.next : undefined
 	} while (cursor !== undefined)

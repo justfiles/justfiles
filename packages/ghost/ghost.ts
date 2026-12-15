@@ -500,7 +500,7 @@ async function openOn(
 			if (reset?.kind !== 'pi.reset' || reset.model?.length) return
 			if ((await tx.doc(NoteProgress, root.id)).through !== reset.id) return
 			const session = transcript.sessionId(reset.id)
-			const requests = await settledRequests(tx, root.id, idsBefore)
+			const requests = await settledRequests(tx, storage, root.id, idsBefore)
 			return { carried: { from: nextDay, idsBefore: idsBefore + latest.id, session }, requests }
 		}, context)
 	}
