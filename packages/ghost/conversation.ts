@@ -23,7 +23,7 @@ import {
 	useGeneration
 } from './rotation.ts'
 import { ASK, OBSERVE, text } from './transcript.ts'
-import type { Ghost, Observed, Settled, StateDatabase, TranscriptEvent } from './types.ts'
+import type { Ghost, GhostDeps, Observed, Settled, TranscriptEvent } from './types.ts'
 
 type Listener = (event: TranscriptEvent) => void
 type Input<K = typeof ASK | typeof OBSERVE> = InputSubmissionDraft & {
@@ -33,7 +33,7 @@ type Input<K = typeof ASK | typeof OBSERVE> = InputSubmissionDraft & {
 type Outcome = Observed | Settled
 
 export async function conversation(
-	db: StateDatabase,
+	{ state: db, bash }: GhostDeps,
 	maxBytes: number,
 	start: (generation: number, carried: Carried, emit: Listener) => Promise<Session>
 ): Promise<Ghost> {
@@ -52,9 +52,10 @@ export async function conversation(
 	await dropOtherGenerations(db, generation)
 	let session = await start(generation, carried, emit)
 	let closed = false
+	let failed: unknown
 	let admissions = Promise.resolve()
 	let pending = 0
-	let settling = 0
+	const settling = new Set<Promise<Outcome>>()
 	const running = new Map<string, { kind: string; outcome: Promise<Outcome> }>()
 
 	function exclusive<T>(admit: () => Promise<T>) {
@@ -62,6 +63,7 @@ export async function conversation(
 		const next = admissions
 			.then(() => {
 				if (closed) throw new Error('Ghost closed')
+				if (failed) throw failed
 				return admit()
 			})
 			.finally(() => {
@@ -81,11 +83,9 @@ export async function conversation(
 		)
 	}
 
-	async function rotateIfDue() {
+	async function rotate() {
 		if (
-			settling ||
 			session.snapshot().status.consolidation?.running ||
-			(await liveBytes(db)) <= maxBytes ||
 			(await session.root.commit(occupied, context))
 		)
 			return false
@@ -93,22 +93,28 @@ export async function conversation(
 		if (!retired || closed) return false
 		const { requests, ...next } = retired
 		await rememberRequests(db, requests, REQUESTS_KEPT)
-		await session.close()
-		await useGeneration(db, ++generation, next)
-		session = await start(generation, next, emit)
+		try {
+			await session.close()
+			await useGeneration(db, ++generation, next)
+			session = await start(generation, next, emit)
+		} catch (error) {
+			failed = error
+			throw error
+		}
 		emit(session.snapshot())
 		return true
 	}
 
-	try {
-		await rotateIfDue()
-	} catch (error) {
-		await session.close()
-		throw error
-	}
+	if (
+		(await liveBytes(db)) > maxBytes &&
+		(await session.root.entries({}, 1, undefined, context)).items.length
+	)
+		void exclusive(rotate).catch(() => {})
 
 	async function renew(handoff?: string) {
-		if ((await rotateIfDue()) && handoff === undefined) return
+		await session.waitForIdle()
+		await Promise.allSettled(settling)
+		if ((await liveBytes(db)) > maxBytes && (await rotate()) && handoff === undefined) return
 		await session.renew(handoff)
 	}
 
@@ -142,7 +148,6 @@ export async function conversation(
 		if (submitted === undefined) return
 		const submission = await current.harness.submission(submitted, context)
 		if (!submission) throw new Error(`Missing submission ${id}`)
-		settling++
 		const outcome = submission
 			.wait(context)
 			.then((record) => {
@@ -153,8 +158,9 @@ export async function conversation(
 				)
 			})
 			.finally(() => {
-				settling--
+				settling.delete(outcome)
 			})
+		settling.add(outcome)
 		return { outcome }
 	}
 
@@ -225,12 +231,16 @@ export async function conversation(
 			return () => listeners.delete(listener)
 		},
 		async close() {
+			if (closed) return
 			closed = true
 			listeners.clear()
 			session.cancel()
 			await admissions
-			await session.close()
-			await db.close()
+			try {
+				await session.close()
+			} finally {
+				await Promise.all([db.close(), bash?.cleanup(context)])
+			}
 		}
 	}
 }

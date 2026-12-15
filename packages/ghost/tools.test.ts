@@ -3,6 +3,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai'
 import { type Volume, volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { describe, expect, it, vi } from 'vitest'
+import { openRotating } from './ghost.ts'
 import { openGhost, type Tool } from './index.ts'
 import { openNodeSqliteState } from './state/node-sqlite.ts'
 import {
@@ -89,7 +90,8 @@ describe('the Volume is the world', () => {
 		])
 	})
 
-	it('runs Pi bash through the supplied shell in the input directory', async () => {
+	it('keeps the supplied shell available across rotation and cleans up only at shutdown', async () => {
+		const cleanup = vi.fn(async () => {})
 		const exec = vi.fn<import('@earendil-works/pi-durable/env').Shell['exec']>(
 			async (_, options, context) => {
 				options?.onOutput?.('ok', context, { stream: 'stdout' })
@@ -98,13 +100,18 @@ describe('the Volume is the world', () => {
 		)
 		const world = volume(memStore())
 		const watch = vi.spyOn(world, 'watch')
-		const ghost = await openGhost({
-			...depsOn(await openNodeSqliteState(':memory:'), world),
-			bash: { scope: 'volume', exec, cleanup: async () => {} }
-		})
+		const ghost = await openRotating(
+			{
+				...depsOn(await openNodeSqliteState(':memory:'), world),
+				bash: { scope: 'volume', exec, cleanup }
+			},
+			0
+		)
 		open.push(ghost)
+		await ghost.newSession()
 		faux.setResponses([...calls(['bash', { command: 'pwd' }]), fauxAssistantMessage('done')])
 		await ghost.ask('where?', { id: 'b', cwd: '/proj' })
+		expect(cleanup).not.toHaveBeenCalled()
 		expect(watch).not.toHaveBeenCalled()
 		expect(exec).toHaveBeenCalledWith(
 			'pwd',
@@ -112,6 +119,8 @@ describe('the Volume is the world', () => {
 			expect.anything()
 		)
 		expect(toolResults(ghost)).toMatchObject([{ name: 'bash', text: 'ok', isError: false }])
+		await ghost.close()
+		expect(cleanup).toHaveBeenCalledTimes(1)
 	})
 
 	it('resolves relative paths against the cwd of each ask', async () => {
@@ -254,7 +263,7 @@ describe('shell tools replace built-ins by name', () => {
 		const seen = answer()
 		await ghost.ask('Hi', { id: 'h' })
 		expect(toolsOf(seen[0] ?? { messages: [] }).map((t) => t.name)).not.toContain('bash')
-		expect(sectionsOf(seen[0] ?? { messages: [] }).filesystem).not.toContain('real bash')
+		expect(sectionsOf(seen[0] ?? { messages: [] }).filesystem).not.toMatch(/\b(?:bash|rg)\b/)
 	})
 
 	it('drops the built-in transcript lines when transcript is replaced', async () => {

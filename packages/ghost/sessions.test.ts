@@ -20,6 +20,68 @@ import {
 } from './test-support.ts'
 
 describe('state rotation', () => {
+	it('serves watchers and refuses new observations while startup rotation waits for a note', async () => {
+		const path = stateFile()
+		const world = volume(memStore())
+		const started = gate()
+		const held = gate()
+		faux.setResponses([
+			fauxAssistantMessage('one'),
+			async () => {
+				started.resolve()
+				await held.wait
+				return fauxAssistantMessage('- Asked once.')
+			}
+		])
+		const first = await openOn(path, undefined, world)
+		await first.ask('first', { id: 'a' })
+		await first.close()
+		let available = false
+		const opening = openBounded(await openNodeSqliteState(path), world, 0)
+		void opening.then(() => {
+			available = true
+		})
+		await started.wait
+		try {
+			await vi.waitFor(() => expect(available).toBe(true))
+			const ghost = await opening
+			expect(snapshotOf(ghost).transcript.entries).toHaveLength(2)
+			expect(await ghost.observe('build', { id: 'o' })).toEqual({ id: 'o', status: 'busy' })
+		} finally {
+			held.resolve()
+		}
+		const ghost = await opening
+		expect(await ghost.ask('first', { id: 'a' })).toMatchObject({ text: 'one' })
+		expect(snapshotOf(ghost).transcript.entries).toEqual([])
+	})
+
+	it('checks the cap after a turn that was still running when renewal was requested', async () => {
+		const state = await openNodeSqliteState(':memory:')
+		const ghost = await openBounded(state, volume(memStore()), 1024 * 1024)
+		const started = gate()
+		const held = gate()
+		faux.setResponses([
+			async () => {
+				started.resolve()
+				await held.wait
+				return fauxAssistantMessage('done')
+			},
+			fauxAssistantMessage('- Asked.')
+		])
+		const ask = ghost.ask('question', { id: 'a' })
+		await started.wait
+		await state.exec(
+			'CREATE TABLE ballast (bytes BLOB); INSERT INTO ballast VALUES (zeroblob(2097152))'
+		)
+		const renewal = ghost.newSession()
+		await new Promise((resolve) => setImmediate(resolve))
+		held.resolve()
+		expect(await ask).toMatchObject({ text: 'done' })
+		await renewal
+		expect(await tables(state)).not.toContain('ballast')
+		expect(await ghost.ask('question', { id: 'a' })).toMatchObject({ text: 'done' })
+	})
+
 	it('moves to a fresh generation once the state outgrows its bound, after a note on the old one', async () => {
 		const path = stateFile()
 		const world = volume(memStore())
@@ -64,7 +126,7 @@ describe('state rotation', () => {
 
 		faux.setResponses([fauxAssistantMessage('- Asked about France.')])
 		const second = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
-		expect(snapshotOf(second).transcript.entries).toEqual([])
+		await vi.waitFor(() => expect(snapshotOf(second).transcript.entries).toEqual([]))
 		const retried = await second.ask('Capital of France?', { id: 'q1' })
 		await second.close()
 
@@ -85,7 +147,7 @@ describe('state rotation', () => {
 
 		faux.setResponses([fauxAssistantMessage('- Asked about France.'), fauxAssistantMessage('Rome')])
 		const second = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
-		expect(snapshotOf(second).transcript.entries).toEqual([])
+		await vi.waitFor(() => expect(snapshotOf(second).transcript.entries).toEqual([]))
 
 		expect(await second.ask('Capital of France?', { id: '__proto__' })).toEqual({
 			id: '__proto__',
@@ -111,7 +173,7 @@ describe('state rotation', () => {
 
 		faux.setResponses([fauxAssistantMessage('- Asked twice.'), fauxAssistantMessage('three')])
 		const second = await openBounded(await openNodeSqliteState(path), world, 0)
-		expect(snapshotOf(second).transcript.entries).toEqual([])
+		await vi.waitFor(() => expect(snapshotOf(second).transcript.entries).toEqual([]))
 		await second.ask('third', { id: '3' })
 		await second.close()
 		// A reopen carries on from the mirrored ids, not the generation's own.
@@ -154,11 +216,12 @@ describe('state rotation', () => {
 		await first.ask('first', { id: '1' })
 		await first.close()
 		const second = await openBounded(await openNodeSqliteState(path), world, 0)
+		await second.ask('first', { id: '1' })
 		expect(snapshotOf(second).transcript.entries).toHaveLength(2)
 		failure.mockRestore()
 		await second.close()
 		const third = await openBounded(await openNodeSqliteState(path), world, 0)
-		expect(snapshotOf(third).transcript.entries).toEqual([])
+		await vi.waitFor(() => expect(snapshotOf(third).transcript.entries).toEqual([]))
 	})
 
 	it('keeps the old generation when its note fails, and rotates once one is taken', async () => {
@@ -203,7 +266,7 @@ describe('state rotation', () => {
 
 		const second = await openBounded(state, volume(memStore()), Number.POSITIVE_INFINITY)
 
-		expect(snapshotOf(second).transcript.entries).toEqual([])
+		await vi.waitFor(() => expect(snapshotOf(second).transcript.entries).toEqual([]))
 		expect(
 			(await tables(state)).filter((name) => !/^(g1_|ghost_state$|ghost_requests$)/.test(name))
 		).toEqual([])

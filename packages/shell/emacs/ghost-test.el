@@ -25,7 +25,7 @@
          (ghost--calls (make-hash-table :test #'equal))
          (ghost--sending nil) (ghost--running nil) (ghost--activity nil)
          (ghost--activity-overlay nil) (ghost--activity-timer nil) (ghost--turn nil)
-         (ghost--mark nil) (ghost--last-id nil) (ghost--session-id nil)
+	 (ghost--mark nil) (ghost--last-id nil) (ghost--session-id nil)
          (ghost-clear-file (make-temp-name
                             (expand-file-name "ghost-clear" temporary-file-directory))))
      (when (get-buffer "*ghost*") (kill-buffer "*ghost*"))
@@ -51,9 +51,9 @@
   "A snapshot event of ENTRIES, idle."
   `((type . "snapshot")
     (transcript (session . ,(or (seq-some (lambda (entry)
-                                            (when (equal (alist-get 'kind entry) "reset")
-                                              (alist-get 'id entry))) entries) 0))
-                (entries . ,(vconcat entries)))
+					    (when (equal (alist-get 'kind entry) "reset")
+					      (alist-get 'id entry))) entries) 0))
+		(entries . ,(vconcat entries)))
     (status (busy) (queued . 0))))
 
 (ert-deftest ghost-test-renders-a-turn-with-folded-tool-calls ()
@@ -936,7 +936,7 @@
                           (insert-file-contents (expand-file-name "ask.args" dir))
                           (split-string (buffer-string) "\n" t))
                         (list (directory-file-name (file-truename dir))
-                              "ask" "--json" "--reply-only"
+			      "ask" "--json" "--reply-only"
                               "--context=From Emacs: the buffer x, line 1"
                               "--" "-not an option"))))
       (delete-directory dir t))))
@@ -948,6 +948,19 @@
     (goto-char (point-min))
     (forward-line 1)
     (string-trim-right (buffer-substring (point) (point-max)) "\n")))
+
+(ert-deftest ghost-test-compiled-quick-commands-work-with-only-ghost-loaded ()
+  (let ((dir (file-name-directory (locate-library "ghost")))
+	(command (macroexpand-1 '(ghost-define-command ghost-test-compiled "Explain"))))
+    (should
+     (zerop
+      (call-process (expand-file-name invocation-name invocation-directory)
+		    nil nil nil "-Q" "--batch" "-L" dir "-l" "ghost"
+		    "--eval" (prin1-to-string command)
+		    "--eval" "(catch 'ready
+				(cl-letf (((symbol-function 'ghost--select)
+					   (lambda () (throw 'ready t))))
+				  (ghost-test-compiled)))")))))
 
 (ert-deftest ghost-test-defines-a-command-that-asks-quick-or-the-ghost ()
   (let* ((dir (file-name-as-directory (make-temp-file "ghost-bin" t)))
@@ -984,7 +997,7 @@
              (ghost-test-explain t)
              (while (> ghost--asks 0) (accept-process-output nil 0.05))
              (should (equal (ghost-test--args dir "ask")
-                            (concat "ask\n--json\n--reply-only\n--context=From Emacs: the buffer "
+			    (concat "ask\n--json\n--reply-only\n--context=From Emacs: the buffer "
                                     (buffer-name) ", line 1\n--\nExplain it.\n\nan"))))))
       (fmakunbound 'ghost-test-explain)
       (when (get-buffer "*ghost quick*") (kill-buffer "*ghost quick*"))

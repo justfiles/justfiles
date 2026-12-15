@@ -241,10 +241,10 @@ A batch in flight stays with the conversation it was sent to."
 (defun ghost-companion--forget (since)
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
   (setq ghost-companion--timer nil ghost-companion--again nil
-        ghost-companion--pending (make-ghost-pending)
-        ghost-companion--session
-        (when since
-          (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
+	ghost-companion--pending (make-ghost-pending)
+	ghost-companion--session
+	(when since
+	  (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
 
 (defun ghost-companion--summoned-p ()
   "Non-nil while the companion is summoned."
@@ -274,9 +274,9 @@ Killing the buffer ends its watch."
 
 (defun ghost-companion--snapshot (_transcript)
   (when-let* ((session ghost-companion--session)
-              (id ghost--session-id))
+	      (id ghost--session-id))
     (if (and (ghost-session-id session) (not (equal id (ghost-session-id session))))
-        (ghost-companion--forget "the session was reset")
+	(ghost-companion--forget "the session was reset")
       (setf (ghost-session-id session) id))))
 
 ;;;; Sources
@@ -343,7 +343,7 @@ not know when a batch is sent, nor to whom."
 DETAILS holds the build fields of a `ghost-event'."
   (when (memq source ghost-companion--running)
     (let* ((pending ghost-companion--pending)
-           (name (car source))
+	   (name (car source))
            (mode (alist-get name ghost-companion-sources))
            ;; Where it is reported, not where the batch is made.
            (origin (and (stringp origin) (expand-file-name origin))))
@@ -354,28 +354,28 @@ DETAILS holds the build fields of a `ghost-event'."
        ((not (and (stringp text) (not (string-blank-p text))))
         ;; Edits come from one file, keystroke after keystroke.  Nothing
         ;; of them is sent, and a batch looks again at what caused it.
-        (when (cdr (if (equal origin (car (ghost-pending-origin pending)))
-                       (ghost-pending-origin pending)
-                     (setf (ghost-pending-origin pending)
+	(when (cdr (if (equal origin (car (ghost-pending-origin pending)))
+		       (ghost-pending-origin pending)
+		     (setf (ghost-pending-origin pending)
                            (cons origin (ghost-companion--within-p origin)))))
-          (ghost-companion--pend pending origin mode)))
+	  (ghost-companion--pend pending origin mode)))
        ((ghost-companion--within-p origin)
         (let* ((whole text)
                (text (ghost-companion--cut whole ghost-companion--event-limit))
                ;; Two long results may differ only in what is cut.
                (digest (and (not (eq text whole)) (secure-hash 'md5 whole)))
-               (last (car (ghost-pending-events pending))))
-          (if (and last (not details) (not (ghost-event-saved last))
-                   (eq (ghost-event-name last) name)
-                   (equal (ghost-event-origin last) origin)
-                   (equal (ghost-event-text last) text)
-                   (equal (ghost-event-digest last) digest))
-              (cl-incf (ghost-event-count last))
-            (push (apply #'make-ghost-event :name name :origin origin :text text
-                         :digest digest details)
-                  (ghost-pending-events pending))
-            (ghost-companion--bound pending)))
-        (ghost-companion--pend pending origin mode))))))
+	       (last (car (ghost-pending-events pending))))
+	  (if (and last (not details) (not (ghost-event-saved last))
+		   (eq (ghost-event-name last) name)
+		   (equal (ghost-event-origin last) origin)
+		   (equal (ghost-event-text last) text)
+		   (equal (ghost-event-digest last) digest))
+	      (cl-incf (ghost-event-count last))
+	    (push (apply #'make-ghost-event :name name :origin origin :text text
+			 :digest digest details)
+		  (ghost-pending-events pending))
+	    (ghost-companion--bound pending)))
+	(ghost-companion--pend pending origin mode))))))
 
 (defun ghost-companion--pend (pending origin mode)
   (unless (ghost-pending-start pending)
@@ -383,25 +383,25 @@ DETAILS holds the build fields of a `ghost-event'."
   (let ((eligible (ghost-pending-eligible pending)))
     (when (and (eq mode 'observe) (not (equal origin (car eligible))))
       (setf (ghost-pending-eligible pending)
-            (take ghost-companion--event-count (cons origin (remove origin eligible))))))
+	    (take ghost-companion--event-count (cons origin (remove origin eligible))))))
   (unless ghost-companion--timer (ghost-companion--schedule)))
 
 (defun ghost-companion--recheck ()
   (let* ((pending ghost-companion--pending)
-         (events (ghost-pending-events pending))
-         (eligible (ghost-pending-eligible pending)))
+	 (events (ghost-pending-events pending))
+	 (eligible (ghost-pending-eligible pending)))
     (setf (ghost-pending-origin pending) nil
-          (ghost-pending-events pending)
-          (seq-filter (lambda (event) (ghost-companion--within-p (ghost-event-origin event))) events)
-          (ghost-pending-eligible pending)
+	  (ghost-pending-events pending)
+	  (seq-filter (lambda (event) (ghost-companion--within-p (ghost-event-origin event))) events)
+	  (ghost-pending-eligible pending)
           (seq-filter #'ghost-companion--within-p eligible))
     (when (and (or events eligible)
-               (not (ghost-pending-events pending))
-               (not (ghost-pending-eligible pending))
-               (not (seq-some (lambda (entry)
-                                (and (ghost-companion--file-p entry)
-                                     (ghost-companion--file-changed entry)))
-                              (hash-table-values (ghost-session-files ghost-companion--session)))))
+	       (not (ghost-pending-events pending))
+	       (not (ghost-pending-eligible pending))
+	       (not (seq-some (lambda (entry)
+				(and (ghost-companion--file-p entry)
+				     (ghost-companion--file-changed entry)))
+			      (hash-table-values (ghost-session-files ghost-companion--session)))))
       (setf (ghost-pending-start pending) nil))))
 
 (defun ghost-companion--within-p (origin)
@@ -422,7 +422,7 @@ It is local, in its directory, and not in a project nested there, where
   (let ((events (ghost-pending-events pending)) (size 0) (count 0) kept)
     (while (and events
                 (<= (cl-incf count) ghost-companion--event-count)
-                (<= (cl-incf size (length (ghost-event-text (car events))))
+		(<= (cl-incf size (length (ghost-event-text (car events))))
                     ghost-companion--limit))
       (push (pop events) kept))
     (dolist (event events)
@@ -456,7 +456,7 @@ It is local, in its directory, and not in a project nested there, where
 (defun ghost-companion--project-file-p ()
   "Non-nil when the current buffer visits a local file of the summoned project."
   (let ((file (buffer-file-name))
-        (root (alist-get 'root (ghost-companion--selection))))
+	(root (alist-get 'root (ghost-companion--selection))))
     (and file root
          (not (file-remote-p file))
          (file-in-directory-p file root))))
@@ -471,7 +471,7 @@ A nested project, or an agent or KB set since, names another."
 The first call makes it, with the text of the buffer as its baseline:
 `ghost-companion--before-change' calls this before the first change."
   (when-let* ((file buffer-file-name)
-              (files (ghost-session-files ghost-companion--session)))
+	      (files (ghost-session-files ghost-companion--session)))
     (let ((entry (or (gethash file files)
                      (puthash file
                               (if (and (ghost-companion--project-file-p)
@@ -481,7 +481,7 @@ The first call makes it, with the text of the buffer as its baseline:
                                     (ghost-companion--file-create
                                      :text text
                                      :digest (unless text (ghost-companion--digest))
-                                     :since (ghost-session-since ghost-companion--session)
+				     :since (ghost-session-since ghost-companion--session)
                                      :original
                                      (and (not (buffer-modified-p))
                                           (file-attribute-modification-time
@@ -504,7 +504,7 @@ all the copies together have their bounds."
                         (cl-incf kept (length (ghost-companion--file-text other))))
                       (unless (and (eq other entry) built)
                         (cl-incf kept (length (cdr (ghost-companion--file-built other)))))))
-                  (ghost-session-files ghost-companion--session))
+		  (ghost-session-files ghost-companion--session))
          (<= kept ghost-companion--baselines-limit))))
 
 (defun ghost-companion--digest (&optional text)
@@ -539,7 +539,7 @@ answers in another conversation: nothing more is said of it."
     (maphash (lambda (file entry)
                (when (ghost-companion--file-p entry)
                  (push (cons file entry) followed)))
-             (ghost-session-files ghost-companion--session))
+	     (ghost-session-files ghost-companion--session))
     (sort (seq-filter
            (pcase-lambda (`(,file . ,_))
              (let ((buffer (get-file-buffer file)))
@@ -547,7 +547,7 @@ answers in another conversation: nothing more is said of it."
                         (or (not buffer)
                             (with-current-buffer buffer
                               (ignore-errors (ghost-companion--here-p)))))
-                   (ignore (puthash file 'other (ghost-session-files ghost-companion--session))))))
+		   (ignore (puthash file 'other (ghost-session-files ghost-companion--session))))))
            followed)
           (lambda (a b) (string< (car a) (car b))))))
 
@@ -606,8 +606,8 @@ first diff leads to, which the builds of the batch are taken to be of."
   (let ((left ghost-companion--limit) (later 0)
         ;; The last build of the batch: what it found is told apart from
         ;; what the files are now.
-        (last (seq-some #'ghost-event-saved
-                        (ghost-pending-events ghost-companion--pending)))
+	(last (seq-some #'ghost-event-saved
+			(ghost-pending-events ghost-companion--pending)))
         parts notes revisions shown)
     (pcase-dolist (`(,file . ,entry) followed)
       (let ((buffer (ghost-companion--file-buffer entry)))
@@ -825,7 +825,7 @@ the ghost is busy, look again a quiet period later."
   (max 0
        (- (if ghost-companion--again
               (cdr ghost-companion--again)
-            (+ (or (ghost-pending-start ghost-companion--pending) 0) ghost-companion-observation-window))
+	    (+ (or (ghost-pending-start ghost-companion--pending) 0) ghost-companion-observation-window))
           (ghost-companion--now))
        (- ghost-companion-quiet-period (ghost-companion--idle))
        (if (ghost-companion--busy-p) (max 1 ghost-companion-quiet-period) 0)))
@@ -870,7 +870,7 @@ silent."
     (user-error "Summon the ghost first with `ghost-companion-mode'"))
   (unless (ghost-companion--project-file-p)
     (user-error "Not a file of the summoned project, %s"
-                (alist-get 'root (ghost-companion--selection))))
+		(alist-get 'root (ghost-companion--selection))))
   ;; So that "Why?" can follow a remark.
   (unless (ghost-companion--here-p)
     (user-error "Ghost answers this buffer in another conversation; summon it here"))
@@ -933,44 +933,44 @@ farthest from point."
 (defun ghost-companion--rerun-p (event later)
   (and (ghost-event-failed event)
        (seq-some
-        (lambda (other)
-          (and (equal (ghost-event-origin other) (ghost-event-origin event))
-               (equal (ghost-event-command other) (ghost-event-command event))
-               (time-less-p (car (ghost-event-saved event))
-                            (car (ghost-event-saved other)))))
-        later)))
+	(lambda (other)
+	  (and (equal (ghost-event-origin other) (ghost-event-origin event))
+	       (equal (ghost-event-command other) (ghost-event-command event))
+	       (time-less-p (car (ghost-event-saved event))
+			    (car (ghost-event-saved other)))))
+	later)))
 
 (defun ghost-companion--format-event (event later files shown)
   (pcase-let (((cl-struct ghost-event name origin text count saved failed head rest) event))
     (let ((again (ghost-companion--rerun-p event later)))
       (concat
        (format "%s, at %s%s%s:\n\n%s"
-               name (ghost--where origin)
-               (if (> count 1) (format ", %d times alike" count) "")
-               (if again (format ", %s, run again below" failed) "")
-               (ghost-companion--block
-                (cond
-                 (again (concat (substring text 0 head)
-                                (ghost-companion--cut (substring text head)
-                                                      ghost-companion--summary-limit rest)))
-                 (rest (ghost-companion--cut text (length text) rest))
-                 (t text))))
+	       name (ghost--where origin)
+	       (if (> count 1) (format ", %d times alike" count) "")
+	       (if again (format ", %s, run again below" failed) "")
+	       (ghost-companion--block
+		(cond
+		 (again (concat (substring text 0 head)
+				(ghost-companion--cut (substring text head)
+						      ghost-companion--summary-limit rest)))
+		 (rest (ghost-companion--cut text (length text) rest))
+		 (t text))))
        (and saved (ghost-companion--then saved files shown))))))
 
 (defun ghost-companion--activity (pending followed shown)
   (when-let* ((events (reverse (ghost-pending-events pending))))
     (let ((files (and (seq-some #'ghost-event-saved events)
-                      (mapcar (pcase-lambda (`(,file . ,entry))
-                                (list file entry (ghost-companion--base entry)))
-                              followed)))
-          (omitted (ghost-pending-omitted pending)))
+		      (mapcar (pcase-lambda (`(,file . ,entry))
+				(list file entry (ghost-companion--base entry)))
+			      followed)))
+	  (omitted (ghost-pending-omitted pending)))
       (concat
        "Activity in Emacs, oldest first:\n\n"
        (when (> omitted 0)
-         (format "[Omitted: %d earlier events.]\n\n" omitted))
+	 (format "[Omitted: %d earlier events.]\n\n" omitted))
        (string-join
-        (cl-loop for (event . later) on events
-                 collect (ghost-companion--format-event event later files shown))
+	(cl-loop for (event . later) on events
+		 collect (ghost-companion--format-event event later files shown))
         "\n")))))
 
 (defun ghost-companion--then (saved files shown)
@@ -1008,23 +1008,23 @@ the pending activity with it: what comes now is of the next."
     (user-error "The ghost companion was dismissed; nothing was sent"))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
   (let* ((pending ghost-companion--pending)
-         (followed (ghost-companion--followed))
-         (changes (ghost-companion--changes followed (or look (ghost-pending-events pending))))
-         (activity (ghost-companion--activity pending followed (nth 2 changes)))
+	 (followed (ghost-companion--followed))
+	 (changes (ghost-companion--changes followed (or look (ghost-pending-events pending))))
+	 (activity (ghost-companion--activity pending followed (nth 2 changes)))
          (parts (delq nil (list look activity (car changes))))
          (whole (string-join parts "\n"))
          (text (ghost-companion--fit whole))
          (batch (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
                       :text text
-                      :dir (or dir (alist-get 'root (ghost-companion--selection)))
-                      :session ghost-companion--session
+		      :dir (or dir (alist-get 'root (ghost-companion--selection)))
+		      :session ghost-companion--session
                       :look (and look t)
-                      :pending pending
+		      :pending pending
                       ;; Cut short, the changes come again with the next.
                       :revisions (and (eq text whole) (nth 1 changes))
                       :retried nil)))
     (setq ghost-companion--timer nil
-          ghost-companion--pending (make-ghost-pending))
+	  ghost-companion--pending (make-ghost-pending))
     (when parts (ghost-companion--send batch))))
 
 (defun ghost-companion--fit (text)
@@ -1062,7 +1062,7 @@ it started connects is in its snapshot, unmarked, as any answer there."
 Sent again under that ID, the ghost still observes it once.  Return the
 process, or nil when the CLI could not run."
   (let* ((default-directory (plist-get batch :dir))
-         (process-environment (ghost--environment (ghost-session-selection (plist-get batch :session))))
+	 (process-environment (ghost--environment (ghost-session-selection (plist-get batch :session))))
          (proc (condition-case err
                    (make-process
                     :name "ghost-observe"
@@ -1105,8 +1105,8 @@ Then the activity that came meanwhile may go."
       (setq ghost-companion--process nil))
     (let ((batch (process-get proc 'ghost-companion)))
       (when (eq (plist-get batch :session) ghost-companion--session)
-        (ghost-companion--settle batch (process-get proc 'ghost-reply)
-                                 (process-exit-status proc) (process-get proc 'ghost-stderr))))
+	(ghost-companion--settle batch (process-get proc 'ghost-reply)
+				 (process-exit-status proc) (process-get proc 'ghost-stderr))))
     (when ghost-companion--session (ghost-companion--schedule))))
 
 (defun ghost-companion--settle (batch reply exit stderr)
@@ -1132,19 +1132,19 @@ Then the activity that came meanwhile may go."
                (cons (plist-put batch :retried t)
                      (+ (ghost-companion--now) ghost-companion--retry-delay))))
         (_ (message "ghost: the look failed: %s"
-                    (or .message stderr "no answer")))))))
+		    (or .message stderr "no answer")))))))
 
 (defun ghost-companion--keep (batch)
   "Keep the events of BATCH, which the ghost turned away, for the next.
 Its window starts again, so the ghost is not asked more often than that."
   (let ((current ghost-companion--pending)
-        (previous (plist-get batch :pending)))
+	(previous (plist-get batch :pending)))
     (setf (ghost-pending-events current)
-          (append (ghost-pending-events current) (ghost-pending-events previous))
-          (ghost-pending-eligible current)
-          (take ghost-companion--event-count
-                (seq-uniq (append (ghost-pending-eligible current)
-                                  (ghost-pending-eligible previous)))))
+	  (append (ghost-pending-events current) (ghost-pending-events previous))
+	  (ghost-pending-eligible current)
+	  (take ghost-companion--event-count
+		(seq-uniq (append (ghost-pending-eligible current)
+				  (ghost-pending-eligible previous)))))
     (cl-incf (ghost-pending-omitted current) (ghost-pending-omitted previous))
     (when (or (ghost-pending-events current) (ghost-pending-eligible current))
       (setf (ghost-pending-start current) (ghost-companion--now)))

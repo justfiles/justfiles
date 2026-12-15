@@ -89,7 +89,7 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 			!(Number.isInteger(boundary) && boundary >= 0 && boundary < 24)
 		)
 			throw new Error(`dayBoundary is an hour from 0 to 23, or false, not ${boundary}`)
-		return await conversation(deps.state, maxBytes, (generation, carried, emit) =>
+		return await conversation(deps, maxBytes, (generation, carried, emit) =>
 			openOn(deps, {
 				state: unclosable(deps.state),
 				generation,
@@ -384,7 +384,6 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 	/** Start a new context, with `handoff` as its first message when given, and note the old one. */
 	async function renew(handoff?: string): Promise<void> {
 		await noting
-		await root.waitForIdle(alive.context)
 		await root.reset(handoff, context)
 		// Best effort, as before a compaction: the new session is already open, and a note
 		// that failed is taken again at the next open.
@@ -453,6 +452,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		answered,
 		snapshot: transcript.current,
 		cancel: alive.cancel,
+		waitForIdle: () => root.waitForIdle(alive.context),
 		async retire() {
 			await noting
 			await noteNewestReset(alive.context)
@@ -481,7 +481,6 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			await mirror.stop()
 			await recording
 			await env.close()
-			await deps.bash?.cleanup(context)
 		}
 	}
 }

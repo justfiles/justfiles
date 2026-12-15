@@ -10,20 +10,29 @@ import { volumeEnv } from './env.ts'
  * A recursive Volume watch reports structure, not content, so an edit to a file below a
  * recursive target goes unreported.
  */
-const SKIPPED = new Set([
+const UNSUPPORTED_WATCHES = new Set([
 	'watch follows directories created together with their contents',
 	'watch keeps watching a path whose parent is renamed and recreated',
 	'watch follows a directory replaced at the same path'
+])
+
+const REQUIRES_SHELL = new Set([
+	'argv exec passes arguments to the program without shell parsing',
+	'exec reports the stream of every chunk in both forms',
+	'argv exec honors cwd and exit codes',
+	'argv exec reports missing programs and empty argv as spawn errors',
+	'windowed exec keeps the exact tail and counts what it skips',
+	'argv exec distinguishes timeout from abort'
 ])
 
 registerEnvConformance(
 	{
 		describe,
 		expect,
-		it: (name, test, timeoutMs) => {
-			if (name.includes('exec ')) return
-			return SKIPPED.has(name) ? it.skip(name, test) : it(name, test, timeoutMs)
-		}
+		it: (name, test, timeoutMs) =>
+			UNSUPPORTED_WATCHES.has(name) || REQUIRES_SHELL.has(name)
+				? it.skip(name, test)
+				: it(name, test, timeoutMs)
 	},
 	'volumeEnv',
 	async (use) => {

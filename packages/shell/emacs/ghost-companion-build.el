@@ -50,18 +50,18 @@ build started here since that was not seen, as while dismissed, and
 does not go for another command given here: then this buffer is one as
 any other to start a build in."
   (pcase-let* ((`(,from . ,last) ghost-companion--from)
-               (`(,seen . ,kept) ghost-companion--started)
-               ;; The same command, not another one given in this buffer.
-               (again (and seen (eq from (current-buffer)) (eq last seen)
-                           (equal compilation-arguments seen)))
-               (from (cond (again nil)
-                           ((buffer-live-p from) from)
-                           (t (current-buffer))))
-               (conversation
-                (if again
-                    kept
-                  (with-current-buffer from
-                    (ignore-errors (ghost--resolve))))))
+	       (`(,seen . ,kept) ghost-companion--started)
+	       ;; The same command, not another one given in this buffer.
+	       (again (and seen (eq from (current-buffer)) (eq last seen)
+			   (equal compilation-arguments seen)))
+	       (from (cond (again nil)
+			   ((buffer-live-p from) from)
+			   (t (current-buffer))))
+	       (conversation
+		(if again
+		    kept
+		  (with-current-buffer from
+		    (ignore-errors (ghost--resolve))))))
     (setq ghost-companion--started (cons compilation-arguments conversation))
     (cons conversation from)))
 
@@ -69,22 +69,22 @@ any other to start a build in."
   (with-demoted-errors "ghost: %S"
     (let ((dir (expand-file-name default-directory)))
       (when (and (eq major-mode 'compilation-mode) (ghost-companion--within-p dir))
-        (pcase-let ((`(,conversation . ,from) (ghost-companion--whose)))
-          (when (and conversation (equal conversation (ghost-companion--selection)))
-            (setq ghost-companion--job
-                  (list emit dir (car compilation-arguments) (point-max)
-                        (ghost-companion--saved) from))))))))
+	(pcase-let ((`(,conversation . ,from) (ghost-companion--whose)))
+	  (when (and conversation (equal conversation (ghost-companion--selection)))
+	    (setq ghost-companion--job
+		  (list emit dir (car compilation-arguments) (point-max)
+			(ghost-companion--saved) from))))))))
 
 (defun ghost-companion--build-finished (buffer outcome)
   (with-demoted-errors "ghost: %S"
     (with-current-buffer buffer
       (pcase-let ((`(,emit ,dir ,command ,start ,saved ,from) ghost-companion--job))
-        (setq ghost-companion--job nil)
-        (when (and emit
-                   (or (not (buffer-live-p from))
-                       (with-current-buffer from (ghost-companion--here-p))))
-          (ghost-companion--report-build emit dir command (string-trim outcome)
-                                         start saved))))))
+	(setq ghost-companion--job nil)
+	(when (and emit
+		   (or (not (buffer-live-p from))
+		       (with-current-buffer from (ghost-companion--here-p))))
+	  (ghost-companion--report-build emit dir command (string-trim outcome)
+					 start saved))))))
 
 (defun ghost-companion--compilation (emit)
   (let ((started (apply-partially #'ghost-companion--build-started emit)))
@@ -99,8 +99,8 @@ any other to start a build in."
 (defun ghost-companion--report-build (emit dir command outcome start saved)
   (pcase-let ((`(,text ,head ,rest) (ghost-companion--result command outcome start)))
     (funcall emit dir text :saved saved :command (secure-hash 'md5 command)
-             :failed (unless (equal outcome "finished") outcome)
-             :head head :rest rest)))
+	     :failed (unless (equal outcome "finished") outcome)
+	     :head head :rest rest)))
 
 (defun ghost-companion--result (command outcome start)
   "What the build of this buffer said, as (TEXT HEAD . REST).
@@ -114,16 +114,16 @@ copied, however much was printed."
   (save-restriction
     (widen)
     (let* ((start (min start (point-max)))
-           (end (or (text-property-any start (point-max) 'compilation-handle-exit t)
-                    (point-max)))
-           (head (format "$ %s\n%s"
-                         (ghost-companion--cut command ghost-companion--command-limit)
-                         outcome))
-           (room (- ghost-companion--event-limit (length head) 1))
-           (more (- end start room))
-           (ansi-color-context nil)
-           (output (ansi-color-filter-apply
-                    (buffer-substring-no-properties start (min end (+ start room))))))
+	   (end (or (text-property-any start (point-max) 'compilation-handle-exit t)
+		    (point-max)))
+	   (head (format "$ %s\n%s"
+			 (ghost-companion--cut command ghost-companion--command-limit)
+			 outcome))
+	   (room (- ghost-companion--event-limit (length head) 1))
+	   (more (- end start room))
+	   (ansi-color-context nil)
+	   (output (ansi-color-filter-apply
+		    (buffer-substring-no-properties start (min end (+ start room))))))
       (cond
        ;; A blank line is output.
        ((= start end) (list (concat head ", without output") (length head)))

@@ -75,9 +75,8 @@ Do not claim a write succeeded until the tool confirms it.${daily ? ' A new sess
 	return `Everything you work on is files on one Volume you share with the user and their
 apps.${volume}
 ${machine}${realBash}
-An ask may come with a line of context from the user's editor saying where they asked from;
-a path there marked as on this machine is outside the Volume, for \`bash\` to \`cd\` to. When
-the context names rules you have not read this conversation, read them first.
+An ask may include the editor location. Read the rules named there when
+the project or its rules change.
 
 ## This shell
 
@@ -89,7 +88,7 @@ you read their records below.
 ## The user's files
 
 Everything outside \`/.ghost\` is the user's: their notes, tasks and projects, as
-ordinary files, arranged as they like. Search them with \`rg\`. Because they are theirs, write
+ordinary files, arranged as they like. Because they are theirs, write
 only when asked and never delete. "Remember this" goes to your memory, below; "note this
 down" or "save this" goes where the user keeps such things, which you know from your memory,
 or ask.
@@ -111,7 +110,7 @@ would only be re-reading your own context.
   shell's. Notes land here before older context leaves this conversation, and are
   consolidated into core.md nightly. Today's and yesterday's from every shell are in your
   context; OLDER days exist only on disk, so this is the one memory directory worth
-  reading: \`rg\` here for "what were we doing last week".${fresh}
+  reading for questions like "what were we doing last week".${fresh}
 
 ## Other shells' records
 

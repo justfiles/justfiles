@@ -317,25 +317,25 @@ One comes as a watch connects, and after a reset or a compaction.")
     (setenv "GHOST_WORKSPACE" (or (alist-get 'root selection) (expand-file-name ghost-root)))
     process-environment))
 
-(defun ghost--resolved ()
+(defun ghost--resolve-with-key ()
   "Ask the CLI for canonical paths when the selection or settings change."
   (if ghost--draft-selection
       (cons nil ghost--draft-selection)
     (let* ((ghost-root (file-truename (ghost--workspace)))
-           (default-directory (file-name-as-directory ghost-root))
-           (process-environment (ghost--environment))
-           (settings (expand-file-name "settings.json" ghost-home))
-           (key (list ghost-root ghost-home (getenv "GHOST_AGENT") (getenv "GHOST_KB")
-                      (getenv "GHOST_SHELL_DIR") (file-attributes settings))))
+	   (default-directory (file-name-as-directory ghost-root))
+	   (process-environment (ghost--environment))
+	   (settings (expand-file-name "settings.json" ghost-home))
+	   (key (list ghost-root ghost-home (getenv "GHOST_AGENT") (getenv "GHOST_KB")
+		      (getenv "GHOST_SHELL_DIR") (file-attributes settings))))
       (if (and ghost--selection (equal key ghost--selection-key))
-          (cons key ghost--selection)
-        (let ((selection (ghost--parse (car (process-lines ghost-program "context")))))
-          (unless (alist-get 'runtime selection)
-            (user-error "Upgrade the ghost CLI for workspace support"))
-          (cons key selection))))))
+	  (cons key ghost--selection)
+	(let ((selection (ghost--parse (car (process-lines ghost-program "context")))))
+	  (unless (alist-get 'runtime selection)
+	    (user-error "Upgrade the ghost CLI for workspace support"))
+	  (cons key selection))))))
 
 (defun ghost--resolve ()
-  (cdr (ghost--resolved)))
+  (cdr (ghost--resolve-with-key)))
 
 (defun ghost--select-resolved (resolved)
   (setq ghost--selection-key (car resolved))
@@ -371,7 +371,7 @@ One comes as a watch connects, and after a reset or a compaction.")
 (defun ghost--select ()
   "Follow the source buffer before starting a command."
   (unless (and ghost--selection (derived-mode-p 'ghost-transcript-mode))
-    (ghost--select-resolved (ghost--resolved))))
+    (ghost--select-resolved (ghost--resolve-with-key))))
 
 (defun ghost--selection-label ()
   (let-alist ghost--selection
@@ -385,7 +385,7 @@ One comes as a watch connects, and after a reset or a compaction.")
                      (let ((ghost--draft-selection nil)
                            (ghost--selection (unless (eq symbol 'ghost--pinned)
                                               ghost--selection)))
-                       (ghost--resolved)))))
+		       (ghost--resolve-with-key)))))
     (set symbol value)
     (ghost--select-resolved resolved)
     (message "Ghost: %s" (ghost--selection-label))))
@@ -759,16 +759,16 @@ rest from the watch, which may have ended while the ask was written."
       (process-put proc 'ghost-stderr (string-remove-prefix "ghost: " line))
     (let-alist (ghost--parse line)
       (pcase .type
-        ("error"
-         (process-put proc 'ghost-settled t)
-         (message "ghost: %s" .message))
-        ("settled"
-         (process-put proc 'ghost-settled t)
-         (if (equal .status "done")
-             (unless (memq how '(ask steer)) (funcall how .text))
-           (message "ghost: %s: %s%s" .failure.kind .failure.message
-                    (if (equal .failure.kind "auth")
-                        "; sign in with `ghost login'" ""))))))))
+	("error"
+	 (process-put proc 'ghost-settled t)
+	 (message "ghost: %s" .message))
+	("settled"
+	 (process-put proc 'ghost-settled t)
+	 (if (equal .status "done")
+	     (unless (memq how '(ask steer)) (funcall how .text))
+	   (message "ghost: %s: %s%s" .failure.kind .failure.message
+		    (if (equal .failure.kind "auth")
+			"; sign in with `ghost login'" ""))))))))
 
 (defun ghost--insert-answer (marker text)
   "Insert TEXT at MARKER, in its buffer."
@@ -829,6 +829,7 @@ An error in FN is reported and skips only its line."
                      :null-object nil :false-object nil))
 
 (autoload 'ghost-define-command "ghost-quick" nil nil 'macro)
+(autoload 'ghost--quick-command "ghost-quick")
 (autoload 'ghost-quick-show "ghost-quick" nil t)
 (autoload 'ghost-quick-copy "ghost-quick" nil t)
 (autoload 'ghost-quick-mode "ghost-quick" nil t)
@@ -1036,7 +1037,7 @@ The next watch starts with a snapshot, which draws a new `*ghost*'."
   (ghost--stop-watch)
   (when ghost--partial (set-marker ghost--partial nil))
   (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
-        ghost--last-id nil ghost--session-id nil ghost--turn nil)
+	ghost--last-id nil ghost--session-id nil ghost--turn nil)
   (clrhash ghost--calls))
 
 ;;;###autoload
@@ -1348,7 +1349,7 @@ nothing to show until its remark."
     (pcase .type
       ("snapshot"
        (setq ghost--status .status ghost--running nil
-             ghost--session-id .transcript.session
+	     ghost--session-id .transcript.session
              ghost--turn (and (ghost--working-p) (list (current-time))))
        (ghost--render-snapshot .transcript)
        (run-hook-with-args 'ghost-snapshot-functions .transcript))
