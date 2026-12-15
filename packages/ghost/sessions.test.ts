@@ -20,6 +20,55 @@ import {
 } from './test-support.ts'
 
 describe('state rotation', () => {
+	function answerWithNotes(note: (messages: readonly object[]) => string | undefined) {
+		faux.setResponses(
+			Array.from({ length: 20 }, () => ({ messages }: { messages: readonly object[] }) => {
+				const [system] = messages as { role: string; content?: unknown }[]
+				if (system?.role !== 'system' || !String(system.content).startsWith('You are extracting'))
+					return fauxAssistantMessage('ok')
+				const result = note(messages)
+				return result === undefined
+					? fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'offline' })
+					: fauxAssistantMessage(result)
+			})
+		)
+	}
+
+	it('opens and renews when SQLite cannot report its size', async () => {
+		const state = await openNodeSqliteState(':memory:')
+		const get = state.get.bind(state)
+		state.get = (sql, ...args) => {
+			if (sql === 'PRAGMA page_count') throw new Error('page count unavailable')
+			return get(sql, ...args)
+		}
+		const ghost = await openBounded(state, volume(memStore()), 0)
+		faux.setResponses([fauxAssistantMessage('one'), fauxAssistantMessage('- Asked.')])
+		await ghost.ask('first', { id: 'a' })
+		await ghost.newSession('next')
+		expect(snapshotOf(ghost).transcript.entries).toMatchObject([{ kind: 'reset', handoff: 'next' }])
+	})
+
+	it('recovers every pending reset in order after an outage spans two renewals', async () => {
+		const path = stateFile()
+		const world = volume(memStore())
+		const state = await openNodeSqliteState(path)
+		let offline = true
+		answerWithNotes((messages) => {
+			if (offline) return
+			return JSON.stringify(messages).includes('apples') ? 'apples' : 'pears'
+		})
+		const ghost = await openBounded(state, world, 0)
+		await ghost.ask('apples', { id: 'a' })
+		await ghost.newSession()
+		await ghost.ask('pears', { id: 'b' })
+		await ghost.newSession()
+		await ghost.close()
+		offline = false
+		const reopened = await openOn(path, undefined, world)
+		await vi.waitFor(async () => expect(await dailyOf(world, today())).toBe('apples\n\npears\n'))
+		await reopened.close()
+	})
+
 	it('serves watchers and refuses new observations while startup rotation waits for a note', async () => {
 		const path = stateFile()
 		const world = volume(memStore())
@@ -228,17 +277,7 @@ describe('state rotation', () => {
 		const path = stateFile()
 		const world = volume(memStore())
 		let notesFail = true
-		// Notes fail until told otherwise; every other request is answered 'ok'.
-		faux.setResponses(
-			Array.from({ length: 20 }, () => (context: { messages: readonly object[] }) => {
-				const [system] = context.messages as { role: string; content?: unknown }[]
-				if (system?.role !== 'system' || !String(system.content).startsWith('You are extracting'))
-					return fauxAssistantMessage('ok')
-				return notesFail
-					? fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'down' })
-					: fauxAssistantMessage('- Asked.')
-			})
-		)
+		answerWithNotes(() => (notesFail ? undefined : '- Asked.'))
 		const first = await openOn(path, undefined, world)
 		await first.ask('first', { id: '1' })
 		await first.close()

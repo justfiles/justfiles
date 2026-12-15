@@ -283,16 +283,21 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 	if (model !== undefined)
 		await root.configure({ model, thinkingLevel: deps.settings?.effort ?? 'off' }, context)
 
-	async function latest(maxEntryId: EntryId, kinds: readonly string[]) {
-		if (maxEntryId < 1) return
+	async function* history(ctx: Context, maxEntryId?: EntryId) {
+		if (maxEntryId !== undefined && maxEntryId < 1) return
 		let cursor: Cursor | undefined
 		do {
-			const page = await root.entries({ maxEntryId }, 50, cursor, context)
-			const found = page.items.find((entry) => kinds.includes(entry.kind))
-			if (found) return found
+			const page = await root.entries({ maxEntryId }, 50, cursor, ctx)
+			yield* page.items
 			cursor = page.next
 		} while (cursor)
 	}
+
+	async function latest(maxEntryId: EntryId, kinds: readonly string[]) {
+		for await (const entry of history(context, maxEntryId))
+			if (kinds.includes(entry.kind)) return entry
+	}
+
 	async function observingThrough(id: EntryId) {
 		return (await latest(id, BOUNDARIES))?.kind === OBSERVE
 	}
@@ -380,14 +385,14 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 	// Note work runs one at a time under the ghost's lifetime; `close` cancels and awaits it.
 	// It starts with a reset whose note a process that died first left untaken.
 	const alive = withCancel(context)
-	let noting = noteNewestReset(alive.context).catch(() => {})
+	let noting = notePendingResets(alive.context).catch(() => {})
 	/** Start a new context, with `handoff` as its first message when given, and note the old one. */
 	async function renew(handoff?: string): Promise<void> {
 		await noting
 		await root.reset(handoff, context)
 		// Best effort, as before a compaction: the new session is already open, and a note
 		// that failed is taken again at the next open.
-		noting = noting.then(() => noteNewestReset(alive.context).catch(() => {}))
+		noting = noting.then(() => notePendingResets(alive.context).catch(() => {}))
 		await noting
 		await prompt.preview()
 	}
@@ -404,33 +409,25 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		return day(new Date(began)) < day(new Date())
 	}
 
-	/**
-	 * Note the context the newest reset hid, unless a marker after it says that is done. Waits
-	 * for idle first, since a reset waits for the running turn and is placed after it.
-	 */
-	async function noteNewestReset(context: Context): Promise<void> {
+	async function notePendingResets(context: Context): Promise<void> {
 		await root.waitForIdle(context)
-		let reset: EntryId | undefined
-		let last: EntryId | undefined
-		let cursor: Cursor | undefined
-		do {
-			const page = await root.entries({}, 50, cursor, context)
-			for (const entry of page.items) {
-				if (reset !== undefined) {
-					last = entry.id
-					break
-				}
-				if (entry.kind === NOTED) return
-				if (entry.kind === 'pi.reset') reset = entry.id
-			}
-			cursor = last === undefined ? page.next : undefined
-		} while (cursor !== undefined)
-		if (reset === undefined) return
-		if (last !== undefined) {
-			const { messages } = await root.context(context, { at: last })
-			await notes.append(await notes.take(messages, context.abortSignal))
+		const pending: { reset: EntryId; previous?: EntryId }[] = []
+		let notedThrough: EntryId | undefined
+		for await (const entry of history(context)) {
+			const last = pending.at(-1)
+			if (last && !last.previous) last.previous = entry.id
+			if (entry.kind === NOTED) notedThrough ??= (entry.data as { reset: EntryId }).reset
+			if (notedThrough && entry.id <= notedThrough) break
+			if (entry.kind === 'pi.reset') pending.push({ reset: entry.id })
 		}
-		await root.submit({ type: 'write', entry: { kind: NOTED, data: { reset } } }, context)
+
+		for (const { reset, previous } of pending.reverse()) {
+			if (previous !== undefined) {
+				const { messages } = await root.context(context, { at: previous })
+				await notes.append(await notes.take(messages, context.abortSignal))
+			}
+			await root.submit({ type: 'write', entry: { kind: NOTED, data: { reset } } }, context)
+		}
 	}
 
 	/** Once nothing more is queued, consolidation may run without holding up an answer. */
@@ -455,7 +452,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		waitForIdle: () => root.waitForIdle(alive.context),
 		async retire() {
 			await noting
-			await noteNewestReset(alive.context)
+			await notePendingResets(alive.context)
 			await root.waitForIdle(context)
 			if (!(await mirror.sync())) return
 			const { messages } = await root.context(context)

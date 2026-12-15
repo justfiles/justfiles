@@ -83,6 +83,10 @@ export async function conversation(
 		)
 	}
 
+	async function overLimit() {
+		return (await liveBytes(db).catch(() => 0)) > maxBytes
+	}
+
 	async function rotate() {
 		if (
 			session.snapshot().status.consolidation?.running ||
@@ -105,16 +109,13 @@ export async function conversation(
 		return true
 	}
 
-	if (
-		(await liveBytes(db)) > maxBytes &&
-		(await session.root.entries({}, 1, undefined, context)).items.length
-	)
+	if ((await overLimit()) && (await session.root.entries({}, 1, undefined, context)).items.length)
 		void exclusive(rotate).catch(() => {})
 
 	async function renew(handoff?: string) {
 		await session.waitForIdle()
 		await Promise.allSettled(settling)
-		if ((await liveBytes(db)) > maxBytes && (await rotate()) && handoff === undefined) return
+		if ((await overLimit()) && (await rotate()) && handoff === undefined) return
 		await session.renew(handoff)
 	}
 
