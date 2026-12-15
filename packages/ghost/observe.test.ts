@@ -125,10 +125,11 @@ describe('observations', () => {
 		expect(why).toMatchObject({ status: 'done' })
 		expect(quiet).toEqual({ id: 'o2', status: 'silent' })
 		// The observation sees the ask, the ask sees the observation and the remark, and so on.
-		expect(seen[0]).not.toContain('at most 30 words')
+		expect(seen[0]).not.toContain('30 words')
 		expect(seen[1]).toContain('Do not give me the implementation.')
 		expect(seen[1]).toContain('[Observation: not a message from the user]')
-		expect(seen[1]).toContain('at most 30 words')
+		expect(seen[1]).toContain('around 30 words or fewer')
+		expect(seen[1]).toContain('A little longer is fine')
 		expect(seen[2]).toContain('wc -l a.txt')
 		expect(seen[2]).toContain('Try a file containing just the letter x.')
 		expect(seen[3]).toContain('Why?')
