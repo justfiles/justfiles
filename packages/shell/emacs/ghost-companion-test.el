@@ -1622,6 +1622,17 @@ for it."
         (with-current-buffer other (set-buffer-modified-p nil))
         (kill-buffer other)))))
 
+(ert-deftest ghost-companion-test-dismissal-releases-baselines-held-by-an-unfinished-build ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--type 0 "edit ")
+      (let ((files (ghost-session-files ghost-companion--session))
+	    (saved (ghost-companion--saved)))
+	(should (= (hash-table-count files) 1))
+	(ghost-companion-mode -1)
+	(should saved)
+	(should (hash-table-empty-p files))))))
+
 (ert-deftest ghost-companion-test-rotation-drops-pending-edits-even-without-a-reset-entry ()
   (ghost-companion-test--with
     (with-current-buffer source

@@ -199,14 +199,10 @@ describe('state rotation', () => {
 		expect(ids).toEqual([...new Set(ids)].sort((a, b) => a - b))
 	})
 
-	it('keeps the durable history until the transcript mirror can catch up', async () => {
+	it('keeps unmirrored history and takes notes only once when renewal falls back to reset', async () => {
 		const path = stateFile()
 		const world = volume(memStore())
-		faux.setResponses([
-			fauxAssistantMessage('one'),
-			fauxAssistantMessage('- Asked.'),
-			fauxAssistantMessage('- Asked.')
-		])
+		faux.setResponses([fauxAssistantMessage('one'), fauxAssistantMessage('- Asked.')])
 		const first = await openOn(path, undefined, world)
 		const append = world.appendFile.bind(world)
 		const failure = vi.spyOn(world, 'appendFile').mockImplementation(async (file, data) => {
@@ -218,6 +214,10 @@ describe('state rotation', () => {
 		const second = await openBounded(await openNodeSqliteState(path), world, 0)
 		await second.ask('first', { id: '1' })
 		expect(snapshotOf(second).transcript.entries).toHaveLength(2)
+		expect(faux.state.callCount).toBe(1)
+		await second.newSession()
+		expect(faux.state.callCount).toBe(2)
+		expect(await dailyOf(world, today())).toBe('- Asked.\n')
 		failure.mockRestore()
 		await second.close()
 		const third = await openBounded(await openNodeSqliteState(path), world, 0)

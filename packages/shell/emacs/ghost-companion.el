@@ -239,6 +239,8 @@ A batch in flight stays with the conversation it was sent to."
   (ghost-companion--stop-sources nil))
 
 (defun ghost-companion--forget (since)
+  (when ghost-companion--session
+    (clrhash (ghost-session-files ghost-companion--session)))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
   (setq ghost-companion--timer nil ghost-companion--again nil
 	ghost-companion--pending (make-ghost-pending)

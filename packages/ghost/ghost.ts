@@ -457,6 +457,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			await noting
 			await noteNewestReset(alive.context)
 			await root.waitForIdle(context)
+			if (!(await mirror.sync())) return
 			const { messages } = await root.context(context)
 			await notes.append(await notes.take(messages, alive.context.abortSignal))
 			const from = await consolidationFrom(root, context)
@@ -464,8 +465,6 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 				(tx) => settledRequests(tx, root.id, opts.idsBefore),
 				context
 			)
-			// The mirror takes every entry before the generation goes; the next one's ids follow.
-			if (!(await mirror.sync())) return
 			const newest = (await root.entries({}, 1, undefined, context)).items[0]?.id ?? 0
 			const idsBefore = opts.idsBefore + newest
 			return from === undefined ? { requests, idsBefore } : { from, requests, idsBefore }
