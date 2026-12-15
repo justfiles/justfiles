@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
+import { type FauxResponseFactory, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
 import { createRegistry, Harness } from '@earendil-works/pi-durable'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import { volume } from '@justfiles/fs'
@@ -7,7 +7,7 @@ import { memStore } from '@justfiles/fs/mem'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ghost } from './index.ts'
 import { parseLines } from './mirror.ts'
-import { REQUESTS_KEPT, useGeneration } from './rotation.ts'
+import { currentGeneration, REQUESTS_KEPT, useGeneration } from './rotation.ts'
 import { openNodeSqliteState } from './state/node-sqlite.ts'
 import {
 	dailyOf,
@@ -277,17 +277,67 @@ describe('state rotation', () => {
 		expect(await reopened.ask('second', { id: 'b' })).toEqual(answer)
 	})
 
+	function holdUntilAborted(started: ReturnType<typeof gate>): FauxResponseFactory {
+		return (_, options) =>
+			new Promise((_, reject) => {
+				options?.signal?.addEventListener('abort', () => reject(options.signal?.reason))
+				started.resolve()
+			})
+	}
+
+	it('keeps Pi state when background compaction is still taking notes at shutdown', async () => {
+		const path = stateFile()
+		const ghost = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0, {
+			compaction: {
+				reserveTokens: faux.getModel().contextWindow - 12000,
+				keepRecentTokens: 1,
+				backgroundTokens: 11999
+			}
+		})
+		const started = gate()
+		const hold = holdUntilAborted(started)
+		const ok = fauxAssistantMessage('ok')
+		const respond: FauxResponseFactory = (ctx, ...args) =>
+			String(ctx.messages[0]?.content).startsWith('You are extracting') ? hold(ctx, ...args) : ok
+		faux.setResponses([ok, respond, respond, fauxAssistantMessage('Notes')])
+		await ghost.ask('x'.repeat(2000), { id: 'a' })
+		await ghost.ask('next', { id: 'b' })
+		await started.wait
+		await ghost.newSession()
+		await ghost.close()
+		const db = await openNodeSqliteState(path)
+		expect(await tables(db)).toContain('entries')
+		await db.close()
+	})
+
+	it('rotates after a recovered reset and counts the recovery marker', async () => {
+		const path = stateFile()
+		const state = await openNodeSqliteState(path)
+		const ghost = await openBounded(state, volume(memStore()), 0)
+		const started = gate()
+		faux.setResponses([holdUntilAborted(started), fauxAssistantMessage('Notes')])
+		const ask = ghost.ask('question', { id: 'a' })
+		await started.wait
+		const reset = ghost.newSession()
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(1))
+		await ghost.abort()
+		await Promise.all([ask, reset])
+		const last = await state.get<{ id: number; record: string }>(
+			'SELECT id, record FROM entries ORDER BY id DESC LIMIT 1'
+		)
+		expect.assert(last)
+		expect(JSON.parse(last.record).kind).toBe('ghost.resume')
+		await ghost.close()
+		const db = await openNodeSqliteState(path)
+		expect((await currentGeneration(db)).carried.idsBefore).toBe(last.id)
+		await db.close()
+	})
+
 	it('closes during a reset that resumed a stranded ask', async () => {
 		const ghost = await openOn(':memory:')
 		const { queued } = await strandAsk(ghost)
 		const resumed = gate()
-		faux.setResponses([
-			(_, options) =>
-				new Promise((_, reject) => {
-					options?.signal?.addEventListener('abort', () => reject(options.signal?.reason))
-					resumed.resolve()
-				})
-		])
+		faux.setResponses([holdUntilAborted(resumed)])
 		const renewal = ghost.newSession()
 		await resumed.wait
 		const interrupted = expect(queued).rejects.toThrow()

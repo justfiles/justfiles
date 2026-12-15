@@ -70,6 +70,7 @@ import type {
 
 /** The entry kinds after which entries answer something else: an input, or a reset that ends a run. */
 const BOUNDARIES = [ASK, OBSERVE, 'pi.user', 'pi.reset']
+const RESUME = 'ghost.resume'
 
 const context = BACKGROUND_CONTEXT
 
@@ -448,7 +449,7 @@ async function openOn(
 			context
 		)
 		if (!pending) return
-		await root.submit({ type: 'write', entry: { kind: 'ghost.resume' } }, context)
+		await root.submit({ type: 'write', entry: { kind: RESUME } }, context)
 		await root.waitForIdle(context)
 	}
 
@@ -497,15 +498,17 @@ async function openOn(
 			return
 		const nextDay = await consolidationFrom(root, context)
 		return root.commit(async (tx) => {
-			const head = await tx.latestHeadMarker(root.id)
-			if (head?.kind !== 'pi.reset' || head.model?.length) return
-			if (head.id !== (await tx.latestEntryId(root.id))) return
-			if ((await tx.doc(NoteProgress, root.id)).through !== head.id) return
-			if ((await tx.doc(LiveDoc, root.id)).run || (await tx.doc(InboxDoc, root.id)).items.length)
+			const live = await tx.doc(LiveDoc, root.id)
+			if (live.run || live.compactions?.length || (await tx.doc(InboxDoc, root.id)).items.length)
 				return
-			const session = transcript.sessionId(head.id)
+			const [latest, previous] = (await tx.scanEntries({ conversationId: root.id }, 2)).items
+			if (!latest) return
+			const reset = latest.kind === RESUME ? previous : latest
+			if (reset?.kind !== 'pi.reset' || reset.model?.length) return
+			if ((await tx.doc(NoteProgress, root.id)).through !== reset.id) return
+			const session = transcript.sessionId(reset.id)
 			const requests = await settledRequests(tx, root.id, idsBefore)
-			return { carried: { from: nextDay, idsBefore: idsBefore + head.id, session }, requests }
+			return { carried: { from: nextDay, idsBefore: idsBefore + latest.id, session }, requests }
 		}, context)
 	}
 
