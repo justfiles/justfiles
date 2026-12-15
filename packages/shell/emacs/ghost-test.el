@@ -135,6 +135,7 @@
        (should (eq (get-char-property (point-min) 'face) 'ghost-time))
        (ghost-previous-turn)
        (should (eq (get-char-property (point) 'face) 'ghost-latest-time))
+       (should (get-text-property (1- (point)) 'line-prefix))
        (ghost--event `((type . "entry") (entry . ,second)))
        (let ((live (ghost-test--text)))
 	 (should (string-match-p "One\\.\n\n[0-9:]+ ◆ ghost › Two\\.\n\\'" live))
@@ -142,11 +143,25 @@
 	 (should (equal live (ghost-test--text))))
        (goto-char (point-min))
        (ghost-next-turn)
+       (let ((rule (get-text-property (1- (point)) 'line-prefix)))
+	 (should (eq (get-text-property 0 'face rule) 'ghost-reply-rule)))
        (should (eq (get-char-property (point) 'face) 'ghost-latest-time))
        (should-not (eq (get-char-property (+ (point) 5) 'face) 'ghost-latest-time))
        (ghost-previous-turn)
        (should (eq (get-char-property (point) 'face) 'ghost-time))
        (should (equal ghost--last-answer "Two."))))))
+
+(ert-deftest ghost-test-ask-before-a-streaming-reply-removes-the-rule ()
+  (ghost-test--with-transcript
+   (ghost--event (ghost-test--snapshot
+		  (ghost-test--entry :id 1 :kind "assistant" :text "One.")))
+   (ghost--event '((type . "text") (delta . "Two")))
+   (ghost--event '((type . "entry")
+		   (entry (id . 2) (kind . "user") (text . "More?") (askId . "a"))))
+   (with-current-buffer "*ghost*"
+     (should-not (text-property-not-all (point-min) (point-max) 'line-prefix nil))
+     (should (string-match-p "you › More\\?\n[0-9:]+ .*ghost › Two\\'" (ghost-test--text)))
+     (should (eq (get-char-property ghost--partial 'face) 'ghost-latest-time)))))
 
 (ert-deftest ghost-test-streams-an-answer-and-replaces-it-with-the-entry ()
   (ghost-test--with-transcript

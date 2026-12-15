@@ -185,6 +185,9 @@ do compact and banner.  Restart the watch to reload the files."
 (defface ghost-rule '((t :inherit shadow :strike-through t))
   "The rule where the session changed.")
 
+(defface ghost-reply-rule '((t :inherit vertical-border :strike-through t))
+  "The thin rule between consecutive replies.")
+
 (defface ghost-busy '((t :inherit warning))
   "The mode-line lighter while the ghost is busy.")
 
@@ -1548,6 +1551,9 @@ The entries `ghost-clear' hid are left out, under a line that says so."
     (goto-char (or ghost--partial (point-max)))
     (pcase .kind
       ("user"
+       ;; A new ask can come between two replies while the second streams.
+       (when (and ghost--partial (get-text-property (point) 'line-prefix))
+	 (delete-char 1))
        (unless (bobp) (insert "\n"))
        (ghost--ask-entry .at (not .askId) .text .context)
        (setq ghost--answering (and .askId t)))
@@ -1580,9 +1586,12 @@ The entries `ghost-clear' hid are left out, under a line that says so."
   (insert delta))
 
 (defun ghost--answer-label (at)
-  "Start an answer at AT, leaving a blank line between consecutive replies."
+  "Start an answer at AT, drawing a rule between consecutive replies."
   (when (and (not (bobp)) (get-text-property (1- (point)) 'ghost-answer-end))
-    (insert "\n"))
+    ;; Stretch with the window and leave only a blank line in copied text.
+    (insert (propertize "\n" 'line-prefix
+			(propertize " " 'face 'ghost-reply-rule
+				    'display '(space :align-to (- right 1))))))
   (ghost--label at (ghost--name) (not ghost--answering)))
 
 (defun ghost--label (at who mark)
