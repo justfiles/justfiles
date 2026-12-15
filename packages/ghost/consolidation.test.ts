@@ -266,12 +266,12 @@ describe('daily consolidation', () => {
 		})
 		await first.close()
 
-		// Two megabytes that make the open rotate.
 		const state = await openNodeSqliteState(path)
 		await state.exec('CREATE TABLE ballast (bytes BLOB)')
 		await state.run('INSERT INTO ballast VALUES (zeroblob(2097152))')
 		const ghost = await openBounded(state, world, 1024 * 1024)
-		await vi.waitFor(async () => expect(await tables(state)).not.toContain('ballast'))
+		await ghost.newSession()
+		expect(await tables(state)).not.toContain('ballast')
 		await put(world, '/.ghost/daily/2026-10-20.test.md', '- B.')
 		day('2026-10-21')
 		await ghost.ask('hi', { id: '2' })

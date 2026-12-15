@@ -167,15 +167,16 @@ inputs, tool work and answers there so a restart can resume a turn and a
 retry can recover the outcome of the same request.
 
 Pi compacts the model context as it fills. The daily boundary and
-`ghost new` start a fresh session. Both operations leave older entries in
-SQLite. Ghost checks the size of live SQLite pages at startup and when
-starting a new session. Above 64 MiB it can rotate to fresh Pi tables.
-An active turn can exceed the limit until the next check.
+`ghost new` start a fresh session. Neither operation frees old SQLite
+entries. Reopening a conversation resumes it even above 64 MiB.
 
-Rotation waits for the transcript mirror and notes to be saved. It carries
-forward the consolidation date, the transcript numbering and the outcomes
-of the latest 50 asks and 50 observations. The session ID in each watch
-snapshot changes on reset or rotation and survives context compaction.
+After a reset without a handoff, Ghost can move to fresh Pi tables if
+live SQLite pages exceed 64 MiB. The notes and transcript must be saved
+first. If that fails, or the new session already has a handoff, cleanup
+waits for a later reset. The switch keeps the session ID, consolidation
+date, transcript numbering and outcomes of the latest 50 asks and 50
+observations. A watcher sees one session change per reset. Compaction
+and storage cleanup leave that identity alone.
 
 ## Workspace and shell
 

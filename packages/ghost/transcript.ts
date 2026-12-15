@@ -77,7 +77,7 @@ export function createTranscript(
 	initial: Loaded,
 	view: ConversationView,
 	loadAt: (at: EntryId) => Promise<Loaded>,
-	generation = 0
+	{ generation = 0, session: initialSession }: { generation?: number; session?: string } = {}
 ) {
 	let reset = initial.reset ?? 0
 	let records = [...initial.records]
@@ -101,9 +101,13 @@ export function createTranscript(
 		return [{ type: 'status', status }]
 	}
 
+	function sessionId(reset: number) {
+		return !reset && initialSession ? initialSession : `${generation}/${reset}`
+	}
+
 	function current(): Extract<TranscriptEvent, { type: 'snapshot' }> {
 		const { entries } = fold(records, seed)
-		const session = `${generation}/${reset}`
+		const session = sessionId(reset)
 		return {
 			type: 'snapshot',
 			transcript: partial === undefined ? { session, entries } : { session, entries, partial },
@@ -194,7 +198,7 @@ export function createTranscript(
 		return [{ type: 'status', status }]
 	}
 
-	return { current, apply, consolidating, measured }
+	return { current, apply, consolidating, measured, sessionId }
 }
 
 function streamingText(live?: LiveState) {

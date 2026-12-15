@@ -43,7 +43,7 @@ import {
 	staySilent
 } from './observe.ts'
 import { layout } from './paths.ts'
-import { prefixOf, stageRequests } from './rotation.ts'
+import { type Carried, prefixOf } from './rotation.ts'
 import { ghostSections } from './sections.ts'
 import { DEFAULT_TIMEZONE, sessionDay } from './timezone.ts'
 import { ASK, createTranscript, type Loaded, OBSERVE } from './transcript.ts'
@@ -91,9 +91,9 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 			throw new Error(`dayBoundary is an hour from 0 to 23, or false, not ${boundary}`)
 		return await conversation(deps, maxBytes, (generation, carried, emit) =>
 			openOn(deps, {
+				...carried,
 				state: unclosable(deps.state),
 				generation,
-				from: carried.from,
 				idsBefore: carried.idsBefore ?? 0,
 				emit
 			})
@@ -117,10 +117,9 @@ function unclosable(db: StateDatabase): StateDatabase {
 	}
 }
 
-interface GenerationOptions {
+interface GenerationOptions extends Carried {
 	state: StateDatabase
 	generation: number
-	from?: string
 	idsBefore: number
 	emit(event: TranscriptEvent): void
 }
@@ -343,7 +342,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			head?.kind === 'pi.reset' ? head.id : head && (await latest(head.id, ['pi.reset']))?.id
 		return { records, observing, reset }
 	}
-	const transcript = createTranscript(await loadAt(), stream.value, loadAt, opts.generation)
+	const transcript = createTranscript(await loadAt(), stream.value, loadAt, opts)
 	let busy = transcript.current().status.busy
 	const emit = (events: TranscriptEvent[]) => events.forEach(opts.emit)
 	report = (usage) => emit(transcript.measured(usage))
@@ -374,19 +373,16 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 	harness.resume()
 	void mirror.sync()
 
-	// Note work runs one at a time under the ghost's lifetime; `close` cancels and awaits it.
-	// It starts with a reset whose note a process that died first left untaken.
 	const alive = withCancel(context)
-	let noting = notePendingResets(alive.context).catch(() => {})
-	/** Start a new context, with `handoff` as its first message when given, and note the old one. */
-	async function renew(handoff?: string): Promise<void> {
+	let noting = notePendingResets(alive.context).catch(() => undefined)
+
+	async function renew(handoff?: string) {
 		await noting
 		await root.reset(handoff, context)
-		// Best effort, as before a compaction: the new session is already open, and a note
-		// that failed is taken again at the next open.
-		noting = noting.then(() => notePendingResets(alive.context).catch(() => {}))
-		await noting
+		noting = notePendingResets(alive.context).catch(() => undefined)
+		const reset = await noting
 		await prompt.preview()
+		return reset
 	}
 
 	/** Start a new session when the context began on an earlier day than the one now. */
@@ -401,7 +397,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		return day(new Date(began)) < day(new Date())
 	}
 
-	async function notePendingResets(context: Context): Promise<void> {
+	async function notePendingResets(context: Context) {
 		await root.waitForIdle(context)
 		const pending: { reset: EntryId; previous?: EntryId }[] = []
 		let notedThrough: EntryId | undefined
@@ -413,13 +409,14 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			if (entry.kind === 'pi.reset') pending.push({ reset: entry.id })
 		}
 
-		for (const { reset, previous } of pending.reverse()) {
+		for (const { reset, previous } of pending.toReversed()) {
 			if (previous !== undefined) {
 				const { messages } = await root.context(context, { at: previous })
 				await notes.append(await notes.take(messages, context.abortSignal))
 			}
 			await root.submit({ type: 'write', entry: { kind: NOTED, data: { reset } } }, context)
 		}
+		return pending[0]?.reset
 	}
 
 	/** Once nothing more is queued, consolidation may run without holding up an answer. */
@@ -442,10 +439,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		snapshot: transcript.current,
 		cancel: alive.cancel,
 		waitForIdle: () => root.waitForIdle(alive.context),
-		async retire() {
-			await noting
-			await notePendingResets(alive.context)
-			await root.waitForIdle(context)
+		async checkpoint(reset: EntryId) {
 			if (!(await mirror.sync())) return
 			const from = await consolidationFrom(root, context)
 			const requests = await root.commit(
@@ -454,10 +448,8 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			)
 			const newest = (await root.entries({}, 1, undefined, context)).items[0]?.id ?? 0
 			const idsBefore = opts.idsBefore + newest
-			await stageRequests(opts.state, requests)
-			const { messages } = await root.context(context)
-			await notes.append(await notes.take(messages, alive.context.abortSignal))
-			return { from, idsBefore }
+			const session = transcript.sessionId(reset)
+			return { carried: { from, idsBefore, session }, requests }
 		},
 		async close() {
 			alive.cancel()

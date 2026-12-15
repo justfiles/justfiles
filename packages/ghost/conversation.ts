@@ -51,6 +51,7 @@ export async function conversation(
 	let { generation, carried } = await currentGeneration(db)
 	await dropOtherGenerations(db, generation)
 	let session = await start(generation, carried, emit)
+	let switching = false
 	let closed = false
 	let failed: unknown
 	let admissions = Promise.resolve()
@@ -83,24 +84,24 @@ export async function conversation(
 		)
 	}
 
-	async function overLimit() {
-		return (await liveBytes(db).catch(() => 0)) > maxBytes
-	}
+	async function renew(handoff?: string) {
+		await session.waitForIdle()
+		await Promise.allSettled(settling)
+		const reset = await session.renew(handoff)
+		if (!reset || handoff !== undefined || session.snapshot().status.consolidation?.running) return
 
-	async function rotate() {
-		if (
-			session.snapshot().status.consolidation?.running ||
-			(await session.root.commit(occupied, context))
-		)
-			return false
-		let next: Carried | undefined
+		let next: Carried
 		try {
-			next = await session.retire()
-			if (!next || closed) return false
-			await useGeneration(db, generation + 1, next)
+			if ((await liveBytes(db)) <= maxBytes) return
+			const saved = await session.checkpoint(reset)
+			if (!saved || closed) return
+			next = saved.carried
+			await useGeneration(db, generation + 1, next, saved.requests)
 		} catch {
-			return false
+			return
 		}
+
+		switching = true
 		generation++
 		try {
 			await session.close()
@@ -109,19 +110,16 @@ export async function conversation(
 		} catch (error) {
 			failed = error
 			throw error
+		} finally {
+			switching = false
 		}
 		emit(session.snapshot())
-		return true
 	}
 
-	if ((await overLimit()) && (await session.root.entries({}, 1, undefined, context)).items.length)
-		void exclusive(rotate).catch(() => {})
-
-	async function renew(handoff?: string) {
-		await session.waitForIdle()
-		await Promise.allSettled(settling)
-		if ((await overLimit()) && (await rotate()) && handoff === undefined) return
-		await session.renew(handoff)
+	async function recalled(id: string, kind: string) {
+		const retired = await recalledRequest(db, id)
+		if (retired && retired.kind !== kind) throw named(id, kind)
+		return retired?.outcome
 	}
 
 	async function admit(draft: Input) {
@@ -129,11 +127,8 @@ export async function conversation(
 			requestId: id,
 			entry: { kind }
 		} = draft
-		const retired = await recalledRequest(db, id)
-		if (retired) {
-			if (retired.kind !== kind) throw named(id, kind)
-			return { outcome: Promise.resolve(retired.outcome) }
-		}
+		const retired = await recalled(id, kind)
+		if (retired) return { outcome: Promise.resolve(retired) }
 		const root = session.root
 		const { known, busy } = await root.commit(async (tx) => {
 			const known = await requested(tx, root.id, id)
@@ -185,8 +180,8 @@ export async function conversation(
 		}
 		if (pending && kind === OBSERVE) {
 			const { root } = session
-			const known = await root.commit((tx) => requested(tx, root.id, id), context)
-			if (!known && !(await recalledRequest(db, id))) return { id, status: 'busy' }
+			if (switching || !(await root.commit((tx) => requested(tx, root.id, id), context)))
+				return (await recalled(id, kind)) ?? { id, status: 'busy' }
 		}
 		const outcome = exclusive(() => admit(draft)).then(
 			(result) => result?.outcome ?? { id, status: 'busy' as const }
@@ -228,7 +223,9 @@ export async function conversation(
 				whenBusy: 'reject'
 			})
 		},
-		abort: () => session.root.abort(context),
+		abort: async () => {
+			if (!switching) await session.root.abort(context)
+		},
 		newSession: (handoff) => exclusive(() => renew(handoff)),
 		watch(listener) {
 			listener(session.snapshot())

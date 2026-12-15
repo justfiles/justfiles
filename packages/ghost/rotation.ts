@@ -23,6 +23,7 @@ export function prefixOf(generation: number): string | undefined {
  * and the entry ids used so far, so the transcript mirror's ids keep rising.
  */
 export interface Carried {
+	session?: string
 	from?: string
 	idsBefore?: number
 }
@@ -36,22 +37,6 @@ export interface Request {
 	kind: string
 	outcome: Settled | Observed
 	seq: number
-}
-
-export async function stageRequests(
-	db: StateDatabase,
-	requests: readonly Request[]
-): Promise<void> {
-	await db.transaction(async (tx) => {
-		for (const { id, kind, outcome, seq } of requests)
-			await tx.run(
-				`INSERT OR IGNORE INTO ${REQUESTS} (id, kind, outcome, seq) VALUES (?, ?, ?, ?)`,
-				id,
-				kind,
-				JSON.stringify(outcome),
-				seq
-			)
-	})
 }
 
 /** How the retired request `id` settled, and its kind; undefined when the ledger has none. */
@@ -88,8 +73,7 @@ export async function currentGeneration(
 			...Object.entries(asked ?? {}).map(([id, outcome]) => ({ id, kind: ASK, outcome })),
 			...Object.entries(observed ?? {}).map(([id, outcome]) => ({ id, kind: OBSERVE, outcome }))
 		].map((request) => ({ ...request, seq: 0 }))
-		await stageRequests(db, requests)
-		await useGeneration(db, generation, carried, requests.length)
+		await useGeneration(db, generation, carried, requests, requests.length)
 	}
 	return { generation, carried }
 }
@@ -104,9 +88,18 @@ export async function useGeneration(
 	db: StateDatabase,
 	generation: number,
 	carried: Carried,
+	requests: readonly Request[],
 	keep = REQUESTS_KEPT
 ): Promise<void> {
 	await db.transaction(async (tx) => {
+		for (const { id, kind, outcome, seq } of requests)
+			await tx.run(
+				`INSERT OR IGNORE INTO ${REQUESTS} (id, kind, outcome, seq) VALUES (?, ?, ?, ?)`,
+				id,
+				kind,
+				JSON.stringify(outcome),
+				seq
+			)
 		await tx.run(
 			`INSERT INTO ${META} (singleton, generation, carried) VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET generation = excluded.generation, carried = excluded.carried`,
 			generation,
