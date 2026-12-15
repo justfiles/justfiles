@@ -652,10 +652,12 @@ for it."
 
 (ert-deftest ghost-companion-test-is-dismissed-before-a-new-watch-starts ()
   (ghost-companion-test--with
+    (should (string-prefix-p "●" (ghost--companion-indicator)))
     (cl-letf (((symbol-function 'ghost--visible-p) (lambda () t))
               ((symbol-function 'ghost--ensure-watch) (lambda () (error "No watch"))))
       (should-error (ghost--activate (cons '(agent . "bob") ghost--selection))))
     (should-not ghost-companion-mode)
+    (should (string-prefix-p "○" (ghost--companion-indicator)))
     (with-current-buffer source
       (should-error (ghost-companion-look) :type 'user-error))
     (should-not ghost-companion--process)))

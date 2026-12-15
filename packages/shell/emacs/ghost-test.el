@@ -120,6 +120,34 @@
      (ghost-toggle-call)
      (should-not (string-match-p "```" (ghost-test--text))))))
 
+(ert-deftest ghost-test-separates-replies-and-highlights-only-the-latest-time ()
+  (ghost-test--with-transcript
+   (let ((first (ghost-test--entry :id 1 :kind "assistant" :text "One."
+				   :at "2026-12-15T03:00:00Z"))
+	 (second (ghost-test--entry :id 2 :kind "assistant" :text "Two."
+				    :at "2026-12-15T03:01:00Z")))
+     (ghost--event (ghost-test--snapshot first))
+     (with-current-buffer "*ghost*"
+       (should (eq (get-char-property (point-min) 'face) 'ghost-latest-time))
+       (ghost--event '((type . "text") (delta . "Tw")))
+       (ghost--event '((type . "text") (delta . "o")))
+       (should (string-match-p "One\\.\n\n[0-9:]+ ◆ ghost › Two\\'" (ghost-test--text)))
+       (should (eq (get-char-property (point-min) 'face) 'ghost-time))
+       (ghost-previous-turn)
+       (should (eq (get-char-property (point) 'face) 'ghost-latest-time))
+       (ghost--event `((type . "entry") (entry . ,second)))
+       (let ((live (ghost-test--text)))
+	 (should (string-match-p "One\\.\n\n[0-9:]+ ◆ ghost › Two\\.\n\\'" live))
+	 (ghost--event (ghost-test--snapshot first second))
+	 (should (equal live (ghost-test--text))))
+       (goto-char (point-min))
+       (ghost-next-turn)
+       (should (eq (get-char-property (point) 'face) 'ghost-latest-time))
+       (should-not (eq (get-char-property (+ (point) 5) 'face) 'ghost-latest-time))
+       (ghost-previous-turn)
+       (should (eq (get-char-property (point) 'face) 'ghost-time))
+       (should (equal ghost--last-answer "Two."))))))
+
 (ert-deftest ghost-test-streams-an-answer-and-replaces-it-with-the-entry ()
   (ghost-test--with-transcript
    (ghost--event (ghost-test--snapshot
@@ -132,6 +160,8 @@
                    (entry . ,(ghost-test--entry :id 2 :kind "user"
                                                 :text "And?" :askId "b"))))
    (should (string-match-p "you › And\\?\n.*ghost › Hello\\'" (ghost-test--text)))
+   (with-current-buffer "*ghost*"
+     (should (eq (get-char-property ghost--partial 'face) 'ghost-latest-time)))
    (ghost--event `((type . "entry")
                    (entry . ,(ghost-test--entry :id 3 :kind "assistant"
                                                 :text "Hello there."
@@ -764,6 +794,17 @@
 			(format-time-string "%d %b %Y" (encode-time (iso8601-parse at)))))
 	 (ghost--skip (ghost-test--entry :id 2 :kind "reset"))
 	 (should-not ghost--reply-date))))))
+
+(ert-deftest ghost-test-companion-fits-beside-transcript-activity ()
+  (ghost-test--with-transcript
+   (let ((ghost--activity (cons (make-string 80 ?x) (current-time))))
+     (dolist (width '(32 40 58))
+       (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) width)))
+	 (let ((indicator (ghost--companion-indicator)))
+	   (should (string-prefix-p "○" indicator))
+	   (should (string-match-p "Companion off" (get-text-property 0 'help-echo indicator)))
+	   (should (<= (string-width (concat "  " (ghost--mode-line) " " indicator "  Bottom  "))
+		       width))))))))
 
 (ert-deftest ghost-test-transcript-mode-line-follows-activity ()
   (ghost-test--with-transcript

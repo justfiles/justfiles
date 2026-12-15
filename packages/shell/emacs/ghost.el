@@ -40,7 +40,8 @@
 ;;             (magit-get-current-branch)))
 ;;
 ;; `*ghost*' draws the context dimmed under the ask, the region folded:
-;; TAB unfolds it.
+;; TAB unfolds it.  The highlighted time marks the newest message.
+;; The mode line shows whether the companion is on.
 ;;
 ;; With `ghost-render-markdown', answers are drawn from their Markdown: the
 ;; CLI turns it into HTML, and shr draws that.
@@ -69,6 +70,7 @@
 (require 'ghost-sprite)
 (require 'subr-x)
 (require 'svg)
+(require 'text-property-search)
 
 (defgroup ghost nil
   "The ghost, through its CLI."
@@ -168,6 +170,9 @@ do compact and banner.  Restart the watch to reload the files."
 (defface ghost-label '((t :inherit font-lock-function-name-face :weight bold))
   "The `ghost ›' label.")
 
+(defface ghost-latest-time '((t :inherit ghost-label :inverse-video t))
+  "The time of the newest message in the transcript.")
+
 (defface ghost-mark '((t :inherit warning))
   "The mark on an entry that is not an answer to an ask.")
 
@@ -227,6 +232,9 @@ do compact and banner.  Restart the watch to reload the files."
 
 (defvar-local ghost--reply-date nil
   "Local date of the last reply in the current session.")
+
+(defvar-local ghost--latest-time nil
+  "Overlay highlighting the newest visible message's timestamp.")
 
 (defvar ghost--prompting nil
   "The frame where Ghost is reading an ask, or nil.")
@@ -1038,7 +1046,7 @@ ghost keeps it in its context.
   (ghost--setup-header ghost-avatar)
   (setq-local mode-line-format
 	      '("  " (:eval (string-replace "%" "%%" (ghost--mode-line)))
-		mode-line-format-right-align "  %p  "))
+		mode-line-format-right-align (:eval (ghost--companion-indicator)) "  %p  "))
   (add-hook 'kill-buffer-hook #'ghost--killed nil t)
   (visual-line-mode 1))
 
@@ -1093,18 +1101,35 @@ The window stays through `delete-other-windows', as a sidebar does."
         (ghost--follow (list window))))
     (ghost--seen)))
 
+(defun ghost--companion-indicator ()
+  "Show whether the optional companion is summoned, even while busy."
+  (let* ((width (window-body-width))
+	 (on (bound-and-true-p ghost-companion-mode))
+	 (label (if on "Companion on" "Companion off")))
+    (propertize (concat (if on "●" "○")
+			(cond ((>= width 45) (concat " " label))
+			      ((>= width 40) " Companion")))
+		'face (if on 'success 'shadow)
+		'help-echo (concat label " (M-x ghost-companion-mode)"))))
+
 (defun ghost--mode-line ()
   "Hints for the current transcript action, or progress while busy."
-  (cond
-   ((eq ghost--prompting (selected-frame)) "RET Send    C-g Cancel")
-   (ghost--activity
-    (let ((label (car ghost--activity)))
-      (propertize (format "%s · %s" (if (eq label 'writing) "Writing" label)
-			  (ghost--duration (cdr ghost--activity)))
-		  'face 'ghost-busy)))
-   ((< (window-body-width) 40) "RET Ask    y Copy")
-   ((< (or (window-end) (point-max)) (point-max)) "n Next    p Previous    y Copy")
-   (t "RET Ask    y Copy    TAB Toggle")))
+  ;; Reserve the margins, a gap and the longest position string (Bottom).
+  (let ((room (max 1 (- (window-body-width) 13 (string-width (ghost--companion-indicator))))))
+    (truncate-string-to-width
+     (cond
+      ((eq ghost--prompting (selected-frame))
+       (if (< room 22) "RET Send  C-g" "RET Send    C-g Cancel"))
+      (ghost--activity
+       (let ((label (car ghost--activity)))
+	 (propertize (format "%s · %s" (if (eq label 'writing) "Writing" label)
+			     (ghost--duration (cdr ghost--activity)))
+		     'face 'ghost-busy)))
+      ((< room 15) "RET Ask")
+      ((< room 30) "RET Ask  y Copy")
+      ((< (or (window-end) (point-max)) (point-max)) "n Next    p Previous    y Copy")
+      (t "RET Ask   y Copy   TAB Toggle"))
+     room nil nil "…")))
 
 (defun ghost--setup-header (style)
   "Install the transcript header for avatar STYLE."
@@ -1408,7 +1433,7 @@ nothing to show until its remark."
          (setf (alist-get .entry.callId ghost--running nil t #'equal) nil))
        (ghost--write (lambda () (ghost--entry .entry)))
        (ghost--arrived .entry))
-      ("text" (ghost--write (lambda () (ghost--delta .delta))))
+      ("text" (ghost--write (lambda () (ghost--delta .delta)) ghost--partial))
       ("tool" (push (cons .callId .name) ghost--running))
       ("status"
        (ghost--set-status .status)
@@ -1443,15 +1468,29 @@ nothing to show until its remark."
         (run-hook-with-args 'ghost-notify-functions entry)))
     (ghost--arm-idle)))
 
-(defun ghost--write (fn)
-  "Call FN in `*ghost*', writable; windows that showed its end follow it."
+(defun ghost--write (fn &optional continuation)
+  "Call FN in `*ghost*', writable; windows that showed its end follow it.
+A CONTINUATION appends text to an already highlighted streaming reply."
   (with-current-buffer (ghost--buffer)
     (let ((inhibit-read-only t)
           (follow (= (point) (point-max)))
           (windows (ghost--followers)))
-      (save-excursion (funcall fn))
+      (save-excursion
+	(funcall fn)
+	(unless continuation (ghost--highlight-latest)))
       (when follow (goto-char (point-max)))
       (ghost--follow windows))))
+
+(defun ghost--highlight-latest ()
+  "Highlight just the last label's time, leaving the message faces alone."
+  (goto-char (point-max))
+  (if (text-property-search-backward 'ghost-turn)
+      (progn
+	(unless ghost--latest-time
+	  (setq ghost--latest-time (make-overlay (point) (point)))
+	  (overlay-put ghost--latest-time 'face 'ghost-latest-time))
+	(move-overlay ghost--latest-time (point) (next-single-property-change (point) 'face)))
+    (when ghost--latest-time (delete-overlay ghost--latest-time))))
 
 (defun ghost--followers ()
   "The windows of `*ghost*' that show its end, which follow what comes in.
@@ -1514,8 +1553,9 @@ The entries `ghost-clear' hid are left out, under a line that says so."
        (setq ghost--answering (and .askId t)))
       ("assistant"
        (unless (string-empty-p .text)
-         (ghost--label .at (ghost--name) (not ghost--answering))
+	 (ghost--answer-label .at)
          (ghost--text .text .html)
+	 (put-text-property (1- (point)) (point) 'ghost-answer-end t)
 	 (ghost--remember-answer .text .at))
        (when .error
          (insert (propertize (format "  %s\n" .error) 'face 'ghost-error)))
@@ -1534,10 +1574,16 @@ The entries `ghost-clear' hid are left out, under a line that says so."
   (goto-char (point-max))
   (unless ghost--partial
     (let ((start (point)))
-      (ghost--label nil (ghost--name) (not ghost--answering))
+      (ghost--answer-label nil)
       ;; Entries that come in meanwhile go before it: the marker moves past.
       (setq ghost--partial (copy-marker start t))))
   (insert delta))
+
+(defun ghost--answer-label (at)
+  "Start an answer at AT, leaving a blank line between consecutive replies."
+  (when (and (not (bobp)) (get-text-property (1- (point)) 'ghost-answer-end))
+    (insert "\n"))
+  (ghost--label at (ghost--name) (not ghost--answering)))
 
 (defun ghost--label (at who mark)
   "Insert the time AT and the label of WHO, with the MARK of an unasked entry."
