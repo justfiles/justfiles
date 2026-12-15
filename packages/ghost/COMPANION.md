@@ -134,7 +134,9 @@ the run may call `read_source` with a `path` and an optional first `line`.
 
 ## A remark or silence
 
-A **remark** is one brief, ordinary assistant answer. Prefer a small
+A **remark** reads like a chat message. The observation prompt asks for one
+point in one or two short sentences, at most 30 words total, without headings,
+lists or code blocks. Direct questions can get a full explanation. Prefer a small
 experiment, an overlooked detail, or specific encouragement. Let people
 finish their thought and discover mistakes. An occasional joke is welcome;
 don't demand one. In a by-hand lesson, leave the implementation to the
