@@ -48,9 +48,13 @@ export async function conversation(
 		}
 	}
 
+	async function openGeneration(generation: number, carried: Carried) {
+		await dropOtherGenerations(db, generation).catch(() => {})
+		return start(generation, carried, emit)
+	}
+
 	let { generation, carried } = await currentGeneration(db)
-	await dropOtherGenerations(db, generation)
-	let session = await start(generation, carried, emit)
+	let session = await openGeneration(generation, carried)
 	let switching = false
 	let closed = false
 	let failed: unknown
@@ -105,8 +109,7 @@ export async function conversation(
 		generation++
 		try {
 			await session.close()
-			await dropOtherGenerations(db, generation)
-			session = await start(generation, next, emit)
+			session = await openGeneration(generation, next)
 		} catch (error) {
 			failed = error
 			throw error

@@ -1,4 +1,5 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
+import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import { volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -66,6 +67,25 @@ describe('state rotation', () => {
 		expect(await ghost.ask('first', { id: 'a' })).toEqual(first)
 		expect(faux.state.callCount).toBe(2)
 		expect(await state.all('SELECT id FROM ghost_requests')).toEqual([])
+	})
+
+	it.each([
+		'DROP TABLE',
+		'VACUUM'
+	])('keeps answering when reclamation fails at %s', async (statement) => {
+		const state = await openNodeSqliteState(':memory:')
+		const ghost = await openBounded(state, volume(memStore()), 0)
+		const exec = state.exec.bind(state)
+		state.exec = async (sql) => {
+			if (sql.startsWith(statement)) throw new Error('cannot reclaim space')
+			return exec(sql)
+		}
+		faux.setResponses(['one', 'notes', 'two'].map((s) => fauxAssistantMessage(s)))
+		const first = await ghost.ask('first', { id: 'a' })
+		await ghost.newSession()
+		expect(await tables(state)).toContain('g1_entries')
+		expect(await ghost.ask('first', { id: 'a' })).toEqual(first)
+		expect(await ghost.ask('second', { id: 'b' })).toMatchObject({ text: 'two' })
 	})
 
 	it('keeps the previous retry window until a rotation succeeds', async () => {
@@ -548,14 +568,40 @@ describe('a new session each day', () => {
 		expect(await dailyOf(world, '2026-10-20')).toBe('- The secret is 42.\n')
 	})
 
-	it('resets after a compaction that crossed the boundary and kept the old history', async () => {
-		const ghost = await openOn(':memory:', undefined, undefined, {
+	function withCompaction(keepRecentTokens: number, path = ':memory:') {
+		return openOn(path, undefined, undefined, {
 			compaction: {
 				reserveTokens: faux.getModel().contextWindow - 500,
-				keepRecentTokens: 120,
+				keepRecentTokens,
 				backgroundTokens: 0
 			}
 		})
+	}
+
+	it('recovers the session ID through Pi head markers when reopening a compacted session', async () => {
+		const path = stateFile()
+		const ghost = await withCompaction(1, path)
+		await ghost.newSession()
+		const session = snapshotOf(ghost).transcript.session
+		faux.setResponses(Array.from({ length: 12 }, () => () => fauxAssistantMessage('ok')))
+		await ghost.ask('x'.repeat(2000), { id: 'a' })
+		await ghost.ask('next', { id: 'b' })
+		const [head] = snapshotOf(ghost).transcript.entries
+		if (head?.kind !== 'compaction') throw new Error('expected a compacted context')
+		await ghost.close()
+		const lookup = vi.spyOn(SqliteStorage.prototype, 'findLatestHeadMarker')
+		try {
+			const reopened = await openOn(path)
+			expect(snapshotOf(reopened).transcript.session).toBe(session)
+			await reopened.close()
+			expect(lookup).toHaveBeenCalledWith(expect.anything(), head.id - 1, expect.anything())
+		} finally {
+			lookup.mockRestore()
+		}
+	})
+
+	it('resets after a compaction that crossed the boundary and kept the old history', async () => {
+		const ghost = await withCompaction(120)
 		// Answers, notes and summaries alike, each timed when asked for; only the kinds and
 		// times of the entries matter here.
 		faux.setResponses(Array.from({ length: 12 }, () => () => fauxAssistantMessage('ok')))

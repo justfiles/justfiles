@@ -7,6 +7,7 @@ import {
 	defineExtension,
 	defineTool,
 	type EntryId,
+	type EntryRecord,
 	Harness,
 	hook,
 	LiveDoc,
@@ -258,8 +259,9 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			tasks: [consolidation]
 		})
 	)
+	const storage = await SqliteStorage.open(opts.state, { prefix: prefixOf(opts.generation) })
 	const harness = await Harness.open(
-		await SqliteStorage.open(opts.state, { prefix: prefixOf(opts.generation) }),
+		storage,
 		{
 			models: deps.models,
 			registry,
@@ -284,13 +286,16 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		} while (cursor)
 	}
 
-	async function latest(maxEntryId: EntryId, kinds: readonly string[]) {
-		for await (const entry of history(context, maxEntryId))
-			if (kinds.includes(entry.kind)) return entry
+	async function observingThrough(id: EntryId) {
+		for await (const entry of history(context, id))
+			if (BOUNDARIES.includes(entry.kind)) return entry.kind === OBSERVE
+		return false
 	}
 
-	async function observingThrough(id: EntryId) {
-		return (await latest(id, BOUNDARIES))?.kind === OBSERVE
+	async function latestReset(head: EntryRecord | undefined) {
+		while (head && head.kind !== 'pi.reset')
+			head = await storage.findLatestHeadMarker(root.id, (head.id - 1) as EntryId, context)
+		return head?.id
 	}
 
 	// The mirror reads pi's entries, not the stream, so it also has those a reset or compaction
@@ -334,15 +339,13 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 	// Before resume, seed the whole active context. The watch only holds a recent window.
 	const stream = await root.watch(context)
 	const loadAt = async (at?: EntryId): Promise<Loaded> => {
-		const records = (await root.context(context, { at })).entries
+		const { entries: records, head } = await root.context(context, { at })
 		const first = records.find((record) => record.head === undefined)?.id
 		const observing = first !== undefined && (await observingThrough((first - 1) as EntryId))
-		const head = records.find((r) => r.head !== undefined)
-		const reset =
-			head?.kind === 'pi.reset' ? head.id : head && (await latest(head.id, ['pi.reset']))?.id
-		return { records, observing, reset }
+		return { records, observing, reset: await latestReset(head) }
 	}
-	const transcript = createTranscript(await loadAt(), stream.value, loadAt, opts)
+	const initial = await loadAt()
+	const transcript = createTranscript(initial, stream.value, loadAt, opts)
 	let busy = transcript.current().status.busy
 	const emit = (events: TranscriptEvent[]) => events.forEach(opts.emit)
 	report = (usage) => emit(transcript.measured(usage))
@@ -374,12 +377,16 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 	void mirror.sync()
 
 	const alive = withCancel(context)
-	let noting = notePendingResets(alive.context).catch(() => undefined)
+	let noting = initial.reset ? recoverNotes(initial.reset) : Promise.resolve(undefined)
+
+	function recoverNotes(reset?: number) {
+		return notePendingResets(alive.context, reset).catch(() => undefined)
+	}
 
 	async function renew(handoff?: string) {
 		await noting
 		await root.reset(handoff, context)
-		noting = notePendingResets(alive.context).catch(() => undefined)
+		noting = recoverNotes()
 		const reset = await noting
 		await prompt.preview()
 		return reset
@@ -397,14 +404,23 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		return day(new Date(began)) < day(new Date())
 	}
 
-	async function notePendingResets(context: Context) {
+	function notedReset(entry?: EntryRecord) {
+		return entry?.kind === NOTED ? (entry.data as { reset: EntryId }).reset : undefined
+	}
+
+	async function notePendingResets(context: Context, lastReset?: number) {
+		if (lastReset) {
+			const query = { minEntryId: (lastReset + 1) as EntryId, order: 'ascending' as const }
+			const [after] = (await root.entries(query, 1, undefined, context)).items
+			if (notedReset(after) === lastReset) return
+		}
 		await root.waitForIdle(context)
 		const pending: { reset: EntryId; previous?: EntryId }[] = []
 		let notedThrough: EntryId | undefined
 		for await (const entry of history(context)) {
 			const last = pending.at(-1)
 			if (last && !last.previous) last.previous = entry.id
-			if (entry.kind === NOTED) notedThrough ??= (entry.data as { reset: EntryId }).reset
+			notedThrough ??= notedReset(entry)
 			if (notedThrough && entry.id <= notedThrough) break
 			if (entry.kind === 'pi.reset') pending.push({ reset: entry.id })
 		}
