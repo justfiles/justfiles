@@ -12,12 +12,14 @@
 	},
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-durable": "1.10.0",
 		"@justfiles/fs": "workspace:*",
 		"@justfiles/ghost": "workspace:*",
 		"micromark": "^4.0.2",
 		"micromark-extension-gfm": "^3.0.0"
 	},
 	"devDependencies": {
+		"@earendil-works/chord": "1.10.0",
 		"@justfiles/tsconfig": "workspace:*",
 		"@types/node": "^25.7.0",
 		"esbuild": "^0.27.7",

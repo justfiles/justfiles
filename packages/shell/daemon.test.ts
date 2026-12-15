@@ -63,6 +63,29 @@ describe('serve', () => {
 		})
 	}
 
+	it('sends only the requested reply to clients that do not stream', async () => {
+		faux.setResponses([fauxAssistantMessage('Paris'), fauxAssistantMessage('Check the test.')])
+		const stop = new AbortController()
+		const served = serve(await ghost(), socketPath(dir), { signal: stop.signal })
+		const replies: string[] = []
+		try {
+			const requests: Request[] = [
+				{ type: 'ask', id: 'q', text: 'Capital?', cwd: '/', stream: false },
+				{ type: 'observe', id: 'o', text: 'saved', cwd: '/' },
+				{ type: 'status' }
+			]
+			for (const request of requests)
+				await exchange(await connected(dir), request, (reply) => {
+					replies.push(reply.type)
+					return ['settled', 'observed', 'status', 'error'].includes(reply.type)
+				})
+			expect(replies).toEqual(['settled', 'observed', 'status'])
+		} finally {
+			stop.abort()
+			await served
+		}
+	})
+
 	it('streams the transcript, settles an ask, and exits once idle', async () => {
 		faux.setResponses([fauxAssistantMessage('Paris')])
 		let closed = false
@@ -92,7 +115,7 @@ describe('serve', () => {
 		const served = serve(await ghost(), socketPath(dir), { idleMs: 20, signal: stop.signal })
 
 		const replies: Reply[] = []
-		const watching = exchange(await connected(dir), undefined, (reply) => {
+		const watching = exchange(await connected(dir), { type: 'watch' }, (reply) => {
 			replies.push(reply)
 			return false
 		}).catch(() => {})
@@ -119,7 +142,7 @@ describe('serve', () => {
 		const stop = new AbortController()
 		const served = serve(await ghost(), socketPath(dir), { signal: stop.signal })
 		const replies: Reply[] = []
-		const watching = exchange(await connected(dir), undefined, (reply) => {
+		const watching = exchange(await connected(dir), { type: 'watch' }, (reply) => {
 			replies.push(reply)
 			return false
 		}).catch(() => {})
@@ -187,7 +210,7 @@ describe('serve', () => {
 			{ signal: a.signal }
 		)
 		const replies: Reply[] = []
-		const watching = exchange(await connected(join(dir, 'run-a')), undefined, (reply) => {
+		const watching = exchange(await connected(join(dir, 'run-a')), { type: 'watch' }, (reply) => {
 			replies.push(reply)
 			return false
 		}).catch(() => {})
@@ -362,7 +385,7 @@ describe('serve', () => {
 		})
 
 		const replies: Reply[] = []
-		const watching = exchange(await connected(dir), undefined, (reply) => {
+		const watching = exchange(await connected(dir), { type: 'watch' }, (reply) => {
 			replies.push(reply)
 			return false
 		}).catch(() => {})
@@ -464,7 +487,7 @@ async function one(dir: string, request: Request, type: Reply['type']) {
 
 /** Resolves once the daemon in `dir` reports itself busy. */
 async function waitForBusy(dir: string) {
-	await exchange(await connected(dir), undefined, (reply) =>
+	await exchange(await connected(dir), { type: 'watch' }, (reply) =>
 		reply.type === 'status' || reply.type === 'snapshot' ? reply.status.busy : false
 	)
 }

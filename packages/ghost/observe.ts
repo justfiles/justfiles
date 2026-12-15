@@ -11,7 +11,7 @@ import {
 	type Tx
 } from '@earendil-works/pi-durable'
 import { classifyFailure } from './failure.ts'
-import { ASK, OBSERVE, text } from './transcript.ts'
+import { ASK, isRemark, OBSERVE, text } from './transcript.ts'
 import type { Observed } from './types.ts'
 
 // An observation is input like an ask, but read-only: in a run that answers one, the model may
@@ -208,6 +208,10 @@ async function currentRun(
 ): Promise<{ inputs: Set<string>; rounds: { id: string; name: string }[][] }> {
 	const live = await api.snapshot(LiveDoc, api.conversationId, context)
 	const first = live?.run?.first
+	if (first !== undefined && live?.run?.inputs.length === 1) {
+		const kind = (await api.entry(first, context))?.kind
+		if (kind === ASK || kind === 'pi.user') return { inputs: new Set([kind]), rounds: [] }
+	}
 	const inputs = new Set<string>()
 	const rounds: { id: string; name: string }[][] = []
 	let cursor: Cursor | undefined
@@ -249,9 +253,7 @@ export async function observedOf(
 			status: 'failed',
 			failure: classifyFailure(message.stopReason, message.errorMessage)
 		}
-	// A run that `stay_silent` ended answers with the call, whatever text came with it.
-	const said = text(message.content)
-	return said.trim() === '' || message.content.some((block) => block.type === 'toolCall')
-		? { id, status: 'silent' }
-		: { id, status: 'remark', text: said }
+	return entry && isRemark(entry)
+		? { id, status: 'remark', text: text(message.content) }
+		: { id, status: 'silent' }
 }

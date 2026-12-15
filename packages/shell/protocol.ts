@@ -1,12 +1,18 @@
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
 import type { Observed, Settled, TranscriptEvent } from '@justfiles/ghost'
 
-// The socket protocol: JSON lines, one message per line, each way. A connection gets the
-// ghost's watch stream from the start, snapshot first.
-
 export type Request =
+	| { type: 'watch' }
 	/** `context` says where the user asked from; the model reads it beside `text`. */
-	| { type: 'ask'; id: string; text: string; cwd: string; context?: string; steer?: boolean }
+	| {
+			type: 'ask'
+			id: string
+			text: string
+			cwd: string
+			context?: string
+			steer?: boolean
+			stream?: boolean
+	  }
 	/**
 	 * One batch of the user's activity, at most `OBSERVATION_LIMIT` characters, for the agent to
 	 * remark on or pass over in silence. Never an ask: a daemon without it refuses the request.
@@ -110,7 +116,8 @@ export function asRequest(message: unknown): Request | undefined {
 				typeof m.text === 'string' &&
 				typeof m.cwd === 'string' &&
 				optional('context', 'string') &&
-				optional('steer', 'boolean')
+				optional('steer', 'boolean') &&
+				optional('stream', 'boolean')
 				? (m as Request)
 				: undefined
 		case 'observe':
@@ -135,6 +142,7 @@ export function asRequest(message: unknown): Request | undefined {
 			return optional('handoff', 'string') ? (m as Request) : undefined
 		case 'login':
 			return optional('device', 'boolean') ? (m as Request) : undefined
+		case 'watch':
 		case 'abort':
 		case 'status':
 			return m as Request

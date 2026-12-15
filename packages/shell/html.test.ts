@@ -24,11 +24,11 @@ describe('withHtml', () => {
 		expect(
 			withHtml({
 				type: 'snapshot',
-				transcript: { entries: [ask, answer] },
+				transcript: { session: '1/3', entries: [ask, answer] },
 				status: { busy: false, queued: 0 }
 			} as never)
 		).toMatchObject({
-			transcript: { entries: [ask, { ...answer, html: '<p><em>hi</em></p>' }] }
+			transcript: { session: '1/3', entries: [ask, { ...answer, html: '<p><em>hi</em></p>' }] }
 		})
 	})
 

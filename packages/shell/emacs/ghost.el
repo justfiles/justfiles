@@ -5,7 +5,7 @@
 
 ;;; Commentary:
 
-;; A thin wrapper over the `ghost' CLI.  Every ask is a `ghost ask --json'
+;; A thin wrapper over the `ghost' CLI.  Every ask is a `ghost ask --json --reply-only'
 ;; process run from `default-directory', and `*ghost*' is drawn from one
 ;; `ghost watch --json'.  Starting the daemon, retrying a lost connection and
 ;; mapping the cwd to the Volume are the CLI's.
@@ -65,7 +65,7 @@
 (require 'project)
 (require 'iso8601)
 (require 'seq)
-(require 'shr)
+(require 'ghost-render)
 (require 'subr-x)
 (require 'svg)
 
@@ -247,12 +247,6 @@ one shows when the watch starts again."
 (defvar ghost--turn nil
   "The ghost's turn as (START . END), END nil while it goes on; nil before one.")
 
-(defvar ghost--quick-answer nil
-  "The text of the newest quick answer, for `ghost-quick-copy'.")
-
-(defvar ghost--quick-entry 1
-  "In `*ghost quick*', where the newest entry starts.")
-
 (defvar ghost--name nil
   "The agent's name, from `ghost name'; nil until asked.")
 
@@ -290,6 +284,7 @@ Read from `ghost-clear-file' when the watch starts.")
   "Run when `*ghost*' switches to another selection, `ghost--selection'.
 It runs before the new watch starts, which may fail.")
 (defvar ghost--selection-key nil)
+(defvar ghost--session-id nil)
 (defvar ghost-keep-watch-functions nil
   "Called without arguments when a hidden, quiet `*ghost*' would end its watch.
 The watch stays while one of them returns non-nil.")
@@ -322,22 +317,29 @@ One comes as a watch connects, and after a reset or a compaction.")
     (setenv "GHOST_WORKSPACE" (or (alist-get 'root selection) (expand-file-name ghost-root)))
     process-environment))
 
-(defun ghost--resolve ()
+(defun ghost--resolve-with-key ()
   "Ask the CLI for canonical paths when the selection or settings change."
-  (or ghost--draft-selection
-      (let* ((ghost-root (file-truename (ghost--workspace)))
-             (default-directory (file-name-as-directory ghost-root))
-             (process-environment (ghost--environment))
-             (settings (expand-file-name "settings.json" ghost-home))
-             (key (list ghost-root ghost-home (getenv "GHOST_AGENT") (getenv "GHOST_KB")
-                        (getenv "GHOST_SHELL_DIR") (file-attributes settings))))
-        (if (and ghost--selection (equal key ghost--selection-key))
-            ghost--selection
-          (let ((selection (ghost--parse (car (process-lines ghost-program "context")))))
-            (unless (alist-get 'runtime selection)
-              (user-error "Upgrade the ghost CLI for workspace support"))
-            (setq ghost--selection-key key)
-            selection)))))
+  (if ghost--draft-selection
+      (cons nil ghost--draft-selection)
+    (let* ((ghost-root (file-truename (ghost--workspace)))
+	   (default-directory (file-name-as-directory ghost-root))
+	   (process-environment (ghost--environment))
+	   (settings (expand-file-name "settings.json" ghost-home))
+	   (key (list ghost-root ghost-home (getenv "GHOST_AGENT") (getenv "GHOST_KB")
+		      (getenv "GHOST_SHELL_DIR") (file-attributes settings))))
+      (if (and ghost--selection (equal key ghost--selection-key))
+	  (cons key ghost--selection)
+	(let ((selection (ghost--parse (car (process-lines ghost-program "context")))))
+	  (unless (alist-get 'runtime selection)
+	    (user-error "Upgrade the ghost CLI for workspace support"))
+	  (cons key selection))))))
+
+(defun ghost--resolve ()
+  (cdr (ghost--resolve-with-key)))
+
+(defun ghost--select-resolved (resolved)
+  (setq ghost--selection-key (car resolved))
+  (ghost--activate (cdr resolved)))
 
 (defun ghost--activate (selection)
   "Switch views without aborting any outstanding asks."
@@ -369,7 +371,7 @@ One comes as a watch connects, and after a reset or a compaction.")
 (defun ghost--select ()
   "Follow the source buffer before starting a command."
   (unless (and ghost--selection (derived-mode-p 'ghost-transcript-mode))
-    (ghost--activate (ghost--resolve))))
+    (ghost--select-resolved (ghost--resolve-with-key))))
 
 (defun ghost--selection-label ()
   (let-alist ghost--selection
@@ -379,13 +381,13 @@ One comes as a watch connects, and after a reset or a compaction.")
 
 (defun ghost--switch (symbol value)
   "Validate VALUE for SYMBOL before switching the active view."
-  (let ((selection (cl-progv (list symbol) (list value)
+  (let ((resolved (cl-progv (list symbol) (list value)
                      (let ((ghost--draft-selection nil)
                            (ghost--selection (unless (eq symbol 'ghost--pinned)
                                               ghost--selection)))
-                       (ghost--resolve)))))
+		       (ghost--resolve-with-key)))))
     (set symbol value)
-    (ghost--activate selection)
+    (ghost--select-resolved resolved)
     (message "Ghost: %s" (ghost--selection-label))))
 
 ;;;###autoload
@@ -719,7 +721,7 @@ rest from the watch, which may have ended while the ask was written."
         (process-environment (ghost--environment ghost--selection)))
     (make-process
      :name "ghost-ask"
-     :command `(,ghost-program "ask" "--json"
+     :command `(,ghost-program "ask" "--json" "--reply-only"
                                ,@(and (eq how 'steer) '("--steer"))
                                ,@(and context (list (concat "--context=" context)))
                                "--" ,text)
@@ -753,24 +755,20 @@ rest from the watch, which may have ended while the ask was written."
     (message "ghost: %s" (or (process-get proc 'ghost-stderr) "the ask failed"))))
 
 (defun ghost--ask-line (proc line how)
-  "Handle one LINE of the ask PROC, sent as HOW."
-  (cond
-   ((string-prefix-p "{\"type\":\"settled\"" line)
-    (process-put proc 'ghost-settled t)
-    (let ((settled (ghost--parse line)))
-      (if (equal (alist-get 'status settled) "done")
-          (unless (memq how '(ask steer))
-            (funcall how (alist-get 'text settled)))
-        (let-alist (alist-get 'failure settled)
-          (message "ghost: %s: %s%s" .kind .message
-                   (if (equal .kind "auth")
-                       "; sign in with `ghost login'"
-                     ""))))))
-   ((string-prefix-p "{\"type\":\"error\"" line)
-    (process-put proc 'ghost-settled t)
-    (message "ghost: %s" (alist-get 'message (ghost--parse line))))
-   ((not (string-prefix-p "{" line))
-    (process-put proc 'ghost-stderr (string-remove-prefix "ghost: " line)))))
+  (if (not (string-prefix-p "{" line))
+      (process-put proc 'ghost-stderr (string-remove-prefix "ghost: " line))
+    (let-alist (ghost--parse line)
+      (pcase .type
+	("error"
+	 (process-put proc 'ghost-settled t)
+	 (message "ghost: %s" .message))
+	("settled"
+	 (process-put proc 'ghost-settled t)
+	 (if (equal .status "done")
+	     (unless (memq how '(ask steer)) (funcall how .text))
+	   (message "ghost: %s: %s%s" .failure.kind .failure.message
+		    (if (equal .failure.kind "auth")
+			"; sign in with `ghost login'" ""))))))))
 
 (defun ghost--insert-answer (marker text)
   "Insert TEXT at MARKER, in its buffer."
@@ -830,187 +828,11 @@ An error in FN is reported and skips only its line."
   (json-parse-string line :object-type 'alist :array-type 'array
                      :null-object nil :false-object nil))
 
-;;;; Quick commands
-
-;;;###autoload
-(defmacro ghost-define-command (name prompt &rest options)
-  "Define NAME as a command that asks the model PROMPT about some text.
-The text is the active region, else a line read in the minibuffer that
-defaults to the symbol at point.  The ask is a `ghost quick': one
-completion outside the conversation, with PROMPT as its system prompt.
-The answer shows in the echo area.  With a prefix argument, PROMPT and
-the text go to the ghost itself instead, as `ghost-ask' sends them.
-
-OPTIONS are keywords: `:model' and `:effort' name the model and the
-reasoning effort, over `ghost-quick-model' and `ghost-quick-effort';
-`:doc' is the docstring.
-
-  (ghost-define-command ghost-explain
-    \"Explain the word, then use it in three sentences.\"
-    :effort \"low\")"
-  (declare (indent defun))
-  `(defun ,name (&optional to-ghost)
-     ,(or (plist-get options :doc)
-          (if (stringp prompt)
-              (concat "Ask the model: " prompt
-                      "\n\nWith TO-GHOST, ask the ghost itself.  "
-                      "See `ghost-define-command'.")
-            "A command of `ghost-define-command'."))
-     (interactive "P")
-     (ghost--quick-command ,prompt to-ghost
-                           ,(plist-get options :model)
-                           ,(plist-get options :effort))))
-
-(defun ghost--quick-command (prompt to-ghost model effort)
-  "Ask PROMPT about the region, or about a line read in the minibuffer.
-A quick ask with MODEL and EFFORT, answered in the echo area; with
-TO-GHOST, an ask to the ghost that joins PROMPT and the text."
-  (ghost--select)
-  (let* ((selection ghost--selection)
-         (region (and (use-region-p)
-                      (buffer-substring-no-properties (region-beginning)
-                                                      (region-end))))
-         (default (unless region (thing-at-point 'symbol t)))
-         (text (string-trim
-                (or region
-                    (read-string (format-prompt "Ask about" default)
-                                 nil 'ghost-history default)))))
-    (deactivate-mark)
-    (when (string-empty-p text) (user-error "Nothing to ask"))
-    (ghost--restore selection)
-    (if to-ghost
-        (ghost--ask (ghost--join prompt text) default-directory 'ask
-                    (ghost-context))
-      (message "ghost: thinking…")
-      (let ((name (ghost--name)))
-        (ghost--quick text prompt
-                      (lambda (answer html)
-                        (let ((ghost--name name))
-                          (ghost--quick-answer text answer html)))
-                      model effort)))))
-
-(defun ghost--quick (text system callback &optional model effort)
-  "Run `ghost quick' on TEXT with the SYSTEM prompt; call CALLBACK with the answer.
-CALLBACK gets the answer and, with `ghost-render-markdown', its HTML.
-MODEL and EFFORT, else `ghost-quick-model' and `ghost-quick-effort', go
-along when set."
-  (let ((default-directory (ghost--local-dir default-directory))
-        (process-environment (ghost--environment ghost--selection))
-        (model (or model ghost-quick-model))
-        (effort (or effort ghost-quick-effort)))
-    (make-process
-     :name "ghost-quick"
-     :command `(,ghost-program "quick" "--json"
-                               ,@(and system (list "--system" system))
-                               ,@(and model (list "--model" model))
-                               ,@(and effort (list "--effort" effort))
-                               ,@(and (ghost--html-p) '("--html"))
-                               "--" ,text)
-     :connection-type 'pipe
-     :coding 'utf-8
-     :noquery t
-     :filter (lambda (proc chunk)
-               (ghost--lines proc chunk
-                             (lambda (line)
-                               (ghost--quick-line proc line callback))))
-     :sentinel (lambda (proc _event)
-                 (unless (process-live-p proc) (ghost--failed proc))))))
-
-(defun ghost--quick-line (proc line callback)
-  "Handle one LINE of the quick PROC: its answer goes to CALLBACK."
-  (cond
-   ((string-prefix-p "{\"type\":\"quick\"" line)
-    (process-put proc 'ghost-settled t)
-    (let-alist (ghost--parse line) (funcall callback .text .html)))
-   ((string-prefix-p "{\"type\":\"error\"" line)
-    (process-put proc 'ghost-settled t)
-    (message "ghost: %s" (alist-get 'message (ghost--parse line))))
-   ((not (string-prefix-p "{" line))
-    (process-put proc 'ghost-stderr (string-remove-prefix "ghost: " line)))))
-
-;;;; The quick log
-
-(defvar-keymap ghost-quick-mode-map
-  :parent special-mode-map
-  "y" #'ghost-quick-copy)
-
-(define-derived-mode ghost-quick-mode special-mode "Ghost-Quick"
-  "The log of quick asks: each one's text and answer, newest at the end.
-\\{ghost-quick-mode-map}"
-  (visual-line-mode 1))
-
-(defvar-keymap ghost-quick-echo-map
-  :doc "Keys live right after a quick answer is echoed; others pass through."
-  "M-RET" #'ghost-quick-show
-  "M-w" #'ghost-quick-copy)
-
-(defun ghost--quick-answer (text answer &optional html)
-  "Log TEXT and ANSWER in `*ghost quick*'; echo ANSWER, or show a long one there.
-With HTML, ANSWER is drawn from it.  After an echo, `ghost-quick-echo-map'
-is live for one key."
-  (setq ghost--quick-answer answer)
-  (with-current-buffer (ghost--quick-buffer)
-    (let ((inhibit-read-only t))
-      (goto-char (point-max))
-      (unless (bobp) (insert "\n"))
-      (setq ghost--quick-entry (point))
-      (ghost--ask-entry nil nil text)
-      (ghost--label nil (ghost--name) nil)
-      (ghost--text answer html)))
-  (let ((shown (if html (ghost--shr html) answer)))
-    (if (ghost--fits-echo-p shown)
-        (progn (message "%s" shown)
-               (set-transient-map ghost-quick-echo-map))
-      (ghost--quick-display))))
-
-(defun ghost--fits-echo-p (text)
-  "Non-nil when TEXT fits the echo area, as `display-message-or-buffer' judges it."
-  (let ((lines (with-temp-buffer
-                 (insert text)
-                 (count-screen-lines (point-min) (point-max) nil
-                                     (minibuffer-window))))
-        (height (cond ((not resize-mini-windows) 1)
-                      ((floatp max-mini-window-height)
-                       (* (frame-height) max-mini-window-height))
-                      ((integerp max-mini-window-height) max-mini-window-height)
-                      (t 1))))
-    (<= lines (max 1 height))))
-
-(defun ghost--quick-buffer ()
-  "The `*ghost quick*' buffer, made when there is none."
-  (or (get-buffer "*ghost quick*")
-      (with-current-buffer (get-buffer-create "*ghost quick*")
-        (ghost-quick-mode)
-        (setq ghost--quick-entry 1)
-        (current-buffer))))
-
-(defun ghost--quick-display ()
-  "Show `*ghost quick*' with its newest entry at the top of the window.
-`display-buffer-alist' decides where it shows."
-  (let* ((buffer (ghost--quick-buffer))
-         (window (display-buffer buffer))
-         (start (with-current-buffer buffer
-                  (min ghost--quick-entry (point-max)))))
-    (when window
-      (set-window-start window start)
-      (set-window-point window start))))
-
-;;;###autoload
-(defun ghost-quick-show ()
-  "Show `*ghost quick*', the log of quick asks, or hide it when it shows."
-  (interactive)
-  (let ((windows (and (get-buffer "*ghost quick*")
-                      (get-buffer-window-list "*ghost quick*" nil t))))
-    (if windows
-        (dolist (window windows) (quit-window nil window))
-      (ghost--quick-display))))
-
-(defun ghost-quick-copy ()
-  "Copy the newest quick answer."
-  (interactive)
-  (unless ghost--quick-answer (user-error "No quick answer yet"))
-  (kill-new ghost--quick-answer)
-  (message "Copied the quick answer"))
+(autoload 'ghost-define-command "ghost-quick" nil nil 'macro)
+(autoload 'ghost--quick-command "ghost-quick")
+(autoload 'ghost-quick-show "ghost-quick" nil t)
+(autoload 'ghost-quick-copy "ghost-quick" nil t)
+(autoload 'ghost-quick-mode "ghost-quick" nil t)
 
 ;;;; Composing
 
@@ -1215,7 +1037,7 @@ The next watch starts with a snapshot, which draws a new `*ghost*'."
   (ghost--stop-watch)
   (when ghost--partial (set-marker ghost--partial nil))
   (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
-        ghost--last-id nil ghost--turn nil)
+	ghost--last-id nil ghost--session-id nil ghost--turn nil)
   (clrhash ghost--calls))
 
 ;;;###autoload
@@ -1527,6 +1349,7 @@ nothing to show until its remark."
     (pcase .type
       ("snapshot"
        (setq ghost--status .status ghost--running nil
+	     ghost--session-id .transcript.session
              ghost--turn (and (ghost--working-p) (list (current-time))))
        (ghost--render-snapshot .transcript)
        (run-hook-with-args 'ghost-snapshot-functions .transcript))
@@ -1951,163 +1774,6 @@ bottom line."
     (if (< seconds 60)
         (format "%ds" seconds)
       (format "%dm %02ds" (/ seconds 60) (% seconds 60)))))
-
-;;;; Markdown
-
-;; The CLI turns an answer's Markdown into HTML, with micromark; shr draws it,
-;; laying tables out in pixels, as wide as the window.  An answer being
-;; written shows as it comes, and `ghost-copy-answer' copies the Markdown.
-
-;; New in Emacs 30.
-(defvar shr-fill-text)
-
-(defvar warning-minimum-level)
-
-(defun ghost--html-p ()
-  "Non-nil when answers are drawn from their HTML."
-  (and ghost-render-markdown (libxml-available-p)))
-
-(defun ghost--shr (html)
-  "HTML drawn by shr as wide as this buffer's window, trimmed of blank lines."
-  (let ((width (ghost--shr-width)))
-    ;; shr lays each table cell out in the selected window; putting the
-    ;; windows back moves point in a buffer another window shows, as
-    ;; `*ghost*', to that window's point, away from where the answer goes.
-    (save-excursion
-      (with-temp-buffer
-        (insert html)
-        (let ((dom (libxml-parse-html-region (point-min) (point-max)))
-              ;; In the default font, as the asks and labels are, not shr's
-              ;; variable-pitch one; tables still line up, at `:align-to'.
-              (shr-use-fonts nil)
-              ;; Tables and rules are laid out to this; shr would take the
-              ;; selected window's width, which is not the sidebar's.
-              (shr-width width)
-              ;; Unfilled, for `visual-line-mode' to wrap at any width.
-              (shr-fill-text nil)
-              ;; An image as its alt text: shr would fetch it into this buffer,
-              ;; gone by the time it arrives.
-              (shr-inhibit-images t)
-              (shr-external-rendering-functions
-               (append '((pre . ghost--shr-pre) (table . ghost--shr-table))
-                       shr-external-rendering-functions)))
-          (erase-buffer)
-          (shr-insert-document dom))
-        (string-trim (buffer-string) "\n+" "\n+")))))
-
-(defun ghost--shr-width ()
-  "The columns shr draws in: the body of this buffer's window, less the margin.
-A hidden `*ghost*' takes the width its side window will have, so what is
-drawn meanwhile fits it; another hidden buffer takes the selected window's."
-  (let ((window (get-buffer-window nil t)))
-    (- (cond (window (window-body-width window))
-             ((not (equal (buffer-name) "*ghost*")) (window-body-width))
-             ((eq ghost-window-side 'bottom) (frame-width))
-             ((integerp ghost-window-size) ghost-window-size)
-             (t (round (* ghost-window-size (frame-width)))))
-       2)))
-
-(defun ghost--shr-table (dom)
-  "Draw the table DOM with its cells filled to their columns.
-A cell left to `visual-line-mode' wraps at the window's edge, which
-breaks the table's lines up."
-  (let ((shr-fill-text t)) (shr-tag-table dom)))
-
-(defun ghost--shr-pre (dom)
-  "Draw the code block DOM in the faces of its language, else as shr does."
-  (let* ((code (dom-child-by-tag dom 'code))
-         (class (dom-attr code 'class))
-         (mode (and class
-                    (string-match "language-\\([^ ]+\\)" class)
-                    (ghost--lang-mode (match-string 1 class)))))
-    (if (not mode)
-        (shr-tag-pre dom)
-      ;; micromark escapes the code, so it is all text.
-      (let ((text (string-join (seq-filter #'stringp (dom-children code)))))
-        (shr-ensure-newline)
-        (insert (ghost--fontify (string-trim-right text "\n+") mode))
-        (shr-ensure-newline)))))
-
-(defun ghost--lang-mode (lang)
-  "The major mode for code in LANG, as a fence names it; nil when there is none.
-Only a mode `auto-mode-alist' names, by its name or by LANG as a file
-extension: the fence comes from the model, and a function named for it,
-such as `global-auto-revert-mode', may change Emacs."
-  (let* ((modes (mapcar (lambda (entry) (ghost--auto-mode (cdr entry)))
-                        auto-mode-alist))
-         (named (intern-soft (concat (downcase lang) "-mode"))))
-    (if (and named (memq named modes))
-        named
-      (ghost--auto-mode (assoc-default (concat "x." lang) auto-mode-alist
-                                       #'string-match-p)))))
-
-(defun ghost--auto-mode (spec)
-  "The mode of SPEC, an `auto-mode-alist' entry's FUNCTION or (FUNCTION FLAG)."
-  (if (consp spec) (car spec) spec))
-
-(defun ghost--fontify (code mode)
-  "CODE with the faces MODE gives it."
-  (with-temp-buffer
-    (insert code)
-    ;; A mode may talk as it starts, as python-mode guessing its indent,
-    ;; and a tree-sitter mode without its grammar warns and draws nothing.
-    (let ((warning-minimum-level :emergency)
-          (inhibit-message t)
-          (message-log-max nil))
-      (ignore-errors
-        (delay-mode-hooks (funcall mode))
-        (font-lock-ensure)))
-    ;; Only the faces: a mode leaves other properties, which mean nothing
-    ;; out of its buffer.
-    (let ((text (buffer-substring-no-properties (point-min) (point-max)))
-          (pos (point-min)))
-      (while (< pos (point-max))
-        (let ((next (next-single-property-change pos 'face nil (point-max))))
-          (when-let* ((face (get-text-property pos 'face)))
-            (put-text-property (1- pos) (1- next) 'face face text))
-          (setq pos next)))
-      text)))
-
-;;;; Buttons
-
-(define-button-type 'ghost-file
-  'action (lambda (button)
-            (ghost--open-file (button-get button 'ghost-file)
-                              (button-get button 'ghost-line)))
-  'help-echo "Open this file")
-
-(defconst ghost--path-regexp
-  (concat "\\(?:^\\|[[:space:]`'\"(\\[]\\)"
-          "\\(\\(?:~/files\\)?/[^][[:space:]`'\"()<>,;]+\\)")
-  "A Volume path or a path under ~/files, in group 1.")
-
-(defun ghost--buttonize (start end)
-  "Make buttons of the paths that exist from START to END."
-  (save-excursion
-    (goto-char start)
-    (while (re-search-forward ghost--path-regexp end t)
-      (let* ((beg (match-beginning 1))
-             (text (string-trim-right (match-string 1) "[.:!?]+"))
-             (line (and (string-match ":\\([0-9]+\\)\\(?::[0-9]+\\)?\\'" text)
-                        (string-to-number (match-string 1 text))))
-             (path (if line (substring text 0 (match-beginning 0)) text))
-             (file (ghost--real-path path)))
-        (when (file-exists-p file)
-          (make-text-button beg (+ beg (length text)) :type 'ghost-file
-                            'ghost-file file 'ghost-line line))))))
-
-(defun ghost--real-path (path)
-  "The file on disk for PATH, a Volume path or a path under the home directory."
-  (if (string-prefix-p "~/" path)
-      (expand-file-name path)
-    (expand-file-name (substring path 1) ghost-root)))
-
-(defun ghost--open-file (file line)
-  "Open FILE, at LINE when there is one, outside the side window."
-  (find-file-other-window file)
-  (when line
-    (goto-char (point-min))
-    (forward-line (1- line))))
 
 (provide 'ghost)
 ;;; ghost.el ends here

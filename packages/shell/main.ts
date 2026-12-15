@@ -21,7 +21,7 @@ import { socketPath, volumeCwd } from './paths.ts'
 import { createQuick } from './quick.ts'
 import type { Selection } from './selection.ts'
 import { readSettings, volumeRoot } from './settings.ts'
-import { bashTool } from './tools/bash.ts'
+import { deviceShell } from './tools/bash.ts'
 import { loadCustomTools, withCustomTools } from './tools/custom.ts'
 import { emacsTool } from './tools/emacs.ts'
 import { openTool } from './tools/open.ts'
@@ -101,8 +101,11 @@ export async function main({
 			models,
 			shell,
 			// The user's own tools, from `tools/` beside settings.json, take the place of these by name.
+			...(process.platform === 'darwin'
+				? { bash: deviceShell({ root, denied: privateRoot }) }
+				: {}),
 			tools: withCustomTools(
-				[bashTool({ root, denied: privateRoot }), emacsTool(root), openTool(root)],
+				[emacsTool(root), openTool(root)],
 				await loadCustomTools(join(base, 'tools'), { root, kb, agent, home })
 			),
 			settings: { model: { provider, modelId }, effort, consolidate, timeZone, dayBoundary }

@@ -40,11 +40,6 @@ export function filesystemPrompt(
 			? ''
 			: ` ${and(volumeTools)} see the Volume and nothing else, rooted at
 \`/\`; relative paths start from the directory the user asked from.`
-	const justBash = volumeTools.includes('bash')
-		? ` \`bash\` is an emulated
-shell over those files with no real processes: it has \`ls\`, \`cat\`, \`rg\`, \`jq\`, \`sed\` and
-the like, but it cannot run programs such as \`npm\`, \`git\` or \`python\`.`
-		: ''
 	const transcript = builtIns.includes('transcript')
 		? `
   \`transcript\` searches and shows them as text: \`search\` across every shell, \`show\` for one
@@ -65,7 +60,7 @@ path for the other tools once that prefix is dropped.`
 			: `${machineTools.map((name) => `\`${name}\``).join(', ')} reach this device itself, outside the Volume: real processes, real apps, the real filesystem. Use them when the work needs the machine, not the files.`
 	if (paths.userMemory)
 		return `You are ${paths.agent} on shell ${shell.name}. The workspace is rooted at /.
-${volume}${justBash}
+${volume}
 ${machine}${realBash}
 Follow the project rules named in each ask. Read them when the project or rules change.
 Workspace tools operate on project files. Home and KB paths are separate.
@@ -78,11 +73,10 @@ Use recall for a listed skill, older notes or a KB page, and transcript for this
 ${kb ? 'Consult the KB on demand with recall. Record supported facts and attributed decisions with recordFact, including evidence. Keep opinions private.' : 'No KB attached. Keep observations private and report any requested KB write as unavailable.'}
 Do not claim a write succeeded until the tool confirms it.${daily ? ' A new session starts each day.' : ''}`
 	return `Everything you work on is files on one Volume you share with the user and their
-apps.${volume}${justBash}
+apps.${volume}
 ${machine}${realBash}
-An ask may come with a line of context from the user's editor saying where they asked from;
-a path there marked as on this machine is outside the Volume, for \`bash\` to \`cd\` to. When
-the context names rules you have not read this conversation, read them first.
+An ask may include the editor location. Read the rules named there when
+the project or its rules change.
 
 ## This shell
 
@@ -94,7 +88,7 @@ you read their records below.
 ## The user's files
 
 Everything outside \`/.ghost\` is the user's: their notes, tasks and projects, as
-ordinary files, arranged as they like. Search them with \`rg\`. Because they are theirs, write
+ordinary files, arranged as they like. Because they are theirs, write
 only when asked and never delete. "Remember this" goes to your memory, below; "note this
 down" or "save this" goes where the user keeps such things, which you know from your memory,
 or ask.
@@ -116,7 +110,7 @@ would only be re-reading your own context.
   shell's. Notes land here before older context leaves this conversation, and are
   consolidated into core.md nightly. Today's and yesterday's from every shell are in your
   context; OLDER days exist only on disk, so this is the one memory directory worth
-  reading: \`rg\` here for "what were we doing last week".${fresh}
+  reading for questions like "what were we doing last week".${fresh}
 
 ## Other shells' records
 

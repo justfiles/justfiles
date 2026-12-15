@@ -100,7 +100,7 @@ export async function serve(
 		const send = (reply: Reply) => {
 			if (!socket.destroyed) socket.write(encode(reply))
 		}
-		const unsubscribe = ghost.watch(send)
+		let unsubscribe: (() => void) | undefined
 		const left = new AbortController()
 		socket.setEncoding('utf8')
 		socket.on(
@@ -109,6 +109,8 @@ export async function serve(
 				(message) => {
 					const request = asRequest(message)
 					if (request === undefined) return send({ type: 'error', message: 'not a request' })
+					if (request.type === 'watch' || (request.type === 'ask' && request.stream !== false))
+						unsubscribe ??= ghost.watch(send)
 					handle(request, send, left.signal).catch((error: unknown) =>
 						send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
 					)
@@ -120,7 +122,7 @@ export async function serve(
 		socket.on('error', () => {})
 		socket.on('close', () => {
 			left.abort()
-			unsubscribe()
+			unsubscribe?.()
 			clients.delete(socket)
 			check()
 		})

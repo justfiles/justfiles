@@ -1,41 +1,28 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { BACKGROUND_CONTEXT as context, withAbortSignal } from '@earendil-works/chord/context'
+import { OutputBuffer } from '@earendil-works/chord/output'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { bashTool, tail } from './bash.ts'
+import { deviceShell } from './bash.ts'
 
-describe('tail', () => {
-	it('keeps short output whole', () => {
-		expect(tail('a\nb\n')).toEqual({ text: 'a\nb\n', truncated: false })
-	})
-
-	it('keeps the last 2000 lines', () => {
-		const lines = Array.from({ length: 2500 }, (_, i) => `${i}`)
-		const { text, truncated } = tail(`${lines.join('\n')}\n`)
-		expect(truncated).toBe(true)
-		expect(text.split('\n').slice(0, -1)).toEqual(lines.slice(500))
-	})
-
-	it('keeps the last 50KB, from the first whole line in them', () => {
-		const line = `${'x'.repeat(99)}\n`
-		const { text, truncated } = tail(`start\n${line.repeat(1000)}`)
-		expect(truncated).toBe(true)
-		expect(text).toBe(line.repeat(512))
-	})
-
-	it('cuts one long line on a character', () => {
-		const { text } = tail('é'.repeat(30_000))
-		expect(Buffer.byteLength(text)).toBeLessThanOrEqual(50 * 1024)
-		expect(text).toBe('é'.repeat(text.length))
-	})
-})
-
-describe.skipIf(process.platform !== 'darwin')('bashTool', () => {
+describe.skipIf(process.platform !== 'darwin')('deviceShell', () => {
 	let base: string
 	let root: string
 	let denied: string
-	const run = (command: string, cwd = '/') =>
-		bashTool({ root, denied }).execute({ command }, { signal: new AbortController().signal, cwd })
+	async function run(command: string, cwd = '/', timeout?: number, signal?: AbortSignal) {
+		const output = new OutputBuffer({ maxBytes: 50 * 1024, maxLines: 2000, retain: 'tail' })
+		const result = await deviceShell({ root, denied }).exec(
+			command,
+			{ cwd, timeout, onOutput: (chunk) => output.push(chunk) },
+			signal ? withAbortSignal(signal, context) : context
+		)
+		output.end()
+		return {
+			text: output.snapshot().text.trimEnd(),
+			code: result.ok ? result.value.exitCode : result.error.code
+		}
+	}
 
 	beforeAll(async () => {
 		base = await realpath(await mkdtemp(join(tmpdir(), 'ghost-bash-')))
@@ -53,34 +40,39 @@ describe.skipIf(process.platform !== 'darwin')('bashTool', () => {
 	})
 
 	it('runs in the ask’s directory mapped under the root', async () => {
-		expect(await run('pwd', '/docs')).toEqual({ text: join(root, 'docs'), isError: false })
-		expect(await run('pwd')).toEqual({ text: root, isError: false })
+		expect(await run('pwd', '/docs')).toEqual({ text: join(root, 'docs'), code: 0 })
+		expect(await run('pwd')).toEqual({ text: root, code: 0 })
 	})
 
 	it('sets GHOST_VOLUME to the root', async () => {
-		expect(await run('cd docs; echo "$GHOST_VOLUME"', '/')).toEqual({ text: root, isError: false })
+		expect(await run('cd docs; echo "$GHOST_VOLUME"', '/')).toEqual({ text: root, code: 0 })
 	})
 
 	it('reports a failing command with its exit code and output', async () => {
 		expect(await run('echo out; echo err >&2; exit 3')).toEqual({
-			text: 'out\nerr\n[exit code 3]',
-			isError: true
+			text: 'out\nerr',
+			code: 3
 		})
 	})
 
 	it('cuts long output to its end', async () => {
 		const { text } = await run('seq 1 3000')
-		expect(text.split('\n')[0]).toBe('[earlier output dropped]')
-		expect(text.split('\n')[1]).toBe('1001')
+		expect(text.split('\n')[0]).toBe('1001')
 		expect(text.endsWith('\n3000')).toBe(true)
 	})
 
-	it('kills a command at its timeout', async () => {
-		const result = await bashTool({ root, denied }).execute(
-			{ command: 'echo started; sleep 30', timeout: 0.5 },
-			{ signal: new AbortController().signal, cwd: '/' }
-		)
-		expect(result).toEqual({ text: 'started\n[killed after 0.5 seconds]', isError: true })
+	it('keeps partial output on timeout', async () => {
+		expect(await run('echo started; sleep 30', '/', 0.5)).toEqual({
+			text: 'started',
+			code: 'timeout'
+		})
+	})
+
+	it('cancels the command on abort', async () => {
+		const controller = new AbortController()
+		const pending = run('sleep 30', '/', undefined, controller.signal)
+		setTimeout(() => controller.abort(), 50)
+		expect((await pending).code).toBe('aborted')
 	})
 
 	it('cannot read or write the denied directory', async () => {
@@ -91,8 +83,8 @@ describe.skipIf(process.platform !== 'darwin')('bashTool', () => {
 			`cat ${base}/link/credentials.json`,
 			'cat docs/file-link'
 		]) {
-			const { text, isError } = await run(command)
-			expect(isError, command).toBe(true)
+			const { text, code } = await run(command)
+			expect(code, command).not.toBe(0)
 			expect(text, command).toContain('Operation not permitted')
 			expect(text, command).not.toContain('secret')
 		}
@@ -100,6 +92,6 @@ describe.skipIf(process.platform !== 'darwin')('bashTool', () => {
 
 	it('finds nothing from the denied directory when it searches everything', async () => {
 		const { text } = await run(`grep -r secret ${base} 2>/dev/null; true`)
-		expect(text).toBe('(no output)')
+		expect(text).toBe('')
 	})
 })

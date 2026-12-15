@@ -1,8 +1,6 @@
 import type { Models, ThinkingLevel } from '@earendil-works/pi-ai'
+import type { Shell } from '@earendil-works/pi-durable/env'
 import type { Volume } from '@justfiles/fs'
-
-// The contract of `@justfiles/ghost`. Every type a caller sees is defined here; only pi-ai types
-// cross this boundary, never pi-durable types.
 
 // The portable files need ordinary file operations only. A shell can serve these
 // directly from a directory without indexing it or opening a sync store.
@@ -29,19 +27,9 @@ export interface GhostDeps {
 	/** Built by the shell; credentials are the shell's. */
 	models: Models
 	shell: ShellRecord
-	/**
-	 * Machine capabilities, registered next to the ghost's own tools. The built-ins `read`,
-	 * `write`, `edit`, `bash` and `transcript` are defaults: a tool with one's name replaces
-	 * it. Two tools with one name make `openGhost` reject. A `bash` that replaces just-bash
-	 * sets `GHOST_VOLUME` to the Volume's directory on the device; the prompt tells the agent to
-	 * write Volume paths under it there.
-	 */
+	bash?: Shell & { scope: 'volume' | 'device' }
 	tools?: Tool[]
-	/**
-	 * Volume paths no built-in file tool or `bash` command reads or writes, each a file or a
-	 * whole directory; none by default. For a host that leaves something in the Volume the
-	 * agent must not reach. The separate home and KB have their own bindings.
-	 */
+	/** Volume paths excluded from built-in file tools. The host enforces its own shell policy. */
 	deny?: readonly string[]
 	settings?: GhostSettings
 }
@@ -160,6 +148,7 @@ export interface Failure {
 
 /** The active transcript: what the model sees, from the newest reset or compaction on. */
 export interface Transcript {
+	session: string
 	entries: TranscriptEntry[]
 	/** The answer text written so far, while one is being generated. */
 	partial?: string
