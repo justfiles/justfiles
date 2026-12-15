@@ -43,8 +43,6 @@ interface ConsolidationDeps {
 	idle(signal: AbortSignal): Promise<void>
 	/** Where the task stands, each time a phase starts. */
 	onState(state: ConsolidationState): void
-	/** A run is done and the task waits for the next. */
-	afterRun(): void
 }
 
 /**
@@ -70,7 +68,6 @@ export function consolidationTask(deps: ConsolidationDeps) {
 			() => ({ status: 'running', checkpoint: { phase: 'wait', from } }),
 			context
 		)
-		deps.afterRun()
 	}
 
 	return defineTask<Input, Checkpoint, null>({

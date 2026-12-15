@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
 import { agentName, type TranscriptEntry } from '@justfiles/ghost'
-import { connectOrStart, exchange, Lost } from './client.ts'
+import { connectOrStart, exchange, retryLost } from './client.ts'
 import { files } from './files.ts'
 import { withHtml } from './html.ts'
 import { main } from './main.ts'
@@ -14,7 +14,7 @@ import { selection } from './selection.ts'
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
   ghost context
-  ghost ask "<text>" [--context <text>] [--steer] [--json]
+  ghost ask "<text>" [--context <text>] [--steer] [--json] [--reply-only]
   ghost observe [--json] [--id ID] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
   ghost watch [--json [--html]]
@@ -24,9 +24,6 @@ const USAGE = `usage:
   ghost name
   ghost login [--device]
   ghost serve`
-
-/** How often an ask or observation is sent again after the daemon went away mid-answer. */
-const RETRIES = 3
 
 /** The exit status of an observation turned away because the ghost was busy. */
 const BUSY = 3
@@ -38,6 +35,7 @@ const OPTIONS = {
 	json: { type: 'boolean' },
 	html: { type: 'boolean' },
 	steer: { type: 'boolean' },
+	'reply-only': { type: 'boolean' },
 	system: { type: 'string' },
 	model: { type: 'string' },
 	effort: { type: 'string' },
@@ -86,46 +84,45 @@ async function run(argv: string[]): Promise<number> {
 				text,
 				cwd: volumeCwd(here, root),
 				...(context === '' ? {} : { context }),
+				...(values['reply-only'] ? { stream: false } : {}),
 				...(values.steer ? { steer: true } : {})
 			}
-			let failed = false
-			// The same id every time: the ghost answers it once, however often it is sent.
-			for (let attempt = 0; ; attempt++) {
+			let printed = false
+			return retryLost(async () => {
+				if (printed) process.stdout.write('\n')
+				printed = false
+				let failed = false
 				// Per connection: what streamed before a reconnect may be a fragment of the answer.
 				const show = printer({ echo: false })
-				let printed = false
 				let ours = false
-				try {
-					await exchange(await connectOrStart(dir), request, (reply) => {
-						if (reply.type === 'error' || (reply.type === 'settled' && reply.status === 'failed'))
-							failed = true
-						// JSON gets every message: a snapshot replaces the state, also mid-answer.
-						if (values.json) json(reply)
-						else if (reply.type === 'snapshot') return false
-						else if (reply.type === 'error') console.error(`ghost: ${reply.message}`)
-						else if (reply.type !== 'settled') {
-							// Inputs queued ahead of this one stream here too; show from this one on.
-							if (
-								reply.type === 'entry' &&
-								reply.entry.kind === 'user' &&
-								reply.entry.askId === request.id
-							)
-								ours = true
-							else if (ours) printed = show(reply) !== '' || printed
-						} else if (reply.status === 'failed') {
-							console.error(`ghost: ${reply.failure.kind}: ${reply.failure.message}`)
-							if (reply.failure.kind === 'auth') console.error('ghost: sign in with `ghost login`')
-						}
-						// Nothing streamed on this connection, as after a reconnect: show the whole answer.
-						else if (!printed) process.stdout.write(`${reply.text}\n`)
-						return reply.type === 'settled' || reply.type === 'error'
-					})
-					return failed ? 1 : 0
-				} catch (error) {
-					if (!(error instanceof Lost) || attempt === RETRIES) throw error
-					if (printed && !values.json) process.stdout.write('\n')
-				}
-			}
+				await exchange(await connectOrStart(dir), request, (reply) => {
+					if (reply.type === 'error' || (reply.type === 'settled' && reply.status === 'failed'))
+						failed = true
+					// JSON gets every message: a snapshot replaces the state, also mid-answer.
+					if (values['reply-only'] && reply.type !== 'settled' && reply.type !== 'error')
+						return false
+					if (values.json) json(reply)
+					else if (reply.type === 'snapshot') return false
+					else if (reply.type === 'error') console.error(`ghost: ${reply.message}`)
+					else if (reply.type !== 'settled') {
+						// Inputs queued ahead of this one stream here too; show from this one on.
+						if (
+							reply.type === 'entry' &&
+							reply.entry.kind === 'user' &&
+							reply.entry.askId === request.id
+						)
+							ours = true
+						else if (ours) printed = show(reply) !== '' || printed
+					} else if (reply.status === 'failed') {
+						console.error(`ghost: ${reply.failure.kind}: ${reply.failure.message}`)
+						if (reply.failure.kind === 'auth') console.error('ghost: sign in with `ghost login`')
+					}
+					// Nothing streamed on this connection, as after a reconnect: show the whole answer.
+					else if (!printed) process.stdout.write(`${reply.text}\n`)
+					return reply.type === 'settled' || reply.type === 'error'
+				})
+				return failed ? 1 : 0
+			})
 		}
 		case 'observe': {
 			// Only the selection, --json and --id apply; another option must not be silently dropped.
@@ -154,29 +151,23 @@ async function run(argv: string[]): Promise<number> {
 				text,
 				cwd: volumeCwd(process.cwd(), root)
 			}
-			// The same id every time: the ghost observes it once, however often it is sent.
-			for (let attempt = 0; ; attempt++) {
+			return retryLost(async () => {
 				let code = 1
-				try {
-					await exchange(await connectOrStart(dir), request, (reply) => {
-						if (reply.type !== 'observed' && reply.type !== 'error') return false
-						// A daemon from before `observe` refuses it as an unknown request: a failure.
-						if (values.json) json(reply)
-						else if (reply.type === 'error') console.error(`ghost: ${reply.message}`)
-						else if (reply.status === 'remark') process.stdout.write(`${reply.text}\n`)
-						else if (reply.status === 'busy') console.error('ghost: busy')
-						else if (reply.status === 'failed')
-							console.error(`ghost: ${reply.failure.kind}: ${reply.failure.message}`)
-						if (reply.type === 'observed')
-							code = reply.status === 'busy' ? BUSY : reply.status === 'failed' ? 1 : 0
-						return true
-					})
-					return code
-				} catch (error) {
-					if (error instanceof Lost && attempt < RETRIES) continue
-					return refuse(error instanceof Error ? error.message : String(error), 1)
-				}
-			}
+				await exchange(await connectOrStart(dir), request, (reply) => {
+					if (reply.type !== 'observed' && reply.type !== 'error') return false
+					// A daemon from before `observe` refuses it as an unknown request: a failure.
+					if (values.json) json(reply)
+					else if (reply.type === 'error') console.error(`ghost: ${reply.message}`)
+					else if (reply.status === 'remark') process.stdout.write(`${reply.text}\n`)
+					else if (reply.status === 'busy') console.error('ghost: busy')
+					else if (reply.status === 'failed')
+						console.error(`ghost: ${reply.failure.kind}: ${reply.failure.message}`)
+					if (reply.type === 'observed')
+						code = reply.status === 'busy' ? BUSY : reply.status === 'failed' ? 1 : 0
+					return true
+				})
+				return code
+			})
 		}
 		case 'quick': {
 			const text = positionals.join(' ')
@@ -206,7 +197,7 @@ async function run(argv: string[]): Promise<number> {
 		}
 		case 'watch': {
 			const show = values.json ? print : printer({ echo: true })
-			await exchange(await connectOrStart(dir), undefined, (reply) => {
+			await exchange(await connectOrStart(dir), { type: 'watch' }, (reply) => {
 				show(reply)
 				return false
 			})

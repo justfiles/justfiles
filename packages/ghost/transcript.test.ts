@@ -21,13 +21,17 @@ it('replaces the transcript after a watch gap, including a reset outside the win
 	const missed = ask(4)
 	const visible = ask(7)
 	const view = { conversation, entries: [first], docs: {} }
-	const load = vi.fn(async () => ({ records: [reset, missed, visible], observing: false }))
+	const load = vi.fn(async () => ({
+		records: [reset, missed, visible],
+		reset: reset.id,
+		observing: false
+	}))
 	const transcript = createTranscript({ records: [first], observing: false }, view, load)
 	const changes = await transcript.apply({ ...view, before: missed.id, entries: [visible] })
 	expect(changes).toMatchObject([
 		{
 			type: 'snapshot',
-			transcript: { entries: [{ kind: 'reset', id: 3 }, { id: 4 }, { id: 7 }] }
+			transcript: { session: '0/3', entries: [{ kind: 'reset', id: 3 }, { id: 4 }, { id: 7 }] }
 		}
 	])
 	expect(load).toHaveBeenCalledWith(visible.id)
@@ -105,7 +109,7 @@ it('shows nothing of an observation live but its remark, and says it is observin
 	expect([...started, ...working, ...typing]).toEqual([
 		{ type: 'status', status: expect.objectContaining({ busy: true, observing: true }) }
 	])
-	expect(transcript.current().transcript).toEqual({
+	expect(transcript.current().transcript).toMatchObject({
 		entries: [expect.objectContaining({ id: 1 }), expect.objectContaining({ id: 2 })]
 	})
 	const said = await transcript.apply({ ...view, entries: [answer(6, 'Try x.')], docs: {} })

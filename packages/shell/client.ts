@@ -13,12 +13,12 @@ export class Lost extends Error {
 }
 
 /**
- * Send `request` (none: only listen) over `socket` and hand every reply to `onReply` until
+ * Send `request` over `socket` and hand every reply to `onReply` until
  * it returns true, then close. Rejects with `Lost` when the daemon goes away first.
  */
 export function exchange(
 	socket: Socket,
-	request: Request | undefined,
+	request: Request,
 	onReply: (reply: Reply) => boolean
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
@@ -37,8 +37,18 @@ export function exchange(
 		socket.on('close', () => {
 			if (!finished) reject(new Lost())
 		})
-		if (request !== undefined) socket.write(encode(request))
+		socket.write(encode(request))
 	})
+}
+
+export async function retryLost<T>(attempt: () => Promise<T>): Promise<T> {
+	for (let retries = 0; ; retries++) {
+		try {
+			return await attempt()
+		} catch (error) {
+			if (!(error instanceof Lost) || retries === 3) throw error
+		}
+	}
 }
 
 /** Connect to the daemon in `dir`; when nothing answers, start it and retry. */

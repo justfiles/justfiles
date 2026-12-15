@@ -25,7 +25,7 @@
          (ghost--calls (make-hash-table :test #'equal))
          (ghost--sending nil) (ghost--running nil) (ghost--activity nil)
          (ghost--activity-overlay nil) (ghost--activity-timer nil) (ghost--turn nil)
-         (ghost--mark nil) (ghost--last-id nil)
+         (ghost--mark nil) (ghost--last-id nil) (ghost--session-id nil)
          (ghost-clear-file (make-temp-name
                             (expand-file-name "ghost-clear" temporary-file-directory))))
      (when (get-buffer "*ghost*") (kill-buffer "*ghost*"))
@@ -50,7 +50,10 @@
 (defun ghost-test--snapshot (&rest entries)
   "A snapshot event of ENTRIES, idle."
   `((type . "snapshot")
-    (transcript (entries . ,(vconcat entries)))
+    (transcript (session . ,(or (seq-some (lambda (entry)
+                                            (when (equal (alist-get 'kind entry) "reset")
+                                              (alist-get 'id entry))) entries) 0))
+                (entries . ,(vconcat entries)))
     (status (busy) (queued . 0))))
 
 (ert-deftest ghost-test-renders-a-turn-with-folded-tool-calls ()
@@ -933,7 +936,7 @@
                           (insert-file-contents (expand-file-name "ask.args" dir))
                           (split-string (buffer-string) "\n" t))
                         (list (directory-file-name (file-truename dir))
-                              "ask" "--json"
+                              "ask" "--json" "--reply-only"
                               "--context=From Emacs: the buffer x, line 1"
                               "--" "-not an option"))))
       (delete-directory dir t))))
@@ -981,7 +984,7 @@
              (ghost-test-explain t)
              (while (> ghost--asks 0) (accept-process-output nil 0.05))
              (should (equal (ghost-test--args dir "ask")
-                            (concat "ask\n--json\n--context=From Emacs: the buffer "
+                            (concat "ask\n--json\n--reply-only\n--context=From Emacs: the buffer "
                                     (buffer-name) ", line 1\n--\nExplain it.\n\nan"))))))
       (fmakunbound 'ghost-test-explain)
       (when (get-buffer "*ghost quick*") (kill-buffer "*ghost quick*"))

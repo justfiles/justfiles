@@ -47,7 +47,10 @@ a directory, or `-` for none. A workspace default overrides the optional
 global `kb` setting. Use absolute or home-relative paths in settings.
 Unreachable directories fail selection. Detach an offline KB with `--kb -`.
 
-Load [ghost.el](../shell/emacs/ghost.el) and the matching CLI together.
+Add the [Emacs directory](../shell/emacs) to `load-path` and load `ghost`.
+Keep the Emacs modules, CLI and daemon on the same version. Emacs uses
+one `ghost watch --json` stream to draw the transcript and sends asks with
+`--reply-only`. Ordinary `ghost ask --json` clients still get a stream.
 Use `M-x ghost-switch-agent`, `ghost-switch-kb` and `ghost-pin-workspace`.
 A prefix argument unpins the workspace. An empty KB selection restores
 defaults. Use `ghost-open-agent`, `ghost-open-kb` or `ghost-open-workspace`
@@ -156,6 +159,33 @@ database together with the home and agent ID. Two aliases to one directory
 share context. Moving a directory starts a fresh task without changing the
 agent's core memory. A workspace or KB needs no
 Ghost-specific files.
+
+## Conversation state
+
+The shell gives Pi a local SQLite database for each selection. Pi records
+inputs, tool work and answers there so a restart can resume a turn and a
+retry can recover the outcome of the same request.
+
+Pi compacts the model context as it fills. The daily boundary and
+`ghost new` start a fresh session. Both operations leave older entries in
+SQLite. Ghost checks the size of live SQLite pages at startup and when
+starting a new session. Above 64 MiB it can rotate to fresh Pi tables.
+An active turn can exceed the limit until the next check.
+
+Rotation waits for the transcript mirror and notes to be saved. It carries
+forward the consolidation date, the transcript numbering and the outcomes
+of the latest 50 asks and 50 observations. The session ID in each watch
+snapshot changes on reset or rotation and survives context compaction.
+
+## Workspace and shell
+
+Ghost adapts a `Volume` to Pi's file tools. A host can supply a Pi `Shell`
+as `GhostDeps.bash`. Use `scope: 'volume'` for an implementation that sees
+only workspace paths. The macOS shell uses `scope: 'device'`, maps the
+working directory to disk and sets `$GHOST_VOLUME`. The host enforces the
+credential directory exclusion. Pi handles command execution, cancellation
+and output limits. A host without an adapter can still use the file tools.
+A custom tool with the same name replaces a built-in.
 
 ## How an ask gets its context
 

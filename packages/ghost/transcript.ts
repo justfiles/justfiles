@@ -6,7 +6,7 @@ import type {
 	LiveState,
 	UsageState
 } from '@earendil-works/pi-durable'
-import type { GhostStatus, Transcript, TranscriptEntry, TranscriptEvent } from './types.ts'
+import type { GhostStatus, TranscriptEntry, TranscriptEvent } from './types.ts'
 
 /**
  * The entry kind of an ask: a user message whose data holds the asking client's cwd, and its
@@ -28,6 +28,7 @@ type Content = readonly { type: string; text?: string }[] | string
  */
 export interface Loaded {
 	records: readonly EntryRecord[]
+	reset?: number
 	observing: boolean
 }
 
@@ -46,12 +47,17 @@ export function step(
 		observing = false
 	const entry = toEntry(record)
 	if (!observing || entry === undefined) return { observing, entry }
-	const remark =
-		entry.kind === 'assistant' &&
-		entry.toolCalls.length === 0 &&
-		entry.error === undefined &&
-		entry.text.trim() !== ''
-	return { observing, entry: remark || entry.kind === 'compaction' ? entry : undefined }
+	return { observing, entry: isRemark(record) || entry.kind === 'compaction' ? entry : undefined }
+}
+
+export function isRemark(record: EntryRecord) {
+	const message = record.model?.[0]
+	return (
+		message?.role === 'assistant' &&
+		(message.stopReason === 'stop' || message.stopReason === 'toolUse') &&
+		!message.content.some((block) => block.type === 'toolCall') &&
+		text(message.content).trim() !== ''
+	)
 }
 
 /** What people see of `records`, and whether the newest answers an observation. */
@@ -70,8 +76,10 @@ function fold(records: readonly EntryRecord[], observing: boolean) {
 export function createTranscript(
 	initial: Loaded,
 	view: ConversationView,
-	loadAt: (at: EntryId) => Promise<Loaded>
+	loadAt: (at: EntryId) => Promise<Loaded>,
+	generation = 0
 ) {
+	let reset = initial.reset ?? 0
 	let records = [...initial.records]
 	// Whether the entries before the first record answer an observation, and whether the newest does.
 	let seed = initial.observing
@@ -95,8 +103,12 @@ export function createTranscript(
 
 	function current(): Extract<TranscriptEvent, { type: 'snapshot' }> {
 		const { entries } = fold(records, seed)
-		const transcript: Transcript = partial === undefined ? { entries } : { entries, partial }
-		return { type: 'snapshot', transcript, status }
+		const session = `${generation}/${reset}`
+		return {
+			type: 'snapshot',
+			transcript: partial === undefined ? { session, entries } : { session, entries, partial },
+			status
+		}
 	}
 
 	async function apply(next: ConversationView): Promise<TranscriptEvent[]> {
@@ -105,6 +117,7 @@ export function createTranscript(
 		if (next.before !== undefined && next.before > newest) {
 			const at = next.entries.at(-1)?.id ?? next.before
 			const loaded = await loadAt(at)
+			reset = loaded.reset ?? 0
 			records = [...loaded.records]
 			seed = loaded.observing
 			observing = fold(records, seed).observing
@@ -125,6 +138,7 @@ export function createTranscript(
 		for (const record of next.entries) {
 			if (record.id <= newest) continue
 			newest = record.id
+			if (record.kind === 'pi.reset') reset = record.id
 			const shown = step(record, observing)
 			observing = shown.observing
 			if (record.head !== undefined) {

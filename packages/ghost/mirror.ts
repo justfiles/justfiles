@@ -60,27 +60,30 @@ export function createMirror({
 	let torn: string | undefined
 	// Whether the entries after the mark answer an observation, whose work it leaves out.
 	let observing = false
-	let chain: Promise<void> = Promise.resolve()
+	let chain = Promise.resolve(true)
 	let queued = false
 	let stopped = false
 	return { sync, stop }
 
 	/** No pass starts after this; resolves when the running one ends. */
-	function stop(): Promise<void> {
+	function stop() {
 		stopped = true
 		return chain
 	}
 
-	function sync(): Promise<void> {
+	function sync() {
 		if (!queued && !stopped) {
 			queued = true
-			chain = chain
-				.then(() => {
-					queued = false
-					return stopped ? undefined : pass()
-				})
-				// A failed pass leaves the mark where it was; the next one tries again from there.
-				.catch(() => {})
+			chain = chain.then(async () => {
+				queued = false
+				if (stopped) return false
+				try {
+					await pass()
+					return true
+				} catch {
+					return false
+				}
+			})
 		}
 		return chain
 	}

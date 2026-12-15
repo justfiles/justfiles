@@ -16,8 +16,7 @@
 		"@earendil-works/pi-ai": "1.10.0",
 		"@earendil-works/pi-durable": "1.10.0",
 		"@justfiles/fs": "workspace:*",
-		"gpt-tokenizer": "3.4.0",
-		"just-bash": "3.6.0"
+		"gpt-tokenizer": "3.4.0"
 	},
 	"devDependencies": {
 		"@justfiles/tsconfig": "workspace:*",

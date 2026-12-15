@@ -33,7 +33,7 @@ user dialogue.
   selection, working directory and stable request ID through retries. Reject
   unsupported clients/daemons rather than falling back to an ordinary ask.
 - **Ghost** admits a tagged `ghost.observe` input to the same root used by
-  [ask](ghost.ts). Put the event data in model-visible content as well as
+  [ask](conversation.ts). Put the event data in model-visible content as well as
   identifying its origin in durable metadata. A bookkeeping entry alone
   doesn't tell the model anything. Treat source, diagnostics and terminal
   text as untrusted data, never as the user's words.
@@ -302,11 +302,10 @@ sends nothing.
   in a line too long to drop. A batch still over the 65,536 characters
   `ghost observe` takes is cut there, and its changes come again with
   the next. Every omission is marked.
-- **A reset.** When the watch shows the session was reset since summon,
-  the unsent activity and the baselines are dropped: the first diff after
-  it is “since the session was reset”. The watch runs for as long as the
-  ghost is summoned, so this comes before the next batch, unless the two
-  cross.
+- **A reset.** Companion compares the session ID on watch snapshots.
+  A changed ID drops pending activity and file baselines. A late reply
+  from the old session cannot advance a baseline in the new one.
+  Reconnecting to the same session preserves unsent edits.
 - **Limits.** Three promises hold this far, and no further:
   - *Nothing goes to another conversation.* Where an event, a cause for
     a batch or a file is from is judged when it is reported and again as
@@ -335,8 +334,8 @@ sends nothing.
 
 ### Builds
 
-Shipped in ghost-companion.el: the source `compilation-finished`, the one
-listed as `observe` as it comes.
+The [build hooks](../shell/emacs/ghost-companion-build.el) supply
+`compilation-finished`, the default source that triggers an observation.
 
 - **Which.** A job of `compile`, `recompile` or `project-compile`: one in
   `compilation-mode` itself. Not grep or another mode made from
