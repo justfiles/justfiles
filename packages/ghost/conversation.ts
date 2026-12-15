@@ -89,7 +89,6 @@ export async function conversation(
 	}
 
 	async function renew(handoff?: string) {
-		await session.waitForIdle()
 		const reset = await session.renew(handoff)
 		if (!reset || handoff !== undefined || settling > 0) return
 		if (session.snapshot().status.consolidation?.running) return

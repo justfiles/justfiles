@@ -4,12 +4,15 @@ import {
 	type ConversationId,
 	type Cursor,
 	createRegistry,
+	defineDoc,
 	defineExtension,
 	defineTool,
 	type EntryId,
 	type EntryRecord,
 	Harness,
 	hook,
+	InboxDoc,
+	type InboxState,
 	LiveDoc,
 	type ToolRegistration,
 	ToolTask,
@@ -66,8 +69,15 @@ const context = BACKGROUND_CONTEXT
 
 /** The memo of a compaction's note, so a compaction rerun after a crash appends the same one. */
 const NOTE_MEMO = 'ghost.note'
-/** The entry kind that marks a reset's note as taken; the model never sees it. */
-const NOTED = 'ghost.noted'
+const NoteProgress = defineDoc({
+	kind: 'ghost.notes',
+	version: 1,
+	scope: 'conversation',
+	history: 'latest',
+	fork: 'initial',
+	initial: () => ({ through: -1 }),
+	checkpointWhen: () => true
+})
 /** The hour a day starts at when the settings name none. */
 const DAY_BOUNDARY = 4
 
@@ -292,10 +302,11 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		return false
 	}
 
-	async function latestReset(head: EntryRecord | undefined) {
-		while (head && head.kind !== 'pi.reset')
-			head = await storage.findLatestHeadMarker(root.id, (head.id - 1) as EntryId, context)
-		return head?.id
+	async function* resets(head: EntryRecord | undefined, ctx: Context, through = 0) {
+		while (head && head.id > through) {
+			if (head.kind === 'pi.reset') yield head.id
+			head = await storage.findLatestHeadMarker(root.id, (head.id - 1) as EntryId, ctx)
+		}
 	}
 
 	// The mirror reads pi's entries, not the stream, so it also has those a reset or compaction
@@ -342,7 +353,8 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		const { entries: records, head } = await root.context(context, { at })
 		const first = records.find((record) => record.head === undefined)?.id
 		const observing = first !== undefined && (await observingThrough((first - 1) as EntryId))
-		return { records, observing, reset: await latestReset(head) }
+		for await (const reset of resets(head, context)) return { records, observing, reset }
+		return { records, observing }
 	}
 	const initial = await loadAt()
 	const transcript = createTranscript(initial, stream.value, loadAt, opts)
@@ -377,16 +389,24 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 	void mirror.sync()
 
 	const alive = withCancel(context)
-	let noting = initial.reset ? recoverNotes(initial.reset) : Promise.resolve(undefined)
+	const initialReset = initial.reset
+	const queuedReset = hasReset(stream.value.docs['pi.inbox'] as InboxState | undefined)
+	let noting = queuedReset || initialReset ? recoverNotes(queuedReset) : Promise.resolve(undefined)
 
-	function recoverNotes(reset?: number) {
-		return notePendingResets(alive.context, reset).catch(() => undefined)
+	function hasReset(inbox?: InboxState) {
+		return (
+			inbox?.items.some((item) => item.mode === 'write' && item.entry.kind === 'pi.reset') ?? false
+		)
+	}
+
+	function recoverNotes(waitForReset: boolean) {
+		return notePendingResets(alive.context, waitForReset).catch(() => undefined)
 	}
 
 	async function renew(handoff?: string) {
 		await noting
 		await root.reset(handoff, context)
-		noting = recoverNotes()
+		noting = recoverNotes(true)
 		const reset = await noting
 		await prompt.preview()
 		return reset
@@ -404,37 +424,61 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		return day(new Date(began)) < day(new Date())
 	}
 
-	function notedReset(entry?: EntryRecord) {
-		return entry?.kind === NOTED ? (entry.data as { reset: EntryId }).reset : undefined
+	async function markNoted(reset: number, context: Context) {
+		await root.commit(async (tx) => {
+			const progress = await tx.doc(NoteProgress, root.id)
+			progress.through = reset
+		}, context)
 	}
 
-	async function notePendingResets(context: Context, lastReset?: number) {
-		if (lastReset) {
-			const query = { minEntryId: (lastReset + 1) as EntryId, order: 'ascending' as const }
-			const [after] = (await root.entries(query, 1, undefined, context)).items
-			if (notedReset(after) === lastReset) return
-		}
-		await root.waitForIdle(context)
-		const pending: { reset: EntryId; previous?: EntryId }[] = []
-		let notedThrough: EntryId | undefined
-		let newest: EntryRecord | undefined
-		for await (const entry of history(context)) {
-			newest ??= entry
-			const last = pending.at(-1)
-			if (last && !last.previous) last.previous = entry.id
-			notedThrough ??= notedReset(entry)
-			if (notedThrough && entry.id <= notedThrough) break
-			if (entry.kind === 'pi.reset') pending.push({ reset: entry.id })
-		}
+	async function legacyProgress(context: Context) {
+		if (!initialReset) return 0
+		const query = { minEntryId: (initialReset + 1) as EntryId, order: 'ascending' as const }
+		const [after] = (await root.entries(query, 1, undefined, context)).items
+		if (after?.kind === 'ghost.noted' && (after.data as { reset: number }).reset === initialReset)
+			return initialReset
+		for await (const entry of history(context))
+			if (entry.kind === 'ghost.noted') return (entry.data as { reset: number }).reset
+		return 0
+	}
 
-		for (const { reset, previous } of pending.toReversed()) {
-			if (previous !== undefined) {
-				const { messages } = await root.context(context, { at: previous })
+	async function finishReset(context: Context) {
+		await root.waitForIdle(context)
+		const pending = await root.commit(
+			async (tx) => hasReset(await tx.doc(InboxDoc, root.id)),
+			context
+		)
+		if (!pending) return
+		await root.submit({ type: 'write', entry: { kind: 'ghost.resume' } }, context)
+		await root.waitForIdle(context)
+	}
+
+	async function notePendingResets(context: Context, waitForReset: boolean) {
+		if (waitForReset) await finishReset(context)
+		const { tail, head, through } = await root.commit(
+			async (tx) => ({
+				tail: await tx.latestEntryId(root.id),
+				head: await tx.latestHeadMarker(root.id),
+				through: (await tx.doc(NoteProgress, root.id)).through
+			}),
+			context
+		)
+		if (!head || head.id <= through) return
+		const noted = through < 0 ? await legacyProgress(context) : through
+		if (through < 0) await markNoted(noted, context)
+
+		const pending: EntryId[] = []
+		for await (const reset of resets(head, context, noted)) pending.push(reset)
+		for (const reset of pending.reverse()) {
+			const query = { maxEntryId: (reset - 1) as EntryId }
+			const [previous] = (await root.entries(query, 1, undefined, context)).items
+			if (previous) {
+				const { messages } = await root.context(context, { at: previous.id })
 				await notes.append(await notes.take(messages, context.abortSignal))
 			}
-			await root.submit({ type: 'write', entry: { kind: NOTED, data: { reset } } }, context)
+			await markNoted(reset, context)
 		}
-		return newest?.kind === 'pi.reset' ? newest.id : undefined
+		return head.kind === 'pi.reset' && head.id === tail ? head.id : undefined
 	}
 
 	/** Once nothing more is queued, consolidation may run without holding up an answer. */
@@ -456,7 +500,6 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		answered,
 		snapshot: transcript.current,
 		cancel: alive.cancel,
-		waitForIdle: () => root.waitForIdle(alive.context),
 		async checkpoint(reset: EntryId) {
 			if (!(await mirror.sync())) return
 			const from = await consolidationFrom(root, context)

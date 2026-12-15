@@ -1,4 +1,6 @@
+import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
+import { createRegistry, Harness } from '@earendil-works/pi-durable'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import { volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
@@ -12,6 +14,7 @@ import {
 	dec,
 	faux,
 	gate,
+	models,
 	openBounded,
 	openOn,
 	snapshotOf,
@@ -145,6 +148,73 @@ describe('state rotation', () => {
 		expect(snapshotOf(ghost).transcript.session).toBe(session)
 		expect(snapshotOf(ghost).transcript.entries).toHaveLength(4)
 		expect(faux.state.callCount).toBe(2)
+	})
+
+	it('lets Pi place a reset ahead of a queued follow-up', async () => {
+		const ghost = await openBounded(await openNodeSqliteState(':memory:'), volume(memStore()), 0)
+		const held = gate()
+		faux.setResponses([
+			async () => {
+				await held.wait
+				return fauxAssistantMessage('one')
+			},
+			fauxAssistantMessage('two'),
+			fauxAssistantMessage('- First.')
+		])
+		const first = ghost.ask('first', { id: 'a' })
+		const followUp = ghost.ask('second', { id: 'b' })
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(1))
+		const renewal = ghost.newSession()
+		try {
+			await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(2))
+		} finally {
+			held.resolve()
+			await Promise.all([first, followUp, renewal])
+		}
+		expect(snapshotOf(ghost).transcript.entries).toMatchObject([
+			{ kind: 'reset' },
+			{ kind: 'user', text: 'second' },
+			{ kind: 'assistant', text: 'two' }
+		])
+	})
+
+	it('honors notes saved by older versions after reopening', async () => {
+		const path = stateFile()
+		const storage = await SqliteStorage.open(await openNodeSqliteState(path))
+		const harness = await Harness.open(storage, { models, registry: createRegistry() }, context)
+		const root = await harness.root(context)
+		await root.reset('old question', context)
+		await root.reset(undefined, context)
+		const reset = (await root.context(context)).head?.id
+		if (!reset) throw new Error('missing reset')
+		await root.submit({ type: 'write', entry: { kind: 'ghost.noted', data: { reset } } }, context)
+		await harness.close(context)
+
+		const ghost = await openOn(path)
+		await ghost.newSession()
+		expect(faux.state.callCount).toBe(0)
+	})
+
+	it('finds reset boundaries without paging through past turns', async () => {
+		const ghost = await openOn(':memory:')
+		faux.setResponses(
+			['one', '- First.', 'two', '- Second.'].map((text) => fauxAssistantMessage(text))
+		)
+		await ghost.ask('first', { id: 'a' })
+		const scans = vi.spyOn(SqliteStorage.prototype, 'scanEntries')
+		try {
+			await ghost.newSession()
+			await ghost.ask('second', { id: 'b' })
+			await ghost.newSession()
+			expect(
+				scans.mock.calls.filter(
+					([query, limit]) => query.order !== 'ascending' && !query.maxEntryId && limit > 1
+				)
+			).toEqual([])
+		} finally {
+			scans.mockRestore()
+		}
+		expect(faux.state.callCount).toBe(4)
 	})
 
 	async function strandAsk(ghost: Ghost) {
