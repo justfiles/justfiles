@@ -17,6 +17,7 @@ import {
 	openOn,
 	put,
 	record,
+	rotateAndReopen,
 	shellTool,
 	snapshotOf,
 	stateFile,
@@ -420,37 +421,9 @@ describe('observations', () => {
 		await second.close()
 
 		faux.setResponses([fauxAssistantMessage('- Watched a build.')])
-		const rotated = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
-		await rotated.newSession()
-		expect(snapshotOf(rotated).transcript.entries).toEqual([])
+		const rotated = await rotateAndReopen(path)
 		expect(await rotated.observe('ran ./count', { id: 'o' })).toEqual(remark)
 		expect(faux.state.callCount).toBe(2)
-	})
-
-	it('serves retries and turns new observations away while SQLite reclaims the old tables', async () => {
-		const state = await openNodeSqliteState(':memory:')
-		const ghost = await openBounded(state, volume(memStore()), 0)
-		faux.setResponses([silence(), fauxAssistantMessage('notes')])
-		const observed = await ghost.observe('saved', { id: 'o' })
-		const vacuum = gate()
-		const held = gate()
-		const exec = state.exec.bind(state)
-		state.exec = async (sql) => {
-			if (sql === 'VACUUM') {
-				vacuum.resolve()
-				await held.wait
-			}
-			return exec(sql)
-		}
-		const renewal = ghost.newSession()
-		await vacuum.wait
-		try {
-			expect(await ghost.observe('build', { id: 'new' })).toEqual({ id: 'new', status: 'busy' })
-			expect(await ghost.observe('saved', { id: 'o' })).toEqual(observed)
-		} finally {
-			held.resolve()
-			await renewal
-		}
 	})
 
 	it('never reports busy for a retry whose lookup fails during renewal', async () => {
@@ -487,17 +460,16 @@ describe('observations', () => {
 		expect(await reopened.observe('build', { id: 'o' })).toEqual(observed)
 	})
 
-	it('keeps an observation across rotation and defers the next rotation for a handoff', async () => {
-		const state = await openNodeSqliteState(':memory:')
-		const ghost = await openBounded(state, volume(memStore()), 0)
+	it('preserves a handoff on shutdown even above the cap', async () => {
+		const path = stateFile()
+		const ghost = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
 		faux.setResponses([silence(), fauxAssistantMessage('notes')])
 		const result = await ghost.observe('build', { id: 'o' })
-		await ghost.newSession()
 		await ghost.newSession('fresh')
-		expect(await state.get('SELECT generation FROM ghost_state')).toEqual({ generation: 1 })
-		expect(await ghost.observe('build', { id: 'o' })).toEqual(result)
-		await expect(ghost.ask('why?', { id: 'o' })).rejects.toThrow(/request o/)
-		expect(snapshotOf(ghost).transcript.entries).toMatchObject([
+		await ghost.close()
+		const reopened = await openOn(path)
+		expect(await reopened.observe('build', { id: 'o' })).toEqual(result)
+		expect(snapshotOf(reopened).transcript.entries).toMatchObject([
 			{ kind: 'reset', handoff: 'fresh' }
 		])
 		expect(faux.state.callCount).toBe(2)
@@ -516,9 +488,7 @@ describe('observations', () => {
 		await first.close()
 
 		faux.setResponses([fauxAssistantMessage('- Watched a lot.')])
-		const rotated = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
-		await rotated.newSession()
-		expect(snapshotOf(rotated).transcript.entries).toEqual([])
+		const rotated = await rotateAndReopen(path)
 		expect(await rotated.ask('Capital of France?', { id: 'a' })).toEqual({
 			id: 'a',
 			status: 'done',
@@ -585,9 +555,7 @@ describe('observations', () => {
 		await first.close()
 
 		faux.setResponses([fauxAssistantMessage('- Asked about France.')])
-		const rotated = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
-		await rotated.newSession()
-		expect(snapshotOf(rotated).transcript.entries).toEqual([])
+		const rotated = await rotateAndReopen(path)
 		await expect(rotated.observe('saved a.c', { id: 'a' })).rejects.toThrow(/request a/)
 		expect(faux.state.callCount).toBe(3)
 	})

@@ -47,7 +47,13 @@ import {
 	staySilent
 } from './observe.ts'
 import { layout } from './paths.ts'
-import { type Carried, prefixOf } from './rotation.ts'
+import {
+	currentGeneration,
+	dropOtherGenerations,
+	liveBytes,
+	prefixOf,
+	useGeneration
+} from './rotation.ts'
 import { ghostSections } from './sections.ts'
 import { DEFAULT_TIMEZONE, sessionDay } from './timezone.ts'
 import { ASK, createTranscript, type Loaded, OBSERVE } from './transcript.ts'
@@ -100,15 +106,7 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 			!(Number.isInteger(boundary) && boundary >= 0 && boundary < 24)
 		)
 			throw new Error(`dayBoundary is an hour from 0 to 23, or false, not ${boundary}`)
-		return await conversation(deps, maxBytes, (generation, carried, emit) =>
-			openOn(deps, {
-				...carried,
-				state: unclosable(deps.state),
-				generation,
-				idsBefore: carried.idsBefore ?? 0,
-				emit
-			})
-		)
+		return await conversation(deps, (emit) => openOn(deps, maxBytes, emit))
 	} catch (error) {
 		await deps.state.close()
 		throw error
@@ -128,15 +126,14 @@ function unclosable(db: StateDatabase): StateDatabase {
 	}
 }
 
-interface GenerationOptions extends Carried {
-	state: StateDatabase
-	generation: number
-	idsBefore: number
-	emit(event: TranscriptEvent): void
-}
-
-/** The ghost on one generation of its state. */
-async function openOn(deps: GhostDeps, opts: GenerationOptions) {
+async function openOn(
+	deps: GhostDeps,
+	maxBytes: number,
+	publish: (event: TranscriptEvent) => void
+) {
+	const { generation, carried } = await currentGeneration(deps.state)
+	const { idsBefore = 0, from } = carried
+	await dropOtherGenerations(deps.state, generation).catch(() => {})
 	const env = volumeEnv(deps.volume, deps.deny, deps.bash)
 	const model = deps.settings?.model
 	const timeZone = deps.settings?.timeZone ?? DEFAULT_TIMEZONE
@@ -269,7 +266,9 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			tasks: [consolidation]
 		})
 	)
-	const storage = await SqliteStorage.open(opts.state, { prefix: prefixOf(opts.generation) })
+	const storage = await SqliteStorage.open(unclosable(deps.state), {
+		prefix: prefixOf(generation)
+	})
 	const harness = await Harness.open(
 		storage,
 		{
@@ -318,7 +317,6 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		timeZone,
 		async *scan(after) {
 			// The mirror's ids run on across generations; pi's start again in each.
-			const { idsBefore } = opts
 			const own = after === undefined || after < idsBefore ? undefined : after - idsBefore
 			let cursor: Cursor | undefined
 			do {
@@ -332,9 +330,9 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		},
 		// An earlier generation's entries end where its run did.
 		observingAfter: (after) =>
-			after === undefined || after <= opts.idsBefore
+			after === undefined || after <= idsBefore
 				? Promise.resolve(false)
-				: observingThrough((after - opts.idsBefore) as EntryId)
+				: observingThrough((after - idsBefore) as EntryId)
 	})
 	// The shell record is written at open and at each turn's start and end, one write at a time.
 	let recording = Promise.resolve()
@@ -357,9 +355,12 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		return { records, observing }
 	}
 	const initial = await loadAt()
-	const transcript = createTranscript(initial, stream.value, loadAt, opts)
+	const transcript = createTranscript(initial, stream.value, loadAt, {
+		generation,
+		session: carried.session
+	})
 	let busy = transcript.current().status.busy
-	const emit = (events: TranscriptEvent[]) => events.forEach(opts.emit)
+	const emit = (events: TranscriptEvent[]) => events.forEach(publish)
 	report = (usage) => emit(transcript.measured(usage))
 	await prompt.preview()
 	stream.start(async (call) => {
@@ -380,7 +381,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			harness,
 			root,
 			consolidation,
-			{ on: deps.settings?.consolidate !== false, timeZone, from: opts.from },
+			{ on: deps.settings?.consolidate !== false, timeZone, from },
 			context
 		)
 	)
@@ -403,13 +404,10 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		return notePendingResets(alive.context, waitForReset).catch(() => undefined)
 	}
 
-	async function renew(handoff?: string) {
-		await noting
+	async function reset(handoff?: string) {
 		await root.reset(handoff, context)
-		noting = recoverNotes(true)
-		const reset = await noting
-		await prompt.preview()
-		return reset
+		noting = noting.then(() => recoverNotes(true)).then(() => prompt.preview())
+		return { finished: noting }
 	}
 
 	/** Start a new session when the context began on an earlier day than the one now. */
@@ -421,7 +419,8 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		const began = Math.min(...messages.map((message) => message.timestamp))
 		if (began === Number.POSITIVE_INFINITY) return false
 		const day = (at: Date) => sessionDay(at, timeZone, dayBoundary)
-		return day(new Date(began)) < day(new Date())
+		if (day(new Date(began)) >= day(new Date())) return false
+		return root.commit(async (tx) => !hasReset(await tx.doc(InboxDoc, root.id)), context)
 	}
 
 	async function markNoted(reset: number, context: Context) {
@@ -455,9 +454,8 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 
 	async function notePendingResets(context: Context, waitForReset: boolean) {
 		if (waitForReset) await finishReset(context)
-		const { tail, head, through } = await root.commit(
+		const { head, through } = await root.commit(
 			async (tx) => ({
-				tail: await tx.latestEntryId(root.id),
 				head: await tx.latestHeadMarker(root.id),
 				through: (await tx.doc(NoteProgress, root.id)).through
 			}),
@@ -478,7 +476,6 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			}
 			await markNoted(reset, context)
 		}
-		return head.kind === 'pi.reset' && head.id === tail ? head.id : undefined
 	}
 
 	/** Once nothing more is queued, consolidation may run without holding up an answer. */
@@ -492,37 +489,47 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		)
 	}
 
+	async function prepareRotation() {
+		if (
+			transcript.current().status.consolidation?.running ||
+			(await liveBytes(deps.state)) <= maxBytes
+		)
+			return
+		const nextDay = await consolidationFrom(root, context)
+		return root.commit(async (tx) => {
+			const head = await tx.latestHeadMarker(root.id)
+			if (head?.kind !== 'pi.reset' || head.model?.length) return
+			if (head.id !== (await tx.latestEntryId(root.id))) return
+			if ((await tx.doc(NoteProgress, root.id)).through !== head.id) return
+			if ((await tx.doc(LiveDoc, root.id)).run || (await tx.doc(InboxDoc, root.id)).items.length)
+				return
+			const session = transcript.sessionId(head.id)
+			const requests = await settledRequests(tx, root.id, idsBefore)
+			return { carried: { from: nextDay, idsBefore: idsBefore + head.id, session }, requests }
+		}, context)
+	}
+
 	return {
 		root,
 		harness,
-		renew,
+		reset,
 		newDay,
 		answered,
 		snapshot: transcript.current,
 		cancel: alive.cancel,
-		async checkpoint(reset: EntryId) {
-			if (!(await mirror.sync())) return
-			const from = await consolidationFrom(root, context)
-			const requests = await root.commit(
-				(tx) => settledRequests(tx, root.id, opts.idsBefore),
-				context
-			)
-			const newest = (await root.entries({}, 1, undefined, context)).items[0]?.id ?? 0
-			const idsBefore = opts.idsBefore + newest
-			const session = transcript.sessionId(reset)
-			return { carried: { from, idsBefore, session }, requests }
-		},
 		async close() {
-			alive.cancel()
 			await noting
 			await stream.stop()
-			// An idle ghost leaves its mirror whole. A running turn is cut off where it is instead
-			// of waiting for the mirror, which catches up at the next open.
-			if (!busy) await mirror.sync()
+			const saved =
+				!busy && (await mirror.sync()) ? await prepareRotation().catch(() => undefined) : undefined
 			await harness.close(context)
 			await mirror.stop()
 			await recording
 			await env.close()
+			if (saved)
+				await useGeneration(deps.state, generation + 1, saved.carried, saved.requests)
+					.then(() => dropOtherGenerations(deps.state, generation + 1))
+					.catch(() => {})
 		}
 	}
 }

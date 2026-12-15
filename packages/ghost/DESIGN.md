@@ -170,13 +170,16 @@ Pi compacts the model context as it fills. The daily boundary and
 `ghost new` start a fresh session. Neither operation frees old SQLite
 entries. Reopening a conversation resumes it even above 64 MiB.
 
-After a reset, Ghost can move to fresh Pi tables if live SQLite pages
-exceed 64 MiB. The notes and transcript must be saved first. Cleanup
-waits for a later reset if the session has a handoff, Pi resumed a queued
-ask, or work is still pending. The switch keeps the session ID, consolidation
-date, transcript numbering and outcomes of the latest 50 asks and 50
-observations. A watcher sees one session change per reset. Compaction
-and storage cleanup leave that identity alone.
+Pi schedules resets, follow-ups and steering. Ghost saves notes on the
+conversation each reset ended. It checks storage only during shutdown.
+If live SQLite pages exceed 64 MiB, Ghost can reclaim space once Pi has
+closed. The session must still be empty after a reset, with the notes and
+transcript saved and no work in progress or queued. A handoff or a new
+turn keeps that session intact, even when the daemon is idle.
+
+Cleanup preserves the session ID, consolidation date, transcript numbering
+and outcomes of the latest 50 asks and 50 observations. The next startup
+can finish removing old tables if cleanup was interrupted.
 
 ## Workspace and shell
 

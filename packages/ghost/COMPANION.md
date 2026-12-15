@@ -69,8 +69,9 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] [--id ID
 - **Outcome.** A remark goes to stdout, exit 0. Silence prints nothing,
   exit 0. Busy prints `ghost: busy` on stderr, exit 3: nothing was
   admitted, so keep the batch and merge it with later events. A turn
-  running or queued, or state being moved to a fresh store, is busy; the
-  observation never waits for it. A failure
+  running or queued is busy. The observation never waits for it.
+  Storage cleanup runs only after the daemon has stopped serving clients.
+  A failure
   goes to stderr, exit 1. A daemon without `observe` refuses it as
   `not a request`, exit 1; it is never retried as an ask or quick.
 - **`--json`** prints exactly one line, with the same exit statuses:

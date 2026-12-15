@@ -117,7 +117,7 @@ describe('the Volume is the world', () => {
 		])
 	})
 
-	it('keeps the supplied shell available across rotation and cleans up only at shutdown', async () => {
+	it('keeps the supplied shell available across resets and cleans up only at shutdown', async () => {
 		const cleanup = vi.fn(async () => {})
 		const exec = vi.fn<import('@earendil-works/pi-durable/env').Shell['exec']>(
 			async (_, options, context) => {

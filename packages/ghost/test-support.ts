@@ -10,7 +10,7 @@ import {
 } from '@earendil-works/pi-ai'
 import { type Volume, volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
-import { afterEach, beforeEach } from 'vitest'
+import { afterEach, beforeEach, expect } from 'vitest'
 import { openRotating } from './ghost.ts'
 import {
 	type Ghost,
@@ -77,6 +77,16 @@ export async function openBounded(
 	const ghost = await openRotating(depsOn(state, world, undefined, settings), maxBytes)
 	open.push(ghost)
 	return ghost
+}
+
+export async function rotateAndReopen(path: string, world = volume(memStore())) {
+	const ghost = await openBounded(await openNodeSqliteState(path), world, 0)
+	await ghost.newSession()
+	const { session } = snapshotOf(ghost).transcript
+	await ghost.close()
+	const reopened = await openOn(path, undefined, world)
+	expect(snapshotOf(reopened).transcript).toMatchObject({ session, entries: [] })
+	return reopened
 }
 
 const TEST_SHELL = { id: 'test', name: 'Test', kind: 'test' }

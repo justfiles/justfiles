@@ -11,6 +11,7 @@ import {
 	openBounded,
 	openOn,
 	put,
+	rotateAndReopen,
 	snapshotOf,
 	stateFile,
 	tables
@@ -266,12 +267,7 @@ describe('daily consolidation', () => {
 		})
 		await first.close()
 
-		const state = await openNodeSqliteState(path)
-		await state.exec('CREATE TABLE ballast (bytes BLOB)')
-		await state.run('INSERT INTO ballast VALUES (zeroblob(2097152))')
-		const ghost = await openBounded(state, world, 1024 * 1024)
-		await ghost.newSession()
-		expect(await tables(state)).not.toContain('ballast')
+		const ghost = await rotateAndReopen(path, world)
 		await put(world, '/.ghost/daily/2026-10-20.test.md', '- B.')
 		day('2026-10-21')
 		await ghost.ask('hi', { id: '2' })
@@ -321,7 +317,7 @@ describe('daily consolidation', () => {
 		expect(JSON.parse(row?.carried ?? '')).toEqual({ from: '2026-10-17' })
 	})
 
-	it('allows growth during the day and starts the next day in a fresh store', async () => {
+	it('starts a new day without changing the live store', async () => {
 		const world = volume(memStore())
 		const state = await openNodeSqliteState(':memory:')
 		const ghost = await openBounded(state, world, 1024 * 1024, { consolidate: false })
@@ -337,7 +333,7 @@ describe('daily consolidation', () => {
 		day('2026-10-20')
 		await ghost.ask('next day', { id: 'c' })
 		expect(snapshotOf(ghost).transcript.session).not.toBe(before)
-		expect(await tables(state)).not.toContain('ballast')
+		expect(await tables(state)).toContain('ballast')
 		expect(await ghost.ask('morning', { id: 'a' })).toMatchObject({ text: 'one' })
 		expect(faux.state.callCount).toBe(4)
 	})

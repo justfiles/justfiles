@@ -12,16 +12,7 @@ import {
 import { classifyFailure } from './failure.ts'
 import type { Session } from './ghost.ts'
 import { observation, observedOf } from './observe.ts'
-import {
-	type Carried,
-	currentGeneration,
-	dropOtherGenerations,
-	liveBytes,
-	REQUESTS_KEPT,
-	type Request,
-	recalledRequest,
-	useGeneration
-} from './rotation.ts'
+import { REQUESTS_KEPT, type Request, recalledRequest } from './rotation.ts'
 import { ASK, OBSERVE, text } from './transcript.ts'
 import type { Ghost, GhostDeps, Observed, Settled, TranscriptEvent } from './types.ts'
 
@@ -34,8 +25,7 @@ type Outcome = Observed | Settled
 
 export async function conversation(
 	{ state: db, bash }: GhostDeps,
-	maxBytes: number,
-	start: (generation: number, carried: Carried, emit: Listener) => Promise<Session>
+	start: (emit: Listener) => Promise<Session>
 ): Promise<Ghost> {
 	const listeners = new Set<Listener>()
 	function emit(event: TranscriptEvent) {
@@ -48,19 +38,11 @@ export async function conversation(
 		}
 	}
 
-	async function openGeneration(generation: number, carried: Carried) {
-		await dropOtherGenerations(db, generation).catch(() => {})
-		return start(generation, carried, emit)
-	}
-
-	let { generation, carried } = await currentGeneration(db)
-	let session = await openGeneration(generation, carried)
-	let switching = false
+	const session = await start(emit)
+	const { root } = session
 	let closed = false
-	let failed: unknown
 	let admissions = Promise.resolve()
 	let pending = 0
-	let settling = 0
 	const running = new Map<string, { kind: string; outcome: Promise<Outcome> }>()
 
 	function exclusive<T>(admit: () => Promise<T>) {
@@ -68,7 +50,6 @@ export async function conversation(
 		const next = admissions
 			.then(() => {
 				if (closed) throw new Error('Ghost closed')
-				if (failed) throw failed
 				return admit()
 			})
 			.finally(() => {
@@ -83,40 +64,9 @@ export async function conversation(
 
 	async function occupied(tx: Tx) {
 		return (
-			(await tx.doc(LiveDoc, session.root.id)).run !== undefined ||
-			(await tx.doc(InboxDoc, session.root.id)).items.length > 0
+			(await tx.doc(LiveDoc, root.id)).run !== undefined ||
+			(await tx.doc(InboxDoc, root.id)).items.length > 0
 		)
-	}
-
-	async function renew(handoff?: string) {
-		const reset = await session.renew(handoff)
-		if (!reset || handoff !== undefined || settling > 0) return
-		if (session.snapshot().status.consolidation?.running) return
-
-		let next: Carried
-		try {
-			if ((await liveBytes(db)) <= maxBytes || (await session.root.commit(occupied, context)))
-				return
-			const saved = await session.checkpoint(reset)
-			if (!saved || closed) return
-			next = saved.carried
-			await useGeneration(db, generation + 1, next, saved.requests)
-		} catch {
-			return
-		}
-
-		switching = true
-		generation++
-		try {
-			await session.close()
-			session = await openGeneration(generation, next)
-		} catch (error) {
-			failed = error
-			throw error
-		} finally {
-			switching = false
-		}
-		emit(session.snapshot())
 	}
 
 	async function recalled(id: string, kind: string) {
@@ -132,40 +82,35 @@ export async function conversation(
 		} = draft
 		const retired = await recalled(id, kind)
 		if (retired) return { outcome: Promise.resolve(retired) }
-		const root = session.root
 		const { known, busy } = await root.commit(async (tx) => {
 			const known = await requested(tx, root.id, id)
-			return { known, busy: !known && kind === OBSERVE && (await occupied(tx)) }
+			return { known, busy: !known && (await occupied(tx)) }
 		}, context)
-		if (busy) return
+		if (busy && kind === OBSERVE) return
 		if (known !== undefined && known !== kind) throw named(id, kind)
-		if (!known && draft.whenBusy !== 'steer' && (await session.newDay())) await renew()
-		const current = session
-		const submitted = await current.root.commit(async (tx) => {
+		if (!known && draft.whenBusy !== 'steer' && (await session.newDay())) {
+			const { finished } = await session.reset()
+			if (!busy) await finished
+		}
+		const submitted = await root.commit(async (tx) => {
 			if (!known && kind === OBSERVE && (await occupied(tx))) return
 			try {
-				return await current.root.admit(tx, draft)
+				return await root.admit(tx, draft)
 			} catch (error) {
 				if (kind === OBSERVE && error instanceof ConversationBusy) return
 				throw error
 			}
 		}, context)
 		if (submitted === undefined) return
-		const submission = await current.harness.submission(submitted, context)
+		const submission = await session.harness.submission(submitted, context)
 		if (!submission) throw new Error(`Missing submission ${id}`)
-		const outcome = submission
-			.wait(context)
-			.then((record) => {
-				current.answered()
-				return current.root.commit<Outcome>(
-					(tx) => (kind === ASK ? settledOf(tx, id, record) : observedOf(tx, id, record)),
-					context
-				)
-			})
-			.finally(() => {
-				settling--
-			})
-		settling++
+		const outcome = submission.wait(context).then((record) => {
+			session.answered()
+			return root.commit<Outcome>(
+				(tx) => (kind === ASK ? settledOf(tx, id, record) : observedOf(tx, id, record)),
+				context
+			)
+		})
 		return { outcome }
 	}
 
@@ -182,8 +127,7 @@ export async function conversation(
 			return joined.outcome
 		}
 		if (pending && kind === OBSERVE) {
-			const { root } = session
-			if (switching || !(await root.commit((tx) => requested(tx, root.id, id), context)))
+			if (!(await root.commit((tx) => requested(tx, root.id, id), context)))
 				return (await recalled(id, kind)) ?? { id, status: 'busy' }
 		}
 		const outcome = exclusive(() => admit(draft)).then(
@@ -226,10 +170,9 @@ export async function conversation(
 				whenBusy: 'reject'
 			})
 		},
-		abort: async () => {
-			if (!switching) await session.root.abort(context)
-		},
-		newSession: (handoff) => exclusive(() => renew(handoff)),
+		abort: () => root.abort(context),
+		newSession: (handoff) =>
+			exclusive(() => session.reset(handoff)).then(({ finished }) => finished),
 		watch(listener) {
 			listener(session.snapshot())
 			listeners.add(listener)
