@@ -417,7 +417,9 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 		await root.waitForIdle(context)
 		const pending: { reset: EntryId; previous?: EntryId }[] = []
 		let notedThrough: EntryId | undefined
+		let newest: EntryRecord | undefined
 		for await (const entry of history(context)) {
+			newest ??= entry
 			const last = pending.at(-1)
 			if (last && !last.previous) last.previous = entry.id
 			notedThrough ??= notedReset(entry)
@@ -432,7 +434,7 @@ async function openOn(deps: GhostDeps, opts: GenerationOptions) {
 			}
 			await root.submit({ type: 'write', entry: { kind: NOTED, data: { reset } } }, context)
 		}
-		return pending[0]?.reset
+		return newest?.kind === 'pi.reset' ? newest.id : undefined
 	}
 
 	/** Once nothing more is queued, consolidation may run without holding up an answer. */

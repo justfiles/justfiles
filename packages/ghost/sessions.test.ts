@@ -147,6 +147,71 @@ describe('state rotation', () => {
 		expect(faux.state.callCount).toBe(2)
 	})
 
+	async function strandAsk(ghost: Ghost) {
+		const held = gate()
+		faux.setResponses([
+			async () => {
+				await held.wait
+				return fauxAssistantMessage('malformed', { timestamp: NaN })
+			}
+		])
+		const first = ghost.ask('first', { id: 'a' })
+		const queued = ghost.ask('second', { id: 'b' })
+		await vi.waitFor(() => expect(snapshotOf(ghost).status.queued).toBe(1))
+		held.resolve()
+		expect(await first).toMatchObject({ status: 'failed' })
+		expect(snapshotOf(ghost).status).toMatchObject({ busy: false, queued: 1 })
+		return { queued }
+	}
+
+	it.each([
+		false,
+		true
+	])('keeps a stranded ask in the session that answers it (restart: %s)', async (restart) => {
+		const path = stateFile()
+		const world = volume(memStore())
+		const start = async () => openBounded(await openNodeSqliteState(path), world, 0)
+		let ghost = await start()
+		const { queued } = await strandAsk(ghost)
+		if (restart) {
+			const interrupted = expect(queued).rejects.toThrow()
+			await ghost.close()
+			await interrupted
+			ghost = await start()
+		}
+
+		faux.setResponses(['recovered', '- First.', '- Second.'].map((s) => fauxAssistantMessage(s)))
+		await ghost.newSession()
+		const answer = restart ? await ghost.ask('second', { id: 'b' }) : await queued
+		expect(answer).toMatchObject({ status: 'done', text: 'recovered' })
+		expect(snapshotOf(ghost).transcript.entries).toMatchObject([
+			{ kind: 'reset' },
+			{ kind: 'user', text: 'second' },
+			{ kind: 'assistant', text: 'recovered' }
+		])
+		await ghost.newSession()
+		expect(snapshotOf(ghost).transcript.entries).toEqual([])
+		expect(await ghost.ask('second', { id: 'b' })).toEqual(answer)
+	})
+
+	it('closes during a reset that resumed a stranded ask', async () => {
+		const ghost = await openOn(':memory:')
+		const { queued } = await strandAsk(ghost)
+		const resumed = gate()
+		faux.setResponses([
+			(_, options) =>
+				new Promise((_, reject) => {
+					options?.signal?.addEventListener('abort', () => reject(options.signal?.reason))
+					resumed.resolve()
+				})
+		])
+		const renewal = ghost.newSession()
+		await resumed.wait
+		const interrupted = expect(queued).rejects.toThrow()
+		await ghost.close()
+		await Promise.all([renewal, interrupted])
+	})
+
 	it('checks the cap after a turn that was still running when renewal was requested', async () => {
 		const state = await openNodeSqliteState(':memory:')
 		const ghost = await openBounded(state, volume(memStore()), 1024 * 1024)

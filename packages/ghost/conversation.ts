@@ -60,7 +60,7 @@ export async function conversation(
 	let failed: unknown
 	let admissions = Promise.resolve()
 	let pending = 0
-	const settling = new Set<Promise<Outcome>>()
+	let settling = 0
 	const running = new Map<string, { kind: string; outcome: Promise<Outcome> }>()
 
 	function exclusive<T>(admit: () => Promise<T>) {
@@ -90,13 +90,14 @@ export async function conversation(
 
 	async function renew(handoff?: string) {
 		await session.waitForIdle()
-		await Promise.allSettled(settling)
 		const reset = await session.renew(handoff)
-		if (!reset || handoff !== undefined || session.snapshot().status.consolidation?.running) return
+		if (!reset || handoff !== undefined || settling > 0) return
+		if (session.snapshot().status.consolidation?.running) return
 
 		let next: Carried
 		try {
-			if ((await liveBytes(db)) <= maxBytes) return
+			if ((await liveBytes(db)) <= maxBytes || (await session.root.commit(occupied, context)))
+				return
 			const saved = await session.checkpoint(reset)
 			if (!saved || closed) return
 			next = saved.carried
@@ -163,9 +164,9 @@ export async function conversation(
 				)
 			})
 			.finally(() => {
-				settling.delete(outcome)
+				settling--
 			})
-		settling.add(outcome)
+		settling++
 		return { outcome }
 	}
 
