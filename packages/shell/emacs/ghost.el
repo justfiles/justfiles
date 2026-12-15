@@ -66,6 +66,7 @@
 (require 'iso8601)
 (require 'seq)
 (require 'ghost-render)
+(require 'ghost-sprite)
 (require 'subr-x)
 (require 'svg)
 
@@ -138,8 +139,9 @@ Nil keeps the line still, with only its time counting."
 `portrait' shares a large image between the tab and header lines.
 `compact' and `banner' keep a single row with a small or larger
 image on the right.  Nil keeps a single row without an image.
-The avatar is `avatar.png' in the selected agent directory; a new
-one shows when the watch starts again."
+In the selected agent directory, portrait uses `sprites.png' with
+`sprites.json' when available.  Otherwise it uses `avatar.png', as
+do compact and banner.  Restart the watch to reload the files."
   :type '(choice (const portrait) (const compact) (const banner) (const :tag "None" nil))
   :set #'set-default)
 
@@ -254,6 +256,15 @@ one shows when the watch starts again."
   "The header line's avatar as (MODE . IMAGE), IMAGE nil without the file.
 Built for the `ghost-avatar' MODE, and again after the watch starts.")
 
+(defvar ghost--sprite nil
+  "Optional sprite sheet for the cached portrait.")
+
+(defvar ghost--sprite-timer nil
+  "One-shot timer for idle and done poses, never used during activity.")
+
+(defvar ghost--sprite-reply nil
+  "The foreground turn that delivered a final answer, for the done pose.")
+
 (defconst ghost--portrait-size 96
   "Width and height in pixels of the two equal portrait slices together.")
 
@@ -348,7 +359,6 @@ One comes as a watch connects, and after a reset or a compaction.")
       (setq ghost--asks 0 ghost--sending nil ghost--unseen nil)
       (ghost--killed)
       (ghost--seen)
-      (ghost--drop-avatar)
       (setq ghost--selection selection
             ghost--name nil ghost--mark nil ghost--activity-overlay nil
             ghost-root (file-name-as-directory (alist-get 'root selection)))
@@ -965,6 +975,7 @@ The header line names LABEL, the region, when non-nil."
   "Clear the unseen mark when `*ghost*' shows; count idle time when hidden."
   (if (ghost--visible-p)
       (ghost--seen)
+    (when ghost--sprite (ghost--drop-avatar))
     (unless ghost--idle-timer (ghost--arm-idle))))
 
 (defun ghost--seen ()
@@ -1035,6 +1046,7 @@ ghost keeps it in its context.
   "Forget what `*ghost*' showed, and end the watch that drew it.
 The next watch starts with a snapshot, which draws a new `*ghost*'."
   (ghost--stop-watch)
+  (ghost--drop-avatar)
   (when ghost--partial (set-marker ghost--partial nil))
   (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
 	ghost--last-id nil ghost--session-id nil ghost--turn nil)
@@ -1115,6 +1127,7 @@ The window stays through `delete-other-windows', as a sidebar does."
 	      ((memq operation '(set let unlet))))
     (with-current-buffer buffer
       (when (derived-mode-p 'ghost-transcript-mode)
+	(when ghost--sprite (ghost--drop-avatar))
 	(ghost--setup-header style)
 	(force-mode-line-update)))))
 
@@ -1194,14 +1207,17 @@ The window stays through `delete-other-windows', as a sidebar does."
 		   (propertize (ghost--name) 'face (if (or lite (> (frame-char-height) 36))
 						       'ghost-label 'ghost-agent-name))
 		 (ghost--model-and-date pixels))))
-    (when (and image (> size ghost--portrait-size))
+    (when (and image (not ghost--sprite) (> size ghost--portrait-size))
       (setq image (copy-sequence image))
       (setf (image-property image :height) size))
     ;; Both lines use the same image.  Only the slice differs.
     (string-replace
      "%" "%%"
      (concat (when image
-	       (propertize " " 'display `((slice 0 ,(if top 0 half) ,size ,half) ,image)))
+	       (propertize " " 'display
+			   (if ghost--sprite
+			       (ghost-sprite-slice ghost--sprite size (if top 0 half))
+			     `((slice 0 ,(if top 0 half) ,size ,half) ,image))))
 	     (make-string margin ?\s)
 	     (ghost--fit-header-text left pixels)
 	     (when right
@@ -1299,21 +1315,54 @@ The window stays through `delete-other-windows', as a sidebar does."
                                   .consolidation.from)))))
        " · "))))
 
+(defun ghost--sprite-state ()
+  "Select a pose from the same foreground activity as the spinner."
+  (cond ((eq (car ghost--activity) 'writing) 'writing)
+	((and ghost--activity ghost--running) 'working)
+	(ghost--activity 'thinking)
+	((and ghost--sprite-reply (eq ghost--sprite-reply ghost--turn)
+	      (cdr ghost--turn)) 'done)
+	(t 'idle)))
+
+(defun ghost--sprite-step (&optional state)
+  "Sample the portrait once for both header rows.
+Activity has its own clock.  Otherwise wake only for a change of pose."
+  (when ghost--sprite-timer
+    (cancel-timer ghost--sprite-timer)
+    (setq ghost--sprite-timer nil))
+  (when ghost--sprite
+    (let ((delay (ghost-sprite-step ghost--sprite state)))
+      (when (and delay (not ghost--activity))
+	(setq ghost--sprite-timer (run-at-time delay nil #'ghost--sprite-tick))))))
+
+(defun ghost--sprite-tick ()
+  "Refresh a resting portrait without touching the transcript."
+  (setq ghost--sprite-timer nil)
+  (when (and ghost--sprite (not ghost--activity) (ghost--visible-p))
+    (with-current-buffer "*ghost*"
+      (ghost--sprite-step)
+      (force-mode-line-update))))
+
 (defun ghost--avatar ()
-  "The avatar image for `ghost-avatar', or nil when none shows.
-Built once per mode, and kept until the watch starts again."
-  (when (and ghost-avatar (display-images-p) (image-type-available-p 'svg))
+  "Return the cached image for the selected agent and header style."
+  (when (and ghost-avatar (display-images-p))
     (unless (eq (car ghost--avatar) ghost-avatar)
       (ghost--drop-avatar)
-      (setq ghost--avatar
-            (cons ghost-avatar
-                  (ghost--avatar-image
-                   (if ghost--selection
-                       (let-alist ghost--selection
-                         (expand-file-name (concat "agents/" .agent "/avatar.png") .home))
-                     (expand-file-name ".ghost/agents/main/avatar.png" ghost-root))
-		   (pcase ghost-avatar ('portrait nil) ('banner 3) (_ 1.5))))))
-    (cdr ghost--avatar)))
+      (let ((dir (if ghost--selection
+		     (let-alist ghost--selection
+		       (expand-file-name (concat "agents/" .agent) .home))
+		   (expand-file-name ".ghost/agents/main" ghost-root))))
+	(when (eq ghost-avatar 'portrait)
+	  (setq ghost--sprite (ghost-sprite-open dir ghost--portrait-size))
+	  (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
+	(setq ghost--avatar
+	      (cons ghost-avatar
+		    (cond (ghost--sprite (ghost-sprite-sheet-image ghost--sprite))
+			  ((image-type-available-p 'svg)
+			   (ghost--avatar-image
+			    (expand-file-name "avatar.png" dir)
+			    (pcase ghost-avatar ('portrait nil) ('banner 3) (_ 1.5)))))))))
+    (when (or ghost--sprite (image-type-available-p 'svg)) (cdr ghost--avatar))))
 
 (defun ghost--avatar-image (file height)
   "Render FILE at HEIGHT ems, or as a 96px portrait when HEIGHT is nil."
@@ -1334,7 +1383,8 @@ Built once per mode, and kept until the watch starts again."
 (defun ghost--drop-avatar ()
   "Forget the avatar, and flush it from the image cache so a new one shows."
   (when (cdr ghost--avatar) (image-flush (cdr ghost--avatar) t))
-  (setq ghost--avatar nil))
+  (when ghost--sprite-timer (cancel-timer ghost--sprite-timer))
+  (setq ghost--avatar nil ghost--sprite nil ghost--sprite-timer nil ghost--sprite-reply nil))
 
 (defun ghost--working-p (&optional status)
   "Whether STATUS, by default the ghost's, shows a turn being answered.
@@ -1379,6 +1429,12 @@ nothing to show until its remark."
 
 (defun ghost--arrived (entry)
   "Mark ENTRY and pass it to `ghost-notify-functions' if it is a hidden answer."
+  (when ghost--sprite
+    (setq ghost--sprite-reply
+	  (let-alist entry
+	    (and (ghost--working-p) (equal .kind "assistant")
+		 (not .error) (not (string-empty-p .text)) (zerop (length .toolCalls))
+		 ghost--turn))))
   (unless (ghost--visible-p)
     (let-alist entry
       (when (and (equal .kind "assistant")
@@ -1702,9 +1758,10 @@ Kept, it would hide the new log's entries up to it."
   "Follow what the ghost is doing on the activity line, timed from each change."
   (let ((label (ghost--activity-label)))
     (unless (equal label (car ghost--activity))
-      (setq ghost--activity (and label (cons label (current-time)))))
+      (setq ghost--activity (and label (cons label (current-time))))
+      (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
     (cond ((and label (not ghost--activity-timer))
-           (let ((interval (if ghost-spinner 0.1 1)))
+           (let ((interval (if (or ghost-spinner ghost--sprite) 0.1 1)))
              (setq ghost--activity-timer
                    (run-at-time interval interval #'ghost--draw-activity))))
           ((and (not label) ghost--activity-timer)
@@ -1727,6 +1784,9 @@ Kept, it would hide the new log's entries up to it."
 With FOLLOW, windows that showed the end follow it."
   (when-let* ((buffer (get-buffer "*ghost*")))
     (with-current-buffer buffer
+      ;; FOLLOW marks an event update, including each streamed text delta.
+      ;; Only the regular activity tick should advance a looping pose.
+      (when (and ghost--sprite ghost--activity (not follow)) (ghost--sprite-step))
       (force-mode-line-update)
       (let ((text (ghost--activity-text))
             (windows (and follow (ghost--followers))))

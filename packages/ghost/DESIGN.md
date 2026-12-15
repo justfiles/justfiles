@@ -65,6 +65,31 @@ single row. Changes apply to open transcripts. The transcript has its
 own mode line with shortcuts and activity. The global mode line shows the
 agent's name and activity without a second portrait.
 
+For an animated portrait put `sprites.png` and `sprites.json` beside
+`avatar.png` in the agent directory. The PNG is a grid of square tiles
+without gaps. Number tiles from zero across each row, then down.
+Each pair in the JSON gives a tile number and a duration in milliseconds.
+For example, a row of four 32px tiles could use this file.
+
+```json
+{
+	"tile": 32,
+	"states": {
+		"idle": [[0, 5000], [1, 200]],
+		"thinking": [[1, 700], [2, 400]],
+		"working": [[2, 200], [3, 200]],
+		"writing": [[0, 200], [3, 200]],
+		"done": [[1, 600]]
+	}
+}
+```
+
+Only `idle` is required. Missing states use it. A successful foreground
+reply plays `done` once. Other states loop. Background observations
+do not change the animation. Switch away and back to reload the files.
+Missing or invalid sheets and the compact and banner layouts use
+`avatar.png`.
+
 In a graphical sidebar, `ghost-ask` reads in a temporary minibuffer-only
 child frame at the foot of the transcript. It uses the echo area when
 adjacent and stays inside the sidebar when another window sits below it.
