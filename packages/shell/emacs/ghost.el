@@ -1105,15 +1105,14 @@ The window stays through `delete-other-windows', as a sidebar does."
     (ghost--seen)))
 
 (defun ghost--companion-indicator ()
-  "Show whether the optional companion is summoned, even while busy."
-  (let* ((width (window-body-width))
-	 (on (bound-and-true-p ghost-companion-mode))
-	 (label (if on "Companion on" "Companion off")))
-    (propertize (concat (if on "●" "○")
-			(cond ((>= width 45) (concat " " label))
-			      ((>= width 40) " Companion")))
-		'face (if on 'success 'shadow)
-		'help-echo (concat label " (M-x ghost-companion-mode)"))))
+  "Show the companion only while summoned, even when busy."
+  (if (not (bound-and-true-p ghost-companion-mode)) ""
+    (let ((width (window-body-width)))
+      (propertize (cond ((>= width 45) "● Companion on")
+			((>= width 40) "● Companion")
+			(t "●"))
+		  'face 'success
+		  'help-echo "Companion on (M-x ghost-companion-mode)"))))
 
 (defun ghost--mode-line ()
   "Hints for the current transcript action, or progress while busy."

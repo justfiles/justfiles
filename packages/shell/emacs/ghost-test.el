@@ -810,14 +810,17 @@
 	 (ghost--skip (ghost-test--entry :id 2 :kind "reset"))
 	 (should-not ghost--reply-date))))))
 
+(defvar ghost-companion-mode)
+
 (ert-deftest ghost-test-companion-fits-beside-transcript-activity ()
   (ghost-test--with-transcript
-   (let ((ghost--activity (cons (make-string 80 ?x) (current-time))))
+   (let ((ghost--activity (cons (make-string 80 ?x) (current-time)))
+	 (ghost-companion-mode t))
      (dolist (width '(32 40 58))
        (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) width)))
 	 (let ((indicator (ghost--companion-indicator)))
-	   (should (string-prefix-p "○" indicator))
-	   (should (string-match-p "Companion off" (get-text-property 0 'help-echo indicator)))
+	   (should (string-prefix-p "●" indicator))
+	   (should (string-match-p "Companion on" (get-text-property 0 'help-echo indicator)))
 	   (should (<= (string-width (concat "  " (ghost--mode-line) " " indicator "  Bottom  "))
 		       width))))))))
 
