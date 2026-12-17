@@ -34,14 +34,7 @@ export type Login = (
 export async function serve(
 	ghost: Ghost,
 	path: string,
-	opts: {
-		idleMs?: number
-		signal?: AbortSignal
-		login?: Login
-		quick?: Quick
-		/** Dedicated daemon only. Called if the process outlives its shutdown deadline. */
-		forceExit?: () => void
-	} = {}
+	opts: { idleMs?: number; signal?: AbortSignal; login?: Login; quick?: Quick } = {}
 ): Promise<void> {
 	const idleMs = opts.idleMs ?? IDLE_MS
 	const clients = new Set<Socket>()
@@ -135,27 +128,27 @@ export async function serve(
 		})
 	})
 
-	// The caller holds the lock, so a socket file here is a dead daemon's.
-	await rm(path, { force: true })
-	await new Promise<void>((resolve, reject) => {
-		server.once('error', reject)
-		server.listen(path, resolve)
-	})
-	opts.signal?.addEventListener('abort', () => stop())
-	if (opts.signal?.aborted) stop()
-	await stopped
-
-	closing = true
-	clearTimeout(timer)
-	// Leave a replacement time to start within connectOrStart's 30 seconds.
-	// A worker can keep the process alive even after close resolves, so let
-	// this timer survive cleanup without keeping the process alive itself.
-	if (opts.forceExit) setTimeout(opts.forceExit, 15_000).unref()
-	unwatch()
-	// server.close unlinks its Unix socket. A second rm after closing the database
-	// would keep the lock waiting on unrelated filesystem work.
-	const closed = new Promise((resolve) => server.close(resolve))
-	for (const socket of clients) socket.destroy()
-	await closed
-	await ghost.close()
+	try {
+		// Only the lock owner may remove a socket left by a crash.
+		await rm(path, { force: true })
+		await new Promise<void>((resolve, reject) => {
+			server.once('error', reject)
+			server.listen(path, resolve)
+		})
+		opts.signal?.addEventListener('abort', stop, { once: true })
+		if (opts.signal?.aborted) stop()
+		await stopped
+	} finally {
+		closing = true
+		clearTimeout(timer)
+		opts.signal?.removeEventListener('abort', stop)
+		unwatch()
+		if (server.listening) {
+			// Closing the listener unlinks its socket. Never remove it again after cleanup.
+			const closed = new Promise((resolve) => server.close(resolve))
+			for (const socket of clients) socket.destroy()
+			await closed
+		}
+		await ghost.close()
+	}
 }

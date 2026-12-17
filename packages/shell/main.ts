@@ -4,7 +4,6 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { type AuthPrompt, createModels, type Models } from '@earendil-works/pi-ai'
 import { registerBunOAuthFlows } from '@earendil-works/pi-ai/bun-oauth'
@@ -17,6 +16,7 @@ import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
 import { volumeCredentials } from './credentials.ts'
 import { type Login, serve } from './daemon.ts'
 import { files } from './files.ts'
+import { lock } from './lock.ts'
 import { socketPath, volumeCwd } from './paths.ts'
 import { createQuick } from './quick.ts'
 import type { Selection } from './selection.ts'
@@ -43,6 +43,7 @@ export async function main({
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const release = lock(join(dir, 'lock'))
 	if (release === undefined) return
+	let store: ReturnType<typeof fsStore> | undefined
 	try {
 		const path = await loginPath()
 		if (path !== undefined) process.env.PATH = path
@@ -86,13 +87,12 @@ export async function main({
 			)
 		}
 		const denied = volumeCwd(privateRoot, root)
+		store = fsStore(root, {
+			mounts: denied === '/private' ? ['private'] : [],
+			warn: (message) => console.warn(message)
+		})
 		const ghost = await openGhost({
-			volume: volume(
-				fsStore(root, {
-					mounts: denied === '/private' ? ['private'] : [],
-					warn: (message) => console.warn(message)
-				})
-			),
+			volume: volume(store),
 			deny: denied === '/' ? [] : [denied],
 			home: { volume: homeFiles, agent, task },
 			kb: kb ? files(kb, privateRoot) : undefined,
@@ -121,20 +121,25 @@ export async function main({
 			return (await chatgpt(models)) !== provider
 		}
 		const stop = new AbortController()
-		for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => stop.abort())
-		await serve(ghost, socketPath(dir), {
-			signal: stop.signal,
-			login,
-			quick: createQuick(models, provider, modelId, effort),
-			forceExit() {
-				// process.exit can itself wait for blocked filesystem workers. Let the OS
-				// release the lock only when this process can no longer write.
-				console.error('ghost: shutdown timed out, forcing exit')
-				process.kill(process.pid, 'SIGKILL')
-			}
-		})
+		const shutdown = () => stop.abort()
+		const signals = ['SIGINT', 'SIGTERM'] as const
+		for (const signal of signals) process.once(signal, shutdown)
+		try {
+			await serve(ghost, socketPath(dir), {
+				signal: stop.signal,
+				login,
+				quick: createQuick(models, provider, modelId, effort)
+			})
+		} finally {
+			for (const signal of signals) process.off(signal, shutdown)
+		}
 	} finally {
-		release()
+		// Unsubscribing stops new scans. An in-flight one can still publish the index.
+		try {
+			await store?.close?.()
+		} finally {
+			release()
+		}
 	}
 }
 
@@ -184,23 +189,6 @@ async function answer(prompt: AuthPrompt): Promise<string> {
 	throw new Error(`cannot answer "${prompt.message}"`)
 }
 
-/**
- * Hold an exclusive SQLite lock on `path` for the life of the process; the OS drops it when
- * the process dies, even by `kill -9`. Waits a little for a daemon that is shutting down,
- * then returns undefined while another one holds it.
- */
-function lock(path: string): (() => void) | undefined {
-	const db = new DatabaseSync(path, { timeout: 10_000 })
-	try {
-		db.exec('PRAGMA journal_mode = MEMORY; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
-	} catch (error) {
-		db.close()
-		if ((error as { errcode?: number }).errcode === 5) return undefined // SQLITE_BUSY
-		throw error
-	}
-	return () => db.close()
-}
-
 /** This shell's record, created with a fresh id on first run. */
 async function shellRecord(path: string): Promise<ShellRecord> {
 	const saved = await readJson<ShellRecord>(path)
@@ -228,7 +216,7 @@ function exclusive(path: string) {
 	let last: Promise<unknown> = Promise.resolve()
 	return <T>(fn: () => Promise<T>): Promise<T> => {
 		const next = last.then(async () => {
-			const release = lock(path)
+			const release = lock(path, 10_000)
 			if (!release) throw new Error('Shared file busy, retry')
 			try {
 				return await fn()

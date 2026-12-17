@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
 import { join } from 'node:path'
+import { lock } from './lock.ts'
 import { socketPath } from './paths.ts'
 import { decoder, encode, type Reply, type Request } from './protocol.ts'
 
@@ -55,28 +56,40 @@ export async function retryLost<T>(attempt: () => Promise<T>): Promise<T> {
 export async function connectOrStart(dir: string): Promise<Socket> {
 	const first = await connect(socketPath(dir))
 	if (first !== undefined) return first
-	let daemon = start(dir)
-	const deadline = Date.now() + 30_000
-	while (Date.now() < deadline) {
+	mkdirSync(dir, { recursive: true, mode: 0o700 })
+	let daemon: ReturnType<typeof start> | undefined
+	for (;;) {
+		if (!daemon || daemon.exitCode === 0) {
+			// A missing socket can mean shutdown is still writing. Probe without
+			// waiting. The daemon must win the lock itself if clients race here.
+			const release = lock(join(dir, 'lock'))
+			if (release) {
+				release()
+				daemon = start(dir)
+			}
+		} else if (daemon.exitCode !== null || daemon.signalCode) {
+			throw new Error(`the daemon did not start; see ${join(dir, 'serve.log')}`)
+		}
+		// Polling only paces retries. Neither ownership nor failure depends on elapsed time.
 		await new Promise((resolve) => setTimeout(resolve, 100))
 		const socket = await connect(socketPath(dir))
 		if (socket !== undefined) return socket
-		if (daemon.exitCode === 0 && Date.now() < deadline) daemon = start(dir)
 	}
-	throw new Error(`the daemon did not start; see ${join(dir, 'serve.log')}`)
 }
 
 export function connect(path: string): Promise<Socket | undefined> {
-	return new Promise((resolve) => {
+	return new Promise((resolve, reject) => {
 		const socket = createConnection(path)
 		socket.once('connect', () => resolve(socket))
-		socket.once('error', () => resolve(undefined))
+		socket.once('error', (error: NodeJS.ErrnoException) => {
+			if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') resolve(undefined)
+			else reject(error)
+		})
 	})
 }
 
 /** `ghost serve`, detached from this process, logging into the shell directory. */
 function start(dir: string) {
-	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	const log = openSync(join(dir, 'serve.log'), 'a')
 	const daemon = spawn(process.execPath, [...process.execArgv, process.argv[1], 'serve'], {
 		detached: true,
