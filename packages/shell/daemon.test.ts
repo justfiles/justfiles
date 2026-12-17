@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -108,6 +109,53 @@ describe('serve', () => {
 		expect(replies.some((reply) => reply.type === 'text')).toBe(true)
 		await served
 		expect(closed).toBe(true)
+	})
+
+	it('does no more work on the socket path after the listener closes', async () => {
+		const path = socketPath(dir)
+		const instance = await ghost()
+		const close = instance.close
+		instance.close = async () => {
+			await close()
+			// The listener has already unlinked its socket. Anything here now is not ours.
+			await writeFile(path, 'replacement', { flag: 'wx' })
+		}
+		await serve(instance, path, { idleMs: 10 })
+		expect(await readFile(path, 'utf8')).toBe('replacement')
+	})
+
+	it.each(['during', 'after'])('limits a process stuck %s close', async (when) => {
+		const stop = new AbortController()
+		const forceExit = vi.fn()
+		const instance = await ghost()
+		const close = instance.close
+		instance.close = async () => {
+			vi.advanceTimersByTime(14_999)
+			expect(forceExit).not.toHaveBeenCalled()
+			if (when === 'during') {
+				vi.advanceTimersByTime(1)
+				expect(forceExit).toHaveBeenCalledOnce()
+			}
+			await close()
+		}
+		const served = serve(instance, socketPath(dir), { signal: stop.signal, forceExit })
+		const socket = await connected(dir)
+		try {
+			socket.write('{"type":"watch"}\n')
+			await once(socket, 'data')
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			vi.advanceTimersByTime(60_000)
+			expect(forceExit).not.toHaveBeenCalled()
+			stop.abort()
+			await served
+			vi.advanceTimersByTime(1)
+			expect(forceExit).toHaveBeenCalledOnce()
+		} finally {
+			vi.useRealTimers()
+			socket.destroy()
+			stop.abort()
+			await served
+		}
 	})
 
 	it('answers status, abort and new, and stays up while a client is connected', async () => {

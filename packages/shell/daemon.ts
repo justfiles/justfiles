@@ -34,7 +34,14 @@ export type Login = (
 export async function serve(
 	ghost: Ghost,
 	path: string,
-	opts: { idleMs?: number; signal?: AbortSignal; login?: Login; quick?: Quick } = {}
+	opts: {
+		idleMs?: number
+		signal?: AbortSignal
+		login?: Login
+		quick?: Quick
+		/** Dedicated daemon only. Called if the process outlives its shutdown deadline. */
+		forceExit?: () => void
+	} = {}
 ): Promise<void> {
 	const idleMs = opts.idleMs ?? IDLE_MS
 	const clients = new Set<Socket>()
@@ -140,10 +147,15 @@ export async function serve(
 
 	closing = true
 	clearTimeout(timer)
+	// Leave a replacement time to start within connectOrStart's 30 seconds.
+	// A worker can keep the process alive even after close resolves, so let
+	// this timer survive cleanup without keeping the process alive itself.
+	if (opts.forceExit) setTimeout(opts.forceExit, 15_000).unref()
 	unwatch()
+	// server.close unlinks its Unix socket. A second rm after closing the database
+	// would keep the lock waiting on unrelated filesystem work.
 	const closed = new Promise((resolve) => server.close(resolve))
 	for (const socket of clients) socket.destroy()
 	await closed
 	await ghost.close()
-	await rm(path, { force: true })
 }

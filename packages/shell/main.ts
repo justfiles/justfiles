@@ -125,7 +125,13 @@ export async function main({
 		await serve(ghost, socketPath(dir), {
 			signal: stop.signal,
 			login,
-			quick: createQuick(models, provider, modelId, effort)
+			quick: createQuick(models, provider, modelId, effort),
+			forceExit() {
+				// process.exit can itself wait for blocked filesystem workers. Let the OS
+				// release the lock only when this process can no longer write.
+				console.error('ghost: shutdown timed out, forcing exit')
+				process.kill(process.pid, 'SIGKILL')
+			}
 		})
 	} finally {
 		release()
