@@ -175,10 +175,10 @@ TEXT is its baseline: its text before the first change, then what the
 log last showed of it; nil when there is no room for a copy, and DIGEST
 tells it then, to know an edit taken back.  CHANGED is where it last
 changed since the baseline, or nil.  BUFFER is where it was last seen.
-UNSAVED is non-nil while the baseline has text that was not saved: once
-BUFFER no longer visits the file, what the log showed of it may never
-have been."
-  text changed buffer digest unsaved)
+SAVED is when the file was written as the baseline, nil when it is not
+known to have been, as with changes not saved: once BUFFER no longer
+visits the file, it is as the baseline only if not written since."
+  text changed buffer digest saved)
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
@@ -577,7 +577,7 @@ The first call makes it, with the text of the buffer as its baseline:
                                     (ghost-companion--file-create
                                      :text text
                                      :digest (unless text (ghost-companion--digest))
-                                     :unsaved (buffer-modified-p)
+                                     :saved (ghost-companion--saved-at file)
                                      :buffer (current-buffer)))
                                 'other)
                               files))))
@@ -617,13 +617,29 @@ One file and all the copies together have their bounds."
       (setf (ghost-companion--file-changed entry) beg
             (ghost-companion--file-buffer entry) (current-buffer)))))
 
+(defun ghost-companion--saved-at (file)
+  "When FILE was written as the text of this buffer, nil with changes not saved."
+  (unless (buffer-modified-p)
+    (let ((time (visited-file-modtime)))
+      ;; A copy of the file visits nothing.
+      (if (eql time 0)
+          (file-attribute-modification-time (file-attributes file))
+        time))))
+
 (defun ghost-companion--after-save ()
   "Note that the baseline of this buffer's file is saved, when it is its text."
   (when-let* ((session ghost-companion--session)
-              (entry (gethash buffer-file-name (ghost-session-files session)))
+              (file buffer-file-name)
+              (entry (gethash file (ghost-session-files session)))
               ((ghost-companion--file-p entry))
               ((not (ghost-companion--file-changed entry))))
-    (setf (ghost-companion--file-unsaved entry) nil)))
+    (setf (ghost-companion--file-saved entry) (ghost-companion--saved-at file))))
+
+(defun ghost-companion--saved-p (file entry)
+  "Non-nil when FILE was not written since it was the baseline of ENTRY."
+  (when-let* ((saved (ghost-companion--file-saved entry))
+              (now (file-attribute-modification-time (file-attributes file))))
+    (time-equal-p saved now)))
 
 (defun ghost-companion--followed-p (file)
   "Non-nil while FILE is of the summoned project and conversation.
@@ -657,14 +673,15 @@ its next edit."
                      (sort followed (lambda (a b) (string< (car a) (car b)))))
         (if (not (ghost-companion--followed-p file))
             (puthash file 'other files)
-          ;; Closed or written elsewhere, with edits the log showed and
-          ;; nobody saved: compare what was saved.
+          ;; Closed or written elsewhere, maybe with edits the log showed
+          ;; and nobody saved, or written by another program since:
+          ;; compare what was saved.
           (when-let* ((buffer (ghost-companion--file-buffer entry))
                       ((not (and (buffer-live-p buffer)
                                  (equal (buffer-file-name buffer) file)))))
             (setf (ghost-companion--file-buffer entry) nil)
-            (when (and (ghost-companion--file-unsaved entry)
-                       (not (ghost-companion--file-changed entry)))
+            (unless (or (ghost-companion--file-changed entry)
+                        (ghost-companion--saved-p file entry))
               (setf (ghost-companion--file-changed entry) 1)))
           (when (ghost-companion--file-changed entry)
             (let ((text (ghost-companion--visit
@@ -742,9 +759,10 @@ taken back."
     (unless same
       (setf (ghost-companion--file-text entry) new
             (ghost-companion--file-digest entry) (and (not new) digest)))
-    ;; Also of an edit taken back: what was saved meanwhile may differ.
-    (setf (ghost-companion--file-unsaved entry) (buffer-modified-p)
-          (ghost-companion--file-changed entry) nil)
+    ;; After an edit taken back, the baseline was saved when it was before.
+    (when (or (not same) (not (buffer-modified-p)))
+      (setf (ghost-companion--file-saved entry) (ghost-companion--saved-at file)))
+    (setf (ghost-companion--file-changed entry) nil)
     text))
 
 (defun ghost-companion--diff (old new)

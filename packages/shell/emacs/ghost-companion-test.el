@@ -1272,6 +1272,18 @@ UNSAVED when it says the buffer had changes not yet saved."
                             (ghost-session-log ghost-companion--session))))
            (named "/long.c changed.  It is too long to read back."))
       (write-region (make-string 300 ?x) nil file)
+      ;; An edit taken back, and the buffer thrown away: it is as it was.
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 0 "x")
+        (delete-char -1)
+        (should (buffer-modified-p))
+        (ghost-companion-log 'note root "typed")
+        (set-buffer-modified-p nil)
+        (kill-buffer))
+      (ghost-companion-log 'note root "closed")
+      (should (equal (funcall kinds) '(note note)))
+      (ghost-companion-mode -1)
+      (with-current-buffer source (ghost-companion-mode 1))
       ;; Saved, told as a build starts, and closed: it is as the log has it.
       (with-current-buffer (find-file-noselect file)
         (ghost-companion-test--type 0 "one ")
@@ -1403,10 +1415,35 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-log 'command root "$ make" t)
       (should-not (string-search "wc.c" (ghost-companion-test--batch 43))))))
 
+(ert-deftest ghost-companion-test-tells-what-another-program-wrote-when-the-buffer-left ()
+  (ghost-companion-test--with
+    (let ((file (expand-file-name "wc.c" root)))
+      (write-region "int n;\n" nil file)
+      (with-current-buffer (find-file-noselect file)
+        ;; Saved, and told as it was saved.
+        (ghost-companion-test--type 0 "long m;\n")
+        (save-buffer 0)
+        (ghost-companion-log 'command root "$ make" t)
+        (should (string-prefix-p
+                 (ghost-companion-test--change 0 "/wc.c" "@@ -1 +1,2 @@\n+long m;\n int n;\n")
+                 (ghost-companion-test--batch 3)))
+        ;; Written by another program since, and closed as it was.
+        (write-region "long m;\nint n;\nint o;\n" nil file nil 'silent)
+        (set-file-times file (time-add nil 10))
+        (should-not (buffer-modified-p))
+        (kill-buffer))
+      (ghost-companion-test--at 20)
+      (ghost-companion-log 'command root "$ make" t)
+      (should (string-prefix-p
+               (ghost-companion-test--change
+                20 "/wc.c" "@@ -1,2 +1,3 @@\n long m;\n int n;\n+int o;\n")
+               (ghost-companion-test--batch 23))))))
+
 (ert-deftest ghost-companion-test-tells-what-was-saved-before-an-edit-taken-back ()
   (ghost-companion-test--with
     (let ((file (expand-file-name "wc.c" root)))
       (write-region "int n;\n" nil file)
+      (set-file-times file (time-subtract nil 10))
       (with-current-buffer (find-file-noselect file)
         ;; Saved with an edit that is then taken back: nothing to tell yet.
         (ghost-companion-test--type 0 "long m;\n")
