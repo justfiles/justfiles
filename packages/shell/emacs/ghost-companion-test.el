@@ -2920,8 +2920,10 @@ for it."
           (ghost-companion-log 'command root "$ from-elsewhere")))
       (should-not (file-exists-p (expand-file-name "relative.jsonl" sub)))
       (should-not (file-exists-p (expand-file-name "relative.jsonl" bin)))
-      (let ((lines (split-string (ghost-companion-test--file root "relative.jsonl") "\n" t)))
-        (should (= (length lines) 2))))))
+      (let* ((rel (expand-file-name "relative.jsonl" root))
+             (lines (split-string (ghost-companion-test--file root "relative.jsonl") "\n" t)))
+        (should (= (length lines) 2))
+        (should (= (file-modes rel) #o600))))))
 
 (ert-deftest ghost-companion-test-look-moves-position-by-outcome ()
   (ghost-companion-test--with

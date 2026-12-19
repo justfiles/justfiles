@@ -442,7 +442,8 @@ A relative file name is resolved against ROOT."
                       (look . ,(if (ghost-log-entry-look entry) t :false))))))
         (when (and dir (not (file-directory-p dir)))
           (make-directory dir t))
-        (write-region (concat line "\n") nil file 'append 'silent)))))
+        (with-file-modes #o600
+          (write-region (concat line "\n") nil file 'append 'silent))))))
 
 (defun ghost-companion--cut-middle (text limit)
   "TEXT, or its head and tail within LIMIT characters with what is left out.
