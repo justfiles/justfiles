@@ -2831,7 +2831,34 @@ for it."
         (should-not (string-search "when the last compilation above started" batch))
         (should (string-search "/count.c changed since summon, with changes not yet saved:\n\n"
                                batch))
-        (should (string-search "\n-line 1\n+one two line 1\n" batch))))))
+        (should (string-search "\n-line 1\n+one two line 1\n" batch))))
+    ;; Even when dropping the two-diff representation frees enough space that
+    ;; the omitted build would fit on the second pass, keep it excluded rather
+    ;; than sending the build without the diffs showing what it compiled.
+    (ghost-companion-mode -1)
+    (with-current-buffer source
+      (save-buffer 0)
+      (ghost-companion-mode 1)
+      (let ((added (mapconcat (lambda (n) (format "added line %04d %s\n" n (make-string 40 ?a)))
+                              (number-sequence 1 200))))
+        (ghost-companion-test--type 20 added)
+        (save-buffer 0)
+        (ghost-companion-test--result "echo reverted-build" "ok\n")
+        ;; Revert back to baseline: with the build snapshot, `changes' emits
+        ;; ~16,000 chars of two diffs; without it, `changes' emits nothing.
+        (delete-region (point-min) (+ (point-min) (length added)))
+        (save-buffer 0))
+      ;; Append ~55,000 chars of context: exceeds 65,536 with the two diffs,
+      ;; fits with the build if diffs drop to 0.
+      (dotimes (i 14)
+        (ghost-companion-log 'note root
+                             (format "ctx-%02d %s" (1+ i) (make-string 3890 ?y))))
+      (let ((batch (ghost-companion-test--batch 23)))
+        (should (string-prefix-p "[Omitted: 1 earlier entry.]\n\n" batch))
+        (should-not (string-search "$ echo reverted-build" batch))
+        (should-not (string-search "when the last compilation above started" batch))
+        (should (string-search "ctx-01 " batch))
+        (should (string-search "ctx-14 " batch))))))
 
 (ert-deftest ghost-companion-test-tracks-asking-seq-incrementally-across-trims ()
   (ghost-companion-test--with

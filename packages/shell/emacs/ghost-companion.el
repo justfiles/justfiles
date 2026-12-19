@@ -1155,10 +1155,10 @@ only when an unsent entry still in the project asks for a look."
                   (max (ghost-session-failed-upto session) upto))
           (when unsent
             (let* ((followed (ghost-companion--followed))
-                   (last-saved (cl-some (lambda (entry)
-                                          (let ((saved (ghost-log-entry-saved entry)))
-                                            (and (consp saved) saved)))
-                                        (reverse unsent)))
+                   (last-build (cl-find-if (lambda (entry)
+                                             (consp (ghost-log-entry-saved entry)))
+                                           (reverse unsent)))
+                   (last-saved (and last-build (ghost-log-entry-saved last-build)))
                    (changes (ghost-companion--changes followed unsent last-saved))
                    (changes-text (car changes))
                    (changes-len (if changes-text (1+ (ghost-companion--js-length changes-text)) 0))
@@ -1166,14 +1166,17 @@ only when an unsent entry still in the project asks for a look."
                                unsent dropped followed (nth 2 changes)
                                (max 0 (- ghost-companion--batch-limit changes-len)))))
               ;; If the build referenced by `last-saved' was dropped to fit the
-              ;; CLI cap, recompute changes against whatever build stayed.
+              ;; CLI cap, recompute changes without it and keep it excluded so
+              ;; the freed diff room cannot reintroduce it without its diffs.
               (unless (eq (cdr log-batch) last-saved)
-                (setq changes (ghost-companion--changes followed unsent (cdr log-batch))
-                      changes-text (car changes)
-                      changes-len (if changes-text (1+ (ghost-companion--js-length changes-text)) 0)
-                      log-batch (ghost-companion--log-batch
-                                 unsent dropped followed (nth 2 changes)
-                                 (max 0 (- ghost-companion--batch-limit changes-len)))))
+                (let* ((after-build (cdr (memq last-build unsent)))
+                       (dropped2 (+ dropped (- (length unsent) (length after-build)))))
+                  (setq changes (ghost-companion--changes followed after-build nil)
+                        changes-text (car changes)
+                        changes-len (if changes-text (1+ (ghost-companion--js-length changes-text)) 0)
+                        log-batch (ghost-companion--log-batch
+                                   after-build dropped2 followed (nth 2 changes)
+                                   (max 0 (- ghost-companion--batch-limit changes-len))))))
               (let* ((parts (delq nil (list (car log-batch) changes-text)))
                      (whole (string-join parts "\n"))
                      (text (ghost-companion--fit whole))
