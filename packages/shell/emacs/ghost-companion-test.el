@@ -2906,7 +2906,22 @@ for it."
           ;; Fresh summon started seq at 1 again, appended without truncation.
           (should (= (alist-get 'seq e3) 1))
           (should (equal (alist-get 'time e3) "1970-01-01T00:03:00Z"))
-          (should (equal (alist-get 'text e3) "$ test")))))))
+          (should (equal (alist-get 'text e3) "$ test")))))
+    ;; A relative `ghost-companion-log-file' resolves against the summoned root,
+    ;; regardless of the caller's `default-directory'.
+    (let ((sub (expand-file-name "sub/" root))
+          (ghost-companion-log-file "relative.jsonl"))
+      (make-directory sub)
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _) (cons 'transient root))))
+        (let ((default-directory sub))
+          (ghost-companion-log 'command sub "$ from-sub"))
+        (let ((default-directory bin))
+          (ghost-companion-log 'command root "$ from-elsewhere")))
+      (should-not (file-exists-p (expand-file-name "relative.jsonl" sub)))
+      (should-not (file-exists-p (expand-file-name "relative.jsonl" bin)))
+      (let ((lines (split-string (ghost-companion-test--file root "relative.jsonl") "\n" t)))
+        (should (= (length lines) 2))))))
 
 (ert-deftest ghost-companion-test-look-moves-position-by-outcome ()
   (ghost-companion-test--with

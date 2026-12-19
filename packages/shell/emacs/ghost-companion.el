@@ -127,7 +127,8 @@ It runs beside `ghost-companion-observation-window', not after it."
 
 (defcustom ghost-companion-log-file nil
   "File to append each activity log entry to as one line of JSON, or nil.
-Off by default, as entries hold source and command output.  The companion
+Off by default, as entries hold source and command output.  A relative
+name is resolved against the summoned project root.  The companion
 never reads it back, truncates it or rotates it."
   :type '(choice (const :tag "Off" nil) file)
   :group 'ghost)
@@ -420,12 +421,13 @@ renamed uniquely rather than erased."
                   (set-window-point window (point-max)))))))
       (ghost-companion--activity-buffer))))
 
-(defun ghost-companion--write-log-file (entry)
-  "Append ENTRY as one line of JSON to `ghost-companion-log-file', when set."
+(defun ghost-companion--write-log-file (entry root)
+  "Append ENTRY as one line of JSON to `ghost-companion-log-file', when set.
+A relative file name is resolved against ROOT."
   (when (and (stringp ghost-companion-log-file)
              (not (string-empty-p ghost-companion-log-file)))
     (with-demoted-errors "ghost: %S"
-      (let* ((file (expand-file-name ghost-companion-log-file))
+      (let* ((file (expand-file-name ghost-companion-log-file root))
              (dir (file-name-directory file))
              (coding-system-for-write 'utf-8-unix)
              (line (json-serialize
@@ -498,7 +500,7 @@ Return the appended entry, or nil when dropped."
             (cl-decf (ghost-session-log-size session) (1+ old-len))
             (setq trimmed t)))
         (ghost-companion--update-buffer session entry trimmed)
-        (ghost-companion--write-log-file entry)
+        (ghost-companion--write-log-file entry root)
         entry))))
 
 (defun ghost-companion-log (kind dir text &optional look)
