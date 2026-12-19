@@ -3,8 +3,9 @@
 **Proposal, partly shipped:** [`ghost observe`](#ghost-observe) and the
 observation it makes, with its [reads of nearby source](#nearby-source), and in Emacs [summoning and a manual look](#summon-and-look),
 [sources, net diffs and batches](#sources-and-batches) and [builds](#builds),
-with [the setup as it comes](#the-setup-as-it-comes); the terminal source is
-still proposed. Summon the selected Ghost to watch a project in
+with [the setup as it comes](#the-setup-as-it-comes). Still proposed are the
+[activity log](#the-activity-log), which is to replace sources and batches,
+and the [terminal source](#optional-terminal-source). Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
 
@@ -217,6 +218,8 @@ from the directory of ghost.el on `load-path`:
 
 ### Sources and batches
 
+The [activity log](#the-activity-log) is proposed to replace this section.
+
 Shipped in ghost-companion.el too. As it comes, edits are context and a
 [build](#builds) that ends may cause a batch: an edit or a save alone
 sends nothing.
@@ -338,6 +341,10 @@ sends nothing.
 
 ### Builds
 
+The [activity log](#the-activity-log) is proposed to keep which builds are
+told and whose they are, and to replace what a build found, how it shows in
+a batch and the shortening of one run again.
+
 The [build hooks](../shell/emacs/ghost-companion-build.el) supply
 `compilation-finished`, the default source that triggers an observation.
 
@@ -447,7 +454,140 @@ directory, status and output. Bind the source identity and selection to the
 callback. On disable or dismissal unsubscribe once and ignore late callbacks.
 The source needn't know about timers, inference or rendering.
 
+## The activity log
+
+**Proposed, not built.** One log is to take the place of
+[sources and batches](#sources-and-batches) and of the tie between a
+[build](#builds) and the text it found. Until it is built, those sections
+say what runs. `ghost observe`, the remark, summoning and the manual look
+stay as they are.
+
+Everything worth the ghost's notice is written to one log, in order, as
+entries that carry their own content. The companion sends what it has not
+sent yet once the log goes quiet. The log is also where you see what the
+ghost was told.
+
+### The log
+
+- **Entries.** The log is a list in memory that lasts one summon. An entry
+  has a sequence number, the time, a kind, the directory it happened in,
+  its text, and whether it asks for a look. An entry is never changed once
+  written: a command run five times is five entries.
+- **One function writes.** `(ghost-companion-log KIND DIR TEXT &optional LOOK)`
+  appends an entry. KIND is a symbol such as `change`, `command` or `look`.
+  DIR places it: an entry from outside the summoned project, or from a
+  project nested in it, is dropped, as an event is now. TEXT is all the
+  ghost reads of it. With LOOK the entry may cause a look; without, it
+  waits for one that does. Nothing is registered and nothing is returned:
+  a hook of your own calls it, and it does nothing while the ghost is not
+  summoned.
+- **The buffer.** `*ghost-activity*` shows the log, each entry under a
+  line with its time, kind and place, written by the same function. It is
+  read-only and keeps no undo. Killing it loses nothing: the list is the
+  log. A batch is its entries as the buffer shows them, so what you read
+  there is what the ghost was sent.
+- **A file, for debugging.** With `ghost-companion-log-file` set, each
+  entry is also appended to that file as one line of JSON. Nothing reads
+  it back, and the companion never truncates or rotates it. It holds source
+  and command output, so it is off unless set, and yours to delete.
+- **Not durable.** The log, the position in it and the baselines are gone
+  at dismissal and when Emacs exits. What the ghost was sent is kept in its
+  session, so only entries not sent yet are lost. The file above is a
+  record, not state: nothing resumes from it.
+
+### What an entry holds
+
+An entry has what the ghost needs for a remark. When it needs more it
+reads [nearby source](#nearby-source) itself.
+
+- **A change.** A `diff -U3` of a followed file's buffer text against what
+  the log last showed of that file: at first, its text before the first
+  edit after the summon. Changes not saved are in it, and the entry then
+  says `includes changes not yet saved`. A new file's diff is the whole
+  file. A file that was only opened has no entry, and no file is sent
+  whole because it was edited: a read of nearby source gives the rest, as
+  saved on disk.
+- **When a change is written.** Not as you type. The changed files get
+  their entries when a build starts, just before a command entry from
+  another writer, and just before a batch is made, so the log reads
+  change, command, output. An edit taken back leaves no entry.
+- **A command.** The command line, where it ran, how it ended, how long it
+  took when that is known, and its output. Output over 4,000 characters is
+  cut in the middle, the head and the tail kept with a count of what is
+  left out: errors come first and a summary last. A [build](#builds) is
+  one, written when it ends, and asks for a look.
+- **A look.** `ghost-companion-look` writes its excerpt as an entry and
+  sends at once.
+- **Unsaved text and commands.** A command reads what is on disk. Where a
+  file had changes not saved when a command ran, the change entry says so,
+  and the ghost is not told which part of them the command saw.
+
+### Looks
+
+- **When.** A batch goes when all of these hold:
+  - an entry not sent yet asks for a look;
+  - nothing was written to the log for `ghost-companion-quiet-period`
+    seconds (3), and Emacs saw no input for as long;
+  - the last batch was sent at least `ghost-companion-look-interval`
+    seconds (10) ago;
+  - the ghost is idle, no ask from Emacs is out and no batch is in flight.
+
+  Without an entry that asks, nothing goes: no periodic inference. A
+  manual look skips the two clocks, not the rest.
+- **Two quiet clocks.** Typing writes no entry, so Emacs's idle time tells
+  of typing. The log's own clock tells of what Emacs's input does not see,
+  such as a terminal command that just ended.
+- **A batch** is the entries after the companion's position, a sequence
+  number. The position moves to the last entry sent when the ghost remarks
+  or stays silent. Busy or failed, it stays, and the same entries go with
+  the next batch. One that ended without an outcome is sent once more
+  under its ID, as now.
+- **Other readers.** The companion is the only reader and holds one
+  position. A position that is a number and a look flag on each entry are
+  what a second agent would need. Nothing more is built for one until
+  there is one.
+- **A reset.** As now: when the ghost's session changes, the position
+  moves to the end and the baselines are forgotten. The entries stay in
+  the buffer.
+
+### Bounds
+
+| What | At most | Over it |
+| --- | --- | --- |
+| One entry | 4,000 characters of output, 8,000 of a diff | Cut, with a count of what is left out |
+| The log | 1,000,000 characters | The oldest entries go, sent or not |
+| One batch | 65,536 characters, what `ghost observe` takes | The newest entries that fit go, under a line counting those left out, and the position moves past them all |
+
+- The copies of files that diffs are made against keep their bounds:
+  200,000 characters a file and 4,000,000 together.
+- A reader whose position is older than the oldest entry kept knows from
+  the numbers how many it missed.
+- A change entry that is left out leaves a gap the later diffs do not
+  repair. The line that counts what was left out tells the ghost, which
+  can read the source. That takes a ghost busy or out of reach for a long
+  while, or a flood of long output with nothing asking for a look.
+
+### What it gives up
+
+- **A build tied to the text it found.** Now a build is told with the
+  files as saved when it started. The log has one baseline for each file
+  and a note where text was not saved.
+- **A baseline that moves only when the ghost saw the change.** It moves
+  when the change is written to the log. Entries that never reach the
+  ghost are counted, not sent again.
+- **Repeats counted, and a failed build shortened when run again.** Every
+  entry stands as written; the bounds keep the size.
+- **The window from the first activity.** A least time between looks takes
+  its place, so a result after a long quiet goes after 3 seconds, not 10.
+- **Sources with modes.** `ghost-companion-sources` and
+  `ghost-companion-register-source` go. Whether an entry may cause a look
+  is said by whoever writes it. The hooks built in, of edits and builds,
+  run while the ghost is summoned.
+
 ## When to send
+
+As shipped. The [activity log](#the-activity-log) is proposed to replace the
+window with a least time between looks.
 
 Start the window at the first pending activity. Keep collecting until an
 eligible event exists, the window has elapsed **and** the user has paused.
@@ -469,6 +609,10 @@ or cancellation based on edits. Tune frequency before sending and let the
 agent decide whether to speak. Don't impose a speaking quota.
 
 ## What to send
+
+As shipped. The [activity log](#the-activity-log) is proposed to give up the
+tie between a build and the revision it found, and the collapsing of
+repeats.
 
 - **Edits and saves.** Coalesce edits into a net diff per file, not a
   keystroke log. `file-saved` is built in but off for the trial. A save
@@ -492,12 +636,36 @@ inference. Keep file snapshots local, bounded and scoped to the session.
 
 ## Optional terminal source
 
-Portal can expose a generic command-finished hook. Personal Emacs config
-adapts it to a source. Neither package depends on the other. Opt in only for
-chosen project terminals and commands. Never forward arbitrary shell history.
+Still proposed. With the [activity log](#the-activity-log) a terminal is
+one more writer: personal Emacs config calls `ghost-companion-log` from a
+hook that Portal provides. Neither package depends on the other. Never
+forward arbitrary shell history: only a command run in the summoned
+project becomes an entry, which DIR sees to.
 
-First establish whether a shell-integrated terminal can isolate one command's
-text and output without changing selection, and whether native typing resets
-Emacs idle time. Exit status and duration alone don't identify output.
-Omit unavailable data rather than guessing from prompts. The compile-only
-trial doesn't depend on terminal support.
+- **Which commands.** Every command in the project is an entry. It asks
+  for a look when it failed, with an exit status other than 0 and other
+  than 130, an interrupt, or when its command matches a list you keep,
+  such as `make`, `cc` and the program under test. Failures alone would
+  miss a program that exits 0 with a wrong answer.
+- **What Portal can tell.** From Portal's spike of 2026-12-14, in a local
+  terminal with shell integration:
+  - When a command ends, Ghostty reports its exit status and duration,
+    with neither its command line nor its output. Portal does not pass
+    this on to Emacs yet.
+  - The command line is in the title that shell integration sets as the
+    command starts: its first line only, and a program that sets a title
+    of its own replaces it.
+  - Output read from Portal's side after the command ended was right for
+    at most 11 of 28 commands. A change inside Ghostty that reads it as
+    the shell marks the end got 25 of 30 exactly and flagged three of the
+    rest. On macOS that means Portal building its own Ghostty.
+  - A terminal whose shell runs under another server, as a Rex block, was
+    not tried.
+- **Open: the output.** Status alone; status with the last rows of the
+  screen, said to maybe hold earlier commands; or the exact output from a
+  changed Ghostty. Until that is decided the rule stands: omit unavailable
+  data rather than guessing from prompts.
+- **Idle.** Typing in a native terminal does not reset Emacs's idle time.
+  The log's own quiet clock sees a command that ended, not typing there.
+- **Order.** A terminal tells of a command only when it ends, so edits
+  made while it ran are written before it.
