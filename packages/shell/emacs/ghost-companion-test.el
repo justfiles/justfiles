@@ -2769,5 +2769,88 @@ for it."
             (should (= (ghost-session-position ghost-companion--session) 7)))
         (delete-directory outside t)))))
 
+(ert-deftest ghost-companion-test-releases-build-snapshots-after-observation ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--type 0 "one ")
+      (save-buffer 0)
+      (ghost-companion-test--result "echo first" "first\n")
+      (let ((first (car (ghost-session-log ghost-companion--session))))
+        (should (ghost-log-entry-saved first))
+        ;; Busy keeps the snapshot for the retry.
+        (ghost-companion-test--deliver 3 :reply ghost-companion-test--busy :exit "3")
+        (should (ghost-log-entry-saved first))
+        ;; While the retry is in flight, a second build finishes: once the first
+        ;; batch succeeds, only the first snapshot is released.
+        (let ((gate (expand-file-name "go" bin)))
+          (ghost-companion-test--env :reply ghost-companion-test--silent :wait gate)
+          (ghost-companion-test--at 13)
+          (let ((proc ghost-companion--process))
+            (should (process-live-p proc))
+            (ghost-companion-test--at 14)
+            (ghost-companion-test--result "echo second" "second\n")
+            (let ((second (nth 1 (ghost-session-log ghost-companion--session))))
+              (should (ghost-log-entry-saved second))
+              (write-region "" nil gate)
+              (ghost-companion-test--wait proc)
+              (should-not (ghost-log-entry-saved first))
+              (should (ghost-log-entry-saved second))
+              ;; Once the second batch succeeds, its snapshot is released too.
+              (ghost-companion-test--batch 23)
+              (should-not (ghost-log-entry-saved second))
+              (should-not (ghost-session-saved-entries ghost-companion--session)))))
+        ;; A build evicted by the log bound also releases its snapshot.
+        (let ((ghost-companion--log-limit 120))
+          (ghost-companion-test--at 40)
+          (ghost-companion-test--result "echo evicted" (make-string 50 ?a))
+          (let ((evicted (car (last (ghost-session-log ghost-companion--session)))))
+            (should (ghost-log-entry-saved evicted))
+            (ghost-companion-log 'note root (make-string 80 ?b))
+            (ghost-companion-log 'note root (make-string 80 ?c))
+            (should-not (ghost-log-entry-saved evicted))
+            (should-not (ghost-session-saved-entries ghost-companion--session))))))))
+
+(ert-deftest ghost-companion-test-drops-build-diff-tie-when-build-is-omitted ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      ;; Edit, save, build, then edit again so the build compiled an older text.
+      (ghost-companion-test--type 0 "one ")
+      (save-buffer 0)
+      (ghost-companion-test--result "echo built" "built\n")
+      (ghost-companion-test--type 1 "two ")
+      ;; Append enough entries after the build to push it out of the 65,536-char batch.
+      (dotimes (i 20)
+        (ghost-companion-log 'note root
+                             (format "pad-%02d %s" (1+ i) (make-string 3890 ?x))))
+      (let ((batch (ghost-companion-test--batch 4)))
+        (should (string-prefix-p "[Omitted: " batch))
+        (should-not (string-search "$ echo built" batch))
+        (should-not (string-search "when the last compilation above started" batch))
+        (should (string-search "/count.c changed since summon, with changes not yet saved:\n\n"
+                               batch))
+        (should (string-search "\n-line 1\n+one two line 1\n" batch))))))
+
+(ert-deftest ghost-companion-test-tracks-asking-seq-incrementally-across-trims ()
+  (ghost-companion-test--with
+    (let ((ghost-companion--log-limit 200))
+      ;; Evicting the only asking entry clears `last-ask' and cancels the timer.
+      (ghost-companion-log 'command root (make-string 60 ?a) t)
+      (should (= (ghost-session-last-ask ghost-companion--session) 1))
+      (should ghost-companion-test--timers)
+      (ghost-companion-log 'note root (make-string 80 ?b))
+      (ghost-companion-log 'note root (make-string 80 ?c))
+      (should (= (ghost-session-last-ask ghost-companion--session) 0))
+      (should-not ghost-companion-test--timers)
+      (ghost-companion-test--at 50)
+      (should-not ghost-companion--process)
+      ;; Evicting an older asking entry while a newer asking entry remains keeps `last-ask'.
+      (ghost-companion-log 'command root (make-string 60 ?d) t)
+      (ghost-companion-log 'command root (make-string 60 ?e) t)
+      (should (= (ghost-session-last-ask ghost-companion--session) 5))
+      (ghost-companion-log 'note root (make-string 80 ?f))
+      (should (= (ghost-session-last-ask ghost-companion--session) 5))
+      (should ghost-companion-test--timers)
+      (should (string-search (make-string 60 ?e) (ghost-companion-test--batch 53))))))
+
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

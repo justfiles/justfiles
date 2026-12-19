@@ -139,8 +139,8 @@ Unchanged across a session reset; replaced on a new summon.")
 
 (cl-defstruct (ghost-session (:copier nil))
   selection id since (files (make-hash-table :test #'equal))
-  log log-tail (seq 0) (position 0) (failed-upto 0) (log-size 0)
-  last-written last-sent)
+  log log-tail (seq 0) (position 0) (failed-upto 0) (last-ask 0) (log-size 0)
+  saved-entries last-written last-sent)
 
 (cl-defstruct (ghost-log-entry (:copier nil))
   "An immutable entry of the companion's activity log.
@@ -231,6 +231,15 @@ A batch in flight stays with the conversation it was sent to."
         ghost-companion--process nil)
   (ghost-companion--forget nil))
 
+(defun ghost-companion--release-saved (session &optional upto)
+  "Clear internal build snapshot data on SESSION entries up to UPTO, or all."
+  (let (keep)
+    (dolist (entry (ghost-session-saved-entries session))
+      (if (and upto (> (ghost-log-entry-seq entry) upto))
+          (push entry keep)
+        (setf (ghost-log-entry-saved entry) nil)))
+    (setf (ghost-session-saved-entries session) (nreverse keep))))
+
 (defun ghost-companion--forget (since &optional keep-log)
   (let ((old ghost-companion--session))
     (when ghost-companion--timer (cancel-timer ghost-companion--timer))
@@ -247,8 +256,7 @@ A batch in flight stays with the conversation it was sent to."
               (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
     (when old
       (clrhash (ghost-session-files old))
-      (dolist (entry (ghost-session-log old))
-        (setf (ghost-log-entry-saved entry) nil))
+      (ghost-companion--release-saved old)
       (setf (ghost-session-log old) nil
             (ghost-session-log-tail old) nil
             (ghost-session-log-size old) 0))
@@ -436,12 +444,21 @@ when dropped."
                 (ghost-session-log-size session) len))
         (setf (ghost-session-log-tail session) cell
               (ghost-session-last-written session) now)
+        (when (ghost-log-entry-look entry)
+          (setf (ghost-session-last-ask session) seq))
+        (when saved
+          (push entry (ghost-session-saved-entries session)))
         (while (and (cdr (ghost-session-log session))
                     (> (ghost-session-log-size session) ghost-companion--log-limit))
           (let* ((old (pop (ghost-session-log session)))
                  (old-len (length (ghost-companion--format-entry old))))
             (cl-decf (ghost-session-log-size session) (1+ old-len))
+            (when (= (ghost-log-entry-seq old) (ghost-session-last-ask session))
+              (setf (ghost-session-last-ask session) 0))
             (setq trimmed t)))
+        (when (and trimmed (ghost-session-saved-entries session))
+          (ghost-companion--release-saved
+           session (1- (ghost-log-entry-seq (car (ghost-session-log session))))))
         (ghost-companion--update-buffer session entry trimmed)
         (ghost-companion--write-log-file entry root)
         (unless no-schedule
@@ -513,9 +530,11 @@ position, else nil."
         (list unsent upto dropped)))))
 
 (defun ghost-companion--log-batch (unsent dropped followed shown room)
-  "Render UNSENT log entries fitting in ROOM JS chars, noting DROPPED ones.
-FOLLOWED and SHOWN supply per-build saved-file notes until file changes
-move into the activity log."
+  "Render UNSENT log entries fitting in ROOM JS chars, as (TEXT . LAST-SAVED).
+DROPPED counts older entries already evicted from the log.  FOLLOWED and
+SHOWN supply per-build saved-file notes until file changes move into the
+activity log.  LAST-SAVED is the build snapshot of the newest build entry
+retained in TEXT, or nil."
   (let* ((files (and (seq-some #'ghost-log-entry-saved unsent)
                      (mapcar (pcase-lambda (`(,file . ,entry))
                                (list file entry (ghost-companion--base entry)))
@@ -523,9 +542,10 @@ move into the activity log."
          (rendered (mapcar (lambda (entry)
                              (let ((base (ghost-companion--format-entry entry))
                                    (saved (ghost-log-entry-saved entry)))
-                               (if saved
-                                   (concat base (ghost-companion--then saved files shown))
-                                 base)))
+                               (cons (if saved
+                                         (concat base (ghost-companion--then saved files shown))
+                                       base)
+                                     saved)))
                            unsent))
          (n (length rendered))
          (note (lambda (count)
@@ -533,11 +553,13 @@ move into the activity log."
                          count (if (= count 1) "entry" "entries"))))
          (rev (reverse rendered))
          (kept nil)
+         (kept-saved nil)
          (kept-count 0)
          (kept-len 0)
          (done nil))
     (while (and rev (not done))
-      (let* ((item (car rev))
+      (let* ((pair (car rev))
+             (item (car pair))
              (item-len (ghost-companion--js-length item))
              (sep (if (> kept-count 0) 1 0))
              (new-omitted (+ dropped (- n (1+ kept-count))))
@@ -547,6 +569,7 @@ move into the activity log."
         (if (<= (+ note-len kept-len sep item-len) room)
             (progn
               (push item kept)
+              (unless kept-saved (setq kept-saved (cdr pair)))
               (cl-incf kept-len (+ sep item-len))
               (cl-incf kept-count)
               (pop rev))
@@ -554,11 +577,14 @@ move into the activity log."
     ;; Keep at least the newest entry when room is tight;
     ;; `ghost-companion--fit' enforces the hard CLI cap.
     (unless kept
-      (push (car (last rendered)) kept)
-      (setq kept-count 1))
+      (let ((newest (car (last rendered))))
+        (push (car newest) kept)
+        (setq kept-saved (cdr newest)
+              kept-count 1)))
     (let ((omitted (+ dropped (- n kept-count))))
-      (concat (when (> omitted 0) (funcall note omitted))
-              (string-join kept "\n")))))
+      (cons (concat (when (> omitted 0) (funcall note omitted))
+                    (string-join kept "\n"))
+            kept-saved))))
 
 ;;;; Files and their changes
 
@@ -925,12 +951,9 @@ long line is cut itself, which may be all there is to a change."
 (defun ghost-companion--asking-p ()
   "Non-nil when an unsent log entry asks for a look."
   (when-let* ((session ghost-companion--session))
-    (let ((after (max (ghost-session-position session)
-                      (ghost-session-failed-upto session))))
-      (cl-some (lambda (entry)
-                 (and (> (ghost-log-entry-seq entry) after)
-                      (ghost-log-entry-look entry)))
-               (ghost-session-log session)))))
+    (> (ghost-session-last-ask session)
+       (max (ghost-session-position session)
+            (ghost-session-failed-upto session)))))
 
 (defun ghost-companion--wait ()
   "Seconds until a batch may be sent; 0 when it may go now.
@@ -1115,22 +1138,31 @@ only when an unsent entry still in the project asks for a look."
                    (changes (ghost-companion--changes followed unsent last-saved))
                    (changes-text (car changes))
                    (changes-len (if changes-text (1+ (ghost-companion--js-length changes-text)) 0))
-                   (log-text (ghost-companion--log-batch
-                              unsent dropped followed (nth 2 changes)
-                              (max 0 (- ghost-companion--batch-limit changes-len))))
-                   (parts (delq nil (list log-text changes-text)))
-                   (whole (string-join parts "\n"))
-                   (text (ghost-companion--fit whole))
-                   (batch (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
-                                :text text
-                                :dir (or dir (alist-get 'root (ghost-companion--selection)))
-                                :session session
-                                :look (and look t)
-                                :upto upto
-                                ;; Cut short, the changes come again with the next.
-                                :revisions (and (eq text whole) (nth 1 changes))
-                                :retried nil)))
-              (when parts (ghost-companion--send batch)))))))))
+                   (log-batch (ghost-companion--log-batch
+                               unsent dropped followed (nth 2 changes)
+                               (max 0 (- ghost-companion--batch-limit changes-len)))))
+              ;; If the build referenced by `last-saved' was dropped to fit the
+              ;; CLI cap, recompute changes against whatever build stayed.
+              (unless (eq (cdr log-batch) last-saved)
+                (setq changes (ghost-companion--changes followed unsent (cdr log-batch))
+                      changes-text (car changes)
+                      changes-len (if changes-text (1+ (ghost-companion--js-length changes-text)) 0)
+                      log-batch (ghost-companion--log-batch
+                                 unsent dropped followed (nth 2 changes)
+                                 (max 0 (- ghost-companion--batch-limit changes-len)))))
+              (let* ((parts (delq nil (list (car log-batch) changes-text)))
+                     (whole (string-join parts "\n"))
+                     (text (ghost-companion--fit whole))
+                     (batch (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
+                                  :text text
+                                  :dir (or dir (alist-get 'root (ghost-companion--selection)))
+                                  :session session
+                                  :look (and look t)
+                                  :upto upto
+                                  ;; Cut short, the changes come again with the next.
+                                  :revisions (and (eq text whole) (nth 1 changes))
+                                  :retried nil)))
+                (when parts (ghost-companion--send batch))))))))))
 
 (defun ghost-companion--fit (text)
   "TEXT, or as much of it as `ghost observe' takes, and a note of the cut.
@@ -1233,7 +1265,8 @@ Then the activity that came meanwhile may go."
         ((or "remark" "silent")
          (when-let* ((upto (plist-get batch :upto)))
            (setf (ghost-session-position ghost-companion--session)
-                 (max (ghost-session-position ghost-companion--session) upto)))
+                 (max (ghost-session-position ghost-companion--session) upto))
+           (ghost-companion--release-saved ghost-companion--session upto))
          (ghost-companion--advance (plist-get batch :revisions))
          (when (and look (equal .status "silent"))
            (message "ghost: looked, nothing to say")))
