@@ -1108,18 +1108,21 @@ UNSAVED when it says the buffer had changes not yet saved."
 	    (should (equal (ghost-companion-test--batch 23)
                            (format "[%s] command /\n$ make again\n"
                                    (ghost-companion-test--ts 20))))
-            ;; A buffer `ghost-ask' now answers elsewhere is no longer followed.
+            ;; A buffer `ghost-ask' now answers elsewhere is no longer
+            ;; followed.  That is seen while it has no change to tell, so
+            ;; what is typed there, saved and closed is not read back.
             (with-current-buffer (find-file-noselect (expand-file-name "wc.c" root))
-              (unwind-protect
-                  (progn
-                    (ghost-companion-test--type 40 "int m;\n")
-                    (setq-local ghost-agent "bob")
-                    (ghost-companion-log 'command root "$ make more" t)
-                    (should-not (string-search
-                                 "wc.c"
-				 (ghost-companion-test--batch 43))))
-                (set-buffer-modified-p nil)
-                (kill-buffer))))
+              (setq-local ghost-agent "bob")
+              (ghost-companion-test--at 40)
+              (ghost-companion-log 'note root "elsewhere")
+              (should (eq (gethash (buffer-file-name)
+                                   (ghost-session-files ghost-companion--session))
+                          'other))
+              (ghost-companion-test--type 41 "int m;\n")
+              (save-buffer 0)
+              (kill-buffer))
+            (ghost-companion-log 'command root "$ make more" t)
+            (should-not (string-search "wc.c" (ghost-companion-test--batch 44))))
         (delete-file outside)))))
 
 (ert-deftest ghost-companion-test-cuts-a-long-diff ()

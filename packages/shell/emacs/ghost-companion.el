@@ -627,39 +627,39 @@ conversation."
 (defun ghost-companion--write-changes ()
   "Write a `change' entry for each followed file that is not as its baseline.
 In the order of their names.  The baseline moves to the text written,
-whether or not the ghost comes to read the entry.  Of a file that is no
-longer followed nothing more is said.  One that is closed and too long
-to read back is only named."
+whether or not the ghost comes to read the entry.  Every followed file
+is looked at again, changed or not: of one that is no longer followed
+nothing more is said, also when it is edited and closed after.  One
+that is closed and too long to read back is only named."
   (when-let* ((session ghost-companion--session)
               (files (ghost-session-files session)))
-    (let (changed)
-      (maphash
-       (lambda (file entry)
-         (when (ghost-companion--file-p entry)
-           ;; Closed or written elsewhere, maybe with edits the log showed
-           ;; and nobody saved: compare what was saved.
-           (when-let* ((buffer (ghost-companion--file-buffer entry))
-                       ((not (and (buffer-live-p buffer)
-                                  (equal (buffer-file-name buffer) file)))))
-             (setf (ghost-companion--file-buffer entry) nil)
-             (unless (ghost-companion--file-changed entry)
-               (setf (ghost-companion--file-changed entry) 1)))
-           (when (ghost-companion--file-changed entry)
-             (push (cons file entry) changed))))
-       files)
+    (let (followed)
+      (maphash (lambda (file entry)
+                 (when (ghost-companion--file-p entry)
+                   (push (cons file entry) followed)))
+               files)
       (pcase-dolist (`(,file . ,entry)
-                     (sort changed (lambda (a b) (string< (car a) (car b)))))
+                     (sort followed (lambda (a b) (string< (car a) (car b)))))
         (if (not (ghost-companion--followed-p file))
             (puthash file 'other files)
-          (let ((text (ghost-companion--visit
-                       file (lambda () (ghost-companion--change file entry)))))
-            (when (eq text 'long)
-              (setf (ghost-companion--file-changed entry) nil
-                    text (format "%s changed.  It is too long to read back."
-                                 (ghost--where file))))
-            (when text
-              (ghost-companion--append 'change (file-name-directory file) text
-                                       nil nil t))))))))
+          ;; Closed or written elsewhere, maybe with edits the log showed
+          ;; and nobody saved: compare what was saved.
+          (when-let* ((buffer (ghost-companion--file-buffer entry))
+                      ((not (and (buffer-live-p buffer)
+                                 (equal (buffer-file-name buffer) file)))))
+            (setf (ghost-companion--file-buffer entry) nil)
+            (unless (ghost-companion--file-changed entry)
+              (setf (ghost-companion--file-changed entry) 1)))
+          (when (ghost-companion--file-changed entry)
+            (let ((text (ghost-companion--visit
+                         file (lambda () (ghost-companion--change file entry)))))
+              (when (eq text 'long)
+                (setf (ghost-companion--file-changed entry) nil
+                      text (format "%s changed.  It is too long to read back."
+                                   (ghost--where file))))
+              (when text
+                (ghost-companion--append 'change (file-name-directory file) text
+                                         nil nil t)))))))))
 
 (defun ghost-companion--visit (file fn)
   "Call FN where the text of FILE is: its buffer, else a copy of the file.
