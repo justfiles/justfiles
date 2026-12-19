@@ -3111,9 +3111,14 @@ for it."
         (delete-directory outside t)))))
 
 (ert-deftest ghost-companion-test-fixture-preserves-existing-activity-buffer ()
-  (let ((existing (get-buffer-create "*ghost-activity*")))
+  (let* ((saved (when-let* ((buf (get-buffer "*ghost-activity*")))
+                  (with-current-buffer buf
+                    (rename-buffer (generate-new-buffer-name " *ghost-activity-outer*")))
+                  buf))
+         (existing nil))
     (unwind-protect
         (progn
+          (setq existing (get-buffer-create "*ghost-activity*"))
           (with-current-buffer existing
             (insert "user notes"))
           (ghost-companion-test--with
@@ -3122,7 +3127,10 @@ for it."
           (should (eq (get-buffer "*ghost-activity*") existing))
           (with-current-buffer existing
             (should (equal (buffer-string) "user notes"))))
-      (when (buffer-live-p existing) (kill-buffer existing)))))
+      (when (buffer-live-p existing) (kill-buffer existing))
+      (when (buffer-live-p saved)
+        (with-current-buffer saved
+          (rename-buffer "*ghost-activity*"))))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here
