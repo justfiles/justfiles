@@ -124,6 +124,9 @@ omitted, and said to be.")
 (defconst ghost-companion--otherwise-limit 5
   "Files a build names as saved otherwise than the batch has them.")
 
+(defconst ghost-companion--saved-limit 20
+  "Unsent builds whose saved-file snapshots are kept at most.")
+
 (defconst ghost-companion--baseline-limit 200000
   "Characters of a file a baseline holds at most; a longer file has none.")
 
@@ -448,7 +451,15 @@ when dropped."
         (when (ghost-log-entry-look entry)
           (setf (ghost-session-last-ask session) seq))
         (when saved
-          (push entry (ghost-session-saved-entries session)))
+          (push entry (ghost-session-saved-entries session))
+          (when (> (length (ghost-session-saved-entries session)) ghost-companion--saved-limit)
+            (let ((dropped (nthcdr ghost-companion--saved-limit
+                                   (ghost-session-saved-entries session))))
+              (dolist (old dropped)
+                (setf (ghost-log-entry-saved old) 'unknown))
+              (setf (ghost-session-saved-entries session)
+                    (take ghost-companion--saved-limit
+                          (ghost-session-saved-entries session))))))
         (while (and (cdr (ghost-session-log session))
                     (> (ghost-session-log-size session) ghost-companion--log-limit))
           (let* ((old (pop (ghost-session-log session)))
@@ -575,7 +586,9 @@ the newest build entry retained in TEXT, or nil."
         (if (<= (+ note-len kept-len sep item-len) room)
             (progn
               (push item kept)
-              (unless kept-saved (setq kept-saved (ghost-log-entry-saved entry)))
+              (unless kept-saved
+                (let ((saved (ghost-log-entry-saved entry)))
+                  (when (consp saved) (setq kept-saved saved))))
               (cl-incf kept-len (+ sep item-len))
               (cl-incf kept-count)
               (pop rev))
@@ -583,9 +596,10 @@ the newest build entry retained in TEXT, or nil."
     ;; Keep at least the newest entry when room is tight;
     ;; `ghost-companion--fit' enforces the hard CLI cap.
     (unless kept
-      (let ((newest (car rev)))
+      (let* ((newest (car rev))
+             (saved (ghost-log-entry-saved newest)))
         (push first-item kept)
-        (setq kept-saved (ghost-log-entry-saved newest)
+        (setq kept-saved (and (consp saved) saved)
               kept-count 1)))
     (let ((omitted (+ dropped (- n kept-count))))
       (cons (concat (when (> omitted 0) (funcall note omitted))
@@ -721,18 +735,19 @@ the latest call only, where there is room for a copy."
 
 (defun ghost-companion--saved-digest (saved file entry)
   "The digest of FILE, of ENTRY, as SAVED has it, or nil when it is not known.
-SAVED is from `ghost-companion--saved'.  A file followed only since was
-saved as its baseline then, when that was written before and is still
-its first."
-  (pcase-let ((`(,time ,session . ,files) saved))
-    (and (eq session ghost-companion--session)
-         ;; A table, for the many files a long session may follow.
-         (let ((known (gethash file files t)))
-           (if (not (eq known t))
-               known
-             (and (ghost-companion--file-original entry)
-                  (time-less-p (ghost-companion--file-original entry) time)
-                  (ghost-companion--base entry)))))))
+SAVED is from `ghost-companion--saved', or `unknown' when evicted.  A
+file followed only since was saved as its baseline then, when that was
+written before and is still its first."
+  (when (consp saved)
+    (pcase-let ((`(,time ,session . ,files) saved))
+      (and (eq session ghost-companion--session)
+           ;; A table, for the many files a long session may follow.
+           (let ((known (gethash file files t)))
+             (if (not (eq known t))
+                 known
+               (and (ghost-companion--file-original entry)
+                    (time-less-p (ghost-companion--file-original entry) time)
+                    (ghost-companion--base entry))))))))
 
 (defun ghost-companion--changes (followed more &optional last)
   "The net changes to the followed files, as (TEXT REVISIONS SHOWN).
@@ -1140,7 +1155,10 @@ only when an unsent entry still in the project asks for a look."
                   (max (ghost-session-failed-upto session) upto))
           (when unsent
             (let* ((followed (ghost-companion--followed))
-                   (last-saved (cl-some #'ghost-log-entry-saved (reverse unsent)))
+                   (last-saved (cl-some (lambda (entry)
+                                          (let ((saved (ghost-log-entry-saved entry)))
+                                            (and (consp saved) saved)))
+                                        (reverse unsent)))
                    (changes (ghost-companion--changes followed unsent last-saved))
                    (changes-text (car changes))
                    (changes-len (if changes-text (1+ (ghost-companion--js-length changes-text)) 0))

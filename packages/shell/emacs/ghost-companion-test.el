@@ -2897,5 +2897,80 @@ for it."
         ;; not all 30 builds.
         (should (< then-calls 20))))))
 
+(ert-deftest ghost-companion-test-strips-ansi-consistently-in-long-build-output ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      ;; 2,000 individually coloured chars = 20,000 raw chars, 2,000 visible chars:
+      ;; fits within the 4,000-char limit without losing any text.
+      (let ((coloured (apply #'concat (make-list 2000 "\e[31mx\e[0m"))))
+        (should (= (length coloured) 20000))
+        (ghost-companion-test--result "cc coloured" coloured 1)
+        (let ((batch (ghost-companion-test--batch 3)))
+          (should-not (string-search "\e" batch))
+          (should-not (string-search "[Omitted:" batch))
+          (should (string-search (make-string 2000 ?x) batch))))
+      ;; Long coloured output (> 4,000 visible chars) with escapes crossing chunk
+      ;; boundaries strips cleanly and counts only visible omitted characters.
+      (ghost-companion-test--at 20)
+      (let* ((copied 0)
+             (substring (symbol-function 'buffer-substring-no-properties))
+             (lines (cl-loop for i from 1 to 3000
+                             collect (format "\e[31mline-%04d\e[0m\n" i)))
+             (plain-len (* 3000 (length "line-0001\n")))
+             (raw (apply #'concat lines)))
+        (cl-letf (((symbol-function 'buffer-substring-no-properties)
+                   (lambda (start end)
+                     (setq copied (max copied (- end start)))
+                     (funcall substring start end))))
+          (ghost-companion-test--result "cc many" raw 1))
+        (let ((batch (ghost-companion-test--batch 23)))
+          (should-not (string-search "\e" batch))
+          (should-not (string-search "31m" batch))
+          (should-not (string-search "0m" batch))
+          (should (string-match "\\[Omitted: \\([0-9]+\\) characters\\.\\]\n" batch))
+          (let* ((header (format "[%s] command /\n$ cc many\nexited abnormally with code 1\n"
+                                 (ghost-companion-test--ts 20)))
+                 (head (substring batch (length header) (match-beginning 0)))
+                 (omitted (string-to-number (match-string 1 batch)))
+                 (tail (substring batch (match-end 0))))
+            (should (string-prefix-p "line-0001\n" head))
+            (should (string-suffix-p "line-3000\n" tail))
+            (should (= (+ (length head) omitted (length tail)) plain-len))
+            (should (<= (+ (length head) (length tail)) ghost-companion--entry-limit))))
+        (should (<= copied ghost-companion--entry-limit))))))
+
+(ert-deftest ghost-companion-test-bounds-retained-build-snapshots ()
+  (ghost-companion-test--with
+    (let ((ghost-companion--saved-limit 2))
+      (with-current-buffer source
+        (ghost-companion-test--type 0 "one ")
+        (save-buffer 0)
+        (ghost-companion-test--result "echo b1" "b1\n")
+        (ghost-companion-test--type 0 "two ")
+        (save-buffer 0)
+        (ghost-companion-test--result "echo b2" "b2\n")
+        (ghost-companion-test--type 0 "three ")
+        (save-buffer 0)
+        (ghost-companion-test--result "echo b3" "b3\n")
+        (ghost-companion-test--type 0 "four ")
+        (save-buffer 0)
+        (ghost-companion-test--result "echo b4" "b4\n")
+        (should (= (length (ghost-session-saved-entries ghost-companion--session)) 2))
+        (pcase-let ((`(,e1 ,e2 ,e3 ,e4) (ghost-session-log ghost-companion--session)))
+          (should (eq (ghost-log-entry-saved e1) 'unknown))
+          (should (eq (ghost-log-entry-saved e2) 'unknown))
+          (should (consp (ghost-log-entry-saved e3)))
+          (should (consp (ghost-log-entry-saved e4))))
+        ;; The older builds honestly report unknown revisions; the newest keeps its diff.
+        (let ((batch (ghost-companion-test--batch 3)))
+          (should (string-search "$ echo b1\nfinished\nb1\nWhat was saved of /count.c when it started is not known.\n"
+                                 batch))
+          (should (string-search "$ echo b2\nfinished\nb2\nWhat was saved of /count.c when it started is not known.\n"
+                                 batch))
+          (should (string-search "$ echo b3\nfinished\nb3\nWhen it started, another text of /count.c was saved.\n"
+                                 batch))
+          (should (string-search "$ echo b4\nfinished\nb4\n\n/count.c changed since summon:\n"
+                                 batch)))))))
+
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

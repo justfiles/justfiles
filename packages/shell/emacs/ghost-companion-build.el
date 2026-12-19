@@ -8,7 +8,6 @@
 (defvar ghost-companion--entry-limit)
 (defvar ghost-companion--summon)
 (declare-function ghost-companion--cut "ghost-companion")
-(declare-function ghost-companion--cut-middle "ghost-companion")
 (declare-function ghost-companion--append "ghost-companion")
 (declare-function ghost-companion--saved "ghost-companion")
 (declare-function ghost-companion--within-p "ghost-companion")
@@ -112,34 +111,56 @@ any other to start a build in."
 
 (defun ghost-companion--build-output (start end limit)
   "Output between START and END without ANSI colours, cut in the middle to LIMIT.
-Copies only a bounded prefix and suffix of a very long buffer."
-  (let ((ansi-color-context nil))
-    (if (<= (- end start) (* 4 limit))
-	(ghost-companion--cut-middle
-	 (ansi-color-filter-apply (buffer-substring-no-properties start end))
-	 limit)
-      (let* ((head-limit (/ limit 2))
-	     (tail-limit (- limit head-limit))
-	     (head (ansi-color-filter-apply
-		    (buffer-substring-no-properties start (+ start head-limit))))
-	     (tail (let ((ansi-color-context nil))
-		     (ansi-color-filter-apply
-		      (buffer-substring-no-properties (- end tail-limit) end))))
-	     (head-nl (cl-position ?\n head :from-end t))
-	     (head-lines (and head-nl (> head-nl (/ head-limit 2))))
-	     (head-end (if head-lines (1+ head-nl) (length head)))
-	     (tail-nl (cl-position ?\n tail))
-	     (tail-lines (and tail-nl (< tail-nl (/ tail-limit 2))))
-	     (tail-start (if tail-lines (1+ tail-nl) 0))
-	     (omitted (+ (- (- end start) head-limit tail-limit)
-			 (- (length head) head-end)
-			 tail-start)))
-	(format "%s%s[Omitted: %d %s.]\n%s"
-		(substring head 0 head-end)
-		(if (or head-lines (string-empty-p head)) "" "\n")
-		omitted
-		(if (= omitted 1) "character" "characters")
-		(substring tail tail-start))))))
+Reads the buffer in chunks of at most LIMIT characters, stripping ANSI
+sequences across chunk boundaries so visible text and omission counts
+stay exact without copying a huge buffer whole."
+  (let* ((ansi-color-context nil)
+	 (head-limit (/ limit 2))
+	 (tail-limit (- limit head-limit))
+	 (pos start)
+	 (total 0)
+	 (head-len 0)
+	 (head-parts nil)
+	 (tail ""))
+    (while (< pos end)
+      (let* ((next (min end (+ pos limit)))
+	     (raw (buffer-substring-no-properties pos next))
+	     (clean (if (or ansi-color-context (string-search "\e" raw))
+			(ansi-color-filter-apply raw)
+		      raw))
+	     (clen (length clean)))
+	(setq pos next)
+	(when (> clen 0)
+	  (cl-incf total clen)
+	  (when (< head-len limit)
+	    (let ((take (min clen (- limit head-len))))
+	      (push (if (= take clen) clean (substring clean 0 take)) head-parts)
+	      (cl-incf head-len take)))
+	  (cond
+	   ((>= clen tail-limit)
+	    (setq tail (substring clean (- clen tail-limit))))
+	   ((> (+ (length tail) clen) tail-limit)
+	    (setq tail (concat (substring tail (- (+ (length tail) clen) tail-limit))
+			       clean)))
+	   (t
+	    (setq tail (concat tail clean)))))))
+    (let ((all-head (apply #'concat (nreverse head-parts))))
+      (if (<= total limit)
+	  all-head
+	(let* ((head (substring all-head 0 head-limit))
+	       (head-nl (cl-position ?\n head :from-end t))
+	       (head-lines (and head-nl (> head-nl (/ head-limit 2))))
+	       (head-end (if head-lines (1+ head-nl) head-limit))
+	       (tail-nl (cl-position ?\n tail))
+	       (tail-lines (and tail-nl (< tail-nl (/ tail-limit 2))))
+	       (tail-start (if tail-lines (1+ tail-nl) 0))
+	       (omitted (- total head-end (- tail-limit tail-start))))
+	  (format "%s%s[Omitted: %d %s.]\n%s"
+		  (substring head 0 head-end)
+		  (if head-lines "" "\n")
+		  omitted
+		  (if (= omitted 1) "character" "characters")
+		  (substring tail tail-start)))))))
 
 (defun ghost-companion--result (command outcome start)
   "What the build of this buffer said, as text for a `command' log entry.
