@@ -461,11 +461,11 @@ The cuts prefer line boundaries unless that drops most of either half."
              (tail-start (if tail-lines (1+ tail-nl) tail-min))
              (omitted (- tail-start head-end)))
         (format "%s%s[Omitted: %d %s.]\n%s"
-                (substring text 0 head-end)
+                (substring-no-properties text 0 head-end)
                 (if head-lines "" "\n")
                 omitted
                 (if (= omitted 1) "character" "characters")
-                (substring text tail-start))))))
+                (substring-no-properties text tail-start))))))
 
 (defun ghost-companion--append (kind dir text &optional look)
   "Append an already-bounded entry of KIND at DIR with TEXT to the activity log.
@@ -527,8 +527,7 @@ summoned.  Returns nil."
              (stringp text) (not (string-blank-p text)))
     (ghost-companion--append
      kind dir
-     (ghost-companion--cut-middle (substring-no-properties text)
-                                  ghost-companion--entry-limit)
+     (ghost-companion--cut-middle text ghost-companion--entry-limit)
      (and look t)))
   nil)
 

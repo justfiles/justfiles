@@ -2866,7 +2866,7 @@ for it."
                                                 "\n")))))))))))))
 
 (ert-deftest ghost-companion-test-log-file-appends-json-lines ()
-  (should-not (default-value 'ghost-companion-log-file))
+  (should-not (eval (car (get 'ghost-companion-log-file 'standard-value)) t))
   (ghost-companion-test--with
     (let ((file (expand-file-name "activity.jsonl" bin)))
       ;; Off by default: nothing is written.
