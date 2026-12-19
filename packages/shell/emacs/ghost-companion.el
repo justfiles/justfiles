@@ -303,10 +303,9 @@ A batch in flight stays with the conversation it was sent to."
     (unless keep-log
       (when-let* ((buffer (get-buffer ghost-companion--activity-buffer)))
         (with-current-buffer buffer
-          (when (derived-mode-p 'ghost-activity-mode)
-            (widen)
-            (let ((inhibit-read-only t))
-              (erase-buffer))))))))
+          (widen)
+          (let ((inhibit-read-only t))
+            (erase-buffer)))))))
 
 (defun ghost-companion--summoned-p ()
   "Non-nil while the companion is summoned."
@@ -372,57 +371,39 @@ from that list."
       (add-face-text-property start (line-end-position) 'ghost-time))))
 
 (defun ghost-companion--activity-buffer ()
-  "Return `*ghost-activity*', making or rebuilding it from the log when needed.
-An unrelated buffer holding that name with text or a visited file is
-renamed uniquely rather than erased."
-  (let ((buffer (get-buffer ghost-companion--activity-buffer)))
-    (if (and buffer (with-current-buffer buffer (derived-mode-p 'ghost-activity-mode)))
-        buffer
-      (when buffer
-        (with-current-buffer buffer
-          (when (or buffer-file-name
-                    (save-restriction (widen) (> (buffer-size) 0)))
-            (rename-uniquely)
-            (setq buffer nil))))
-      (with-current-buffer (or buffer (get-buffer-create ghost-companion--activity-buffer))
+  "Return `*ghost-activity*', making it from the log in memory when absent."
+  (or (get-buffer ghost-companion--activity-buffer)
+      (with-current-buffer (get-buffer-create ghost-companion--activity-buffer)
         (ghost-activity-mode)
-        (widen)
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (when-let* ((session ghost-companion--session))
+        (when-let* ((session ghost-companion--session))
+          (let ((inhibit-read-only t))
             (dolist (entry (ghost-session-log session))
-              (ghost-companion--insert-entry entry))))
-        (goto-char (point-max))
-        (current-buffer)))))
+              (ghost-companion--insert-entry entry)))
+          (goto-char (point-max)))
+        (current-buffer))))
 
 (defun ghost-companion--update-buffer (session entry trimmed)
   "Show ENTRY in `*ghost-activity*' for SESSION; trim oldest when TRIMMED."
-  (let ((buffer (get-buffer ghost-companion--activity-buffer)))
-    (if (and buffer (with-current-buffer buffer (derived-mode-p 'ghost-activity-mode)))
-        (with-current-buffer buffer
-          (let ((inhibit-read-only t))
-            (save-restriction
-              (widen)
-              (let ((at-end (eobp))
-                    (followers (seq-filter (lambda (window) (= (window-point window) (point-max)))
-                                           (get-buffer-window-list buffer nil t))))
-                (save-excursion
-                  (ghost-companion--insert-entry entry)
-                  (when trimmed
-                    (let* ((first (car (ghost-session-log session)))
-                           (pos (and first
-                                     (text-property-any (point-min) (point-max)
-                                                        'ghost-activity-seq
-                                                        (ghost-log-entry-seq first)))))
-                      (if pos
-                          (delete-region (point-min) pos)
-                        (erase-buffer)
-                        (dolist (item (ghost-session-log session))
-                          (ghost-companion--insert-entry item))))))
-                (when at-end (goto-char (point-max)))
-                (dolist (window followers)
-                  (set-window-point window (point-max)))))))
-      (ghost-companion--activity-buffer))))
+  (if-let* ((buffer (get-buffer ghost-companion--activity-buffer)))
+      (with-current-buffer buffer
+        (let ((inhibit-read-only t))
+          (save-restriction
+            (widen)
+            (let ((at-end (eobp))
+                  (followers (seq-filter (lambda (window) (= (window-point window) (point-max)))
+                                         (get-buffer-window-list buffer nil t))))
+              (save-excursion
+                (ghost-companion--insert-entry entry)
+                (when trimmed
+                  (when-let* ((first (car (ghost-session-log session)))
+                              (pos (text-property-any (point-min) (point-max)
+                                                      'ghost-activity-seq
+                                                      (ghost-log-entry-seq first))))
+                    (delete-region (point-min) pos))))
+              (when at-end (goto-char (point-max)))
+              (dolist (window followers)
+                (set-window-point window (point-max)))))))
+    (ghost-companion--activity-buffer)))
 
 (defun ghost-companion--write-log-file (entry root)
   "Append ENTRY as one line of JSON to `ghost-companion-log-file', when set.
@@ -560,41 +541,35 @@ excluded when assembling the batch.  Returns nil when none remain."
                  (note (lambda (count)
                          (format "[Omitted: %d earlier %s.]\n\n"
                                  count (if (= count 1) "entry" "entries"))))
-                 (all-len (+ (cl-loop for item in rendered
-                                      sum (ghost-companion--js-length item))
-                             (max 0 (1- n)))))
-            (if (and (= dropped 0) (<= all-len room))
-                (cons (string-join rendered "\n") upto)
-              (let ((rev (reverse rendered))
-                    (kept nil)
-                    (kept-count 0)
-                    (kept-len 0)
-                    (done nil))
-                (while (and rev (not done))
-                  (let* ((item (car rev))
-                         (item-len (ghost-companion--js-length item))
-                         (sep (if (> kept-count 0) 1 0))
-                         (new-omitted (+ dropped (- n (1+ kept-count))))
-                         (note-len (if (> new-omitted 0)
-                                       (length (funcall note new-omitted))
-                                     0))
-                         (total (+ note-len kept-len sep item-len)))
-                    (if (<= total room)
-                        (progn
-                          (push item kept)
-                          (cl-incf kept-len (+ sep item-len))
-                          (cl-incf kept-count)
-                          (pop rev))
-                      (setq done t))))
-                ;; Keep at least the newest entry when room is tight;
-                ;; `ghost-companion--fit' enforces the hard CLI cap.
-                (unless kept
-                  (push (car (last rendered)) kept)
-                  (setq kept-count 1))
-                (let ((omitted (+ dropped (- n kept-count))))
-                  (cons (concat (when (> omitted 0) (funcall note omitted))
-                                (string-join kept "\n"))
-                        upto))))))))))
+                 (rev (reverse rendered))
+                 (kept nil)
+                 (kept-count 0)
+                 (kept-len 0)
+                 (done nil))
+            (while (and rev (not done))
+              (let* ((item (car rev))
+                     (item-len (ghost-companion--js-length item))
+                     (sep (if (> kept-count 0) 1 0))
+                     (new-omitted (+ dropped (- n (1+ kept-count))))
+                     (note-len (if (> new-omitted 0)
+                                   (length (funcall note new-omitted))
+                                 0)))
+                (if (<= (+ note-len kept-len sep item-len) room)
+                    (progn
+                      (push item kept)
+                      (cl-incf kept-len (+ sep item-len))
+                      (cl-incf kept-count)
+                      (pop rev))
+                  (setq done t))))
+            ;; Keep at least the newest entry when room is tight;
+            ;; `ghost-companion--fit' enforces the hard CLI cap.
+            (unless kept
+              (push (car (last rendered)) kept)
+              (setq kept-count 1))
+            (let ((omitted (+ dropped (- n kept-count))))
+              (cons (concat (when (> omitted 0) (funcall note omitted))
+                            (string-join kept "\n"))
+                    upto))))))))
 
 ;;;; Sources
 

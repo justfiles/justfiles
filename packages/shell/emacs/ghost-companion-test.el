@@ -107,10 +107,6 @@ Edits are context, and the source `test' may cause a batch."
           (ghost-companion-test--builds nil)
           (run-at-time (symbol-function 'run-at-time))
           (cancel-timer (symbol-function 'cancel-timer))
-          (saved-activity (when-let* ((buf (get-buffer "*ghost-activity*")))
-                            (with-current-buffer buf
-                              (rename-buffer (generate-new-buffer-name " *ghost-activity-saved*")))
-                            buf))
           (source (find-file-noselect (expand-file-name "count.c" root))))
      (ghost-companion-test--env)
      (unwind-protect
@@ -166,9 +162,6 @@ Edits are context, and the source `test' may cause a batch."
                 (kill-buffer buffer)))))
        (when-let* ((activity (get-buffer "*ghost-activity*")))
          (kill-buffer activity))
-       (when (buffer-live-p saved-activity)
-         (with-current-buffer saved-activity
-           (rename-buffer "*ghost-activity*")))
        (with-current-buffer source (set-buffer-modified-p nil))
        (kill-buffer source)
        (delete-directory bin t)
@@ -2804,66 +2797,26 @@ for it."
                              (format "[%s] command /\n$ ./count\n"
                                      (format-time-string "%H:%M:%S" 120)))))
           (with-current-buffer "*ghost-activity*"
+            (should (derived-mode-p 'ghost-activity-mode))
             (should buffer-read-only)
             (should (eq buffer-undo-list t))
             (should (equal (buffer-substring-no-properties (point-min) (point-max))
                            three)))
-          ;; Kill and reuse the name as an empty ordinary buffer (as `switch-to-buffer'
-          ;; does): initialized in place on next update.
-          (kill-buffer "*ghost-activity*")
-          (let ((reopened (get-buffer-create "*ghost-activity*")))
-            (ghost-companion-test--at 125)
-            (ghost-companion-log 'command root "$ ./count -l")
-            (let ((four (concat three "\n"
-                                (format "[%s] command /\n$ ./count -l\n"
-                                        (format-time-string "%H:%M:%S" 125)))))
-              (should (eq (get-buffer "*ghost-activity*") reopened))
-              (with-current-buffer "*ghost-activity*"
-                (should (derived-mode-p 'ghost-activity-mode))
-                (should buffer-read-only)
-                (should (eq buffer-undo-list t))
-                (should (equal (buffer-substring-no-properties (point-min) (point-max))
-                               four)))
-              ;; Kill and reuse the name with unsaved user content: preserve the
-              ;; unrelated buffer by renaming it rather than erasing its text.
-              (kill-buffer "*ghost-activity*")
-              (let ((scratch (get-buffer-create "*ghost-activity*")))
-                (unwind-protect
-                    (progn
-                      (with-current-buffer scratch
-                        (insert "unsaved user notes"))
-                      (ghost-companion-test--at 128)
-                      (ghost-companion-log 'command root "$ ./count -w")
-                      (should-not (eq (get-buffer "*ghost-activity*") scratch))
-                      (with-current-buffer scratch
-                        (should-not (derived-mode-p 'ghost-activity-mode))
-                        (should-not buffer-read-only)
-                        (should-not (eq buffer-undo-list t))
-                        (should (equal (buffer-string) "unsaved user notes")))
-                      (with-current-buffer "*ghost-activity*"
-                        (should (derived-mode-p 'ghost-activity-mode))
-                        (should buffer-read-only)
-                        (should (eq buffer-undo-list t))
-                        (should (equal (buffer-substring-no-properties (point-min) (point-max))
-                                       (concat four "\n"
-                                               (format "[%s] command /\n$ ./count -w\n"
-                                                       (format-time-string "%H:%M:%S" 128)))))))
-                  (when (buffer-live-p scratch) (kill-buffer scratch))))
-              ;; Narrowing `*ghost-activity*' does not misplace appends or trims.
-              (with-current-buffer "*ghost-activity*"
-                (goto-char (point-min))
-                (narrow-to-region (point-min) (line-end-position)))
-              (let ((ghost-companion--log-limit 120))
-                (ghost-companion-test--at 130)
-                (ghost-companion-log 'command root (make-string 40 ?q))
-                (with-current-buffer "*ghost-activity*"
-                  (let* ((entries (ghost-session-log ghost-companion--session))
-                         (full (save-restriction
-                                 (widen)
-                                 (buffer-substring-no-properties (point-min) (point-max)))))
-                    (should (equal full
-                                   (string-join (mapcar #'ghost-companion--format-entry entries)
-                                                "\n")))))))))))))
+          ;; Narrowing `*ghost-activity*' does not misplace appends or trims.
+          (with-current-buffer "*ghost-activity*"
+            (goto-char (point-min))
+            (narrow-to-region (point-min) (line-end-position)))
+          (let ((ghost-companion--log-limit 120))
+            (ghost-companion-test--at 130)
+            (ghost-companion-log 'command root (make-string 40 ?q))
+            (with-current-buffer "*ghost-activity*"
+              (let* ((entries (ghost-session-log ghost-companion--session))
+                     (full (save-restriction
+                             (widen)
+                             (buffer-substring-no-properties (point-min) (point-max)))))
+                (should (equal full
+                               (string-join (mapcar #'ghost-companion--format-entry entries)
+                                            "\n")))))))))))
 
 (ert-deftest ghost-companion-test-log-file-appends-json-lines ()
   (should-not (eval (car (get 'ghost-companion-log-file 'standard-value)) t))
@@ -3150,28 +3103,6 @@ for it."
             ;; Position advances past all entries including the excluded ones.
             (should (= (ghost-session-position ghost-companion--session) 7)))
         (delete-directory outside t)))))
-
-(ert-deftest ghost-companion-test-fixture-preserves-existing-activity-buffer ()
-  (let* ((saved (when-let* ((buf (get-buffer "*ghost-activity*")))
-                  (with-current-buffer buf
-                    (rename-buffer (generate-new-buffer-name " *ghost-activity-outer*")))
-                  buf))
-         (existing nil))
-    (unwind-protect
-        (progn
-          (setq existing (get-buffer-create "*ghost-activity*"))
-          (with-current-buffer existing
-            (insert "user notes"))
-          (ghost-companion-test--with
-            (ghost-companion-log 'command root "$ echo inside-test")
-            (should-not (eq (get-buffer "*ghost-activity*") existing)))
-          (should (eq (get-buffer "*ghost-activity*") existing))
-          (with-current-buffer existing
-            (should (equal (buffer-string) "user notes"))))
-      (when (buffer-live-p existing) (kill-buffer existing))
-      (when (buffer-live-p saved)
-        (with-current-buffer saved
-          (rename-buffer "*ghost-activity*"))))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here
