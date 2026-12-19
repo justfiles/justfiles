@@ -5,8 +5,11 @@
 (require 'ghost)
 
 (declare-function ghost-companion--selection "ghost-companion")
-(defvar ghost-companion--event-limit)
+(defvar ghost-companion--entry-limit)
+(defvar ghost-companion--summon)
 (declare-function ghost-companion--cut "ghost-companion")
+(declare-function ghost-companion--cut-middle "ghost-companion")
+(declare-function ghost-companion--append "ghost-companion")
 (declare-function ghost-companion--saved "ghost-companion")
 (declare-function ghost-companion--within-p "ghost-companion")
 (declare-function ghost-companion--here-p "ghost-companion")
@@ -17,10 +20,11 @@
 (defvar compilation-arguments)
 
 (defvar-local ghost-companion--job nil
-  "The build that runs in this buffer, as (EMIT DIR COMMAND START SAVED FROM).
-EMIT is of the source that saw it start, in DIR.  Its output starts at
-START, and SAVED is the followed files as saved when it started.  FROM
-is the buffer it was started in, nil for one run again from this one.")
+  "The build that runs in this buffer, as (SUMMON DIR COMMAND START SAVED FROM).
+SUMMON is the summon identity that saw it start, in DIR.  Its output
+starts at START, and SAVED is the followed files as saved when it
+started.  FROM is the buffer it was started in, nil for one run again
+from this one.")
 
 (defvar ghost-companion--from nil
   "As a build starts, (BUFFER . ARGUMENTS) of where `compile' was called.
@@ -65,52 +69,86 @@ any other to start a build in."
     (setq ghost-companion--started (cons compilation-arguments conversation))
     (cons conversation from)))
 
-(defun ghost-companion--build-started (emit _process)
+(defun ghost-companion--build-started (_process)
   (with-demoted-errors "ghost: %S"
     (let ((dir (expand-file-name default-directory)))
-      (when (and (eq major-mode 'compilation-mode) (ghost-companion--within-p dir))
+      (when (and ghost-companion--summon
+		 (eq major-mode 'compilation-mode)
+		 (ghost-companion--within-p dir))
 	(pcase-let ((`(,conversation . ,from) (ghost-companion--whose)))
 	  (when (and conversation (equal conversation (ghost-companion--selection)))
 	    (setq ghost-companion--job
-		  (list emit dir (car compilation-arguments) (point-max)
-			(ghost-companion--saved) from))))))))
+		  (list ghost-companion--summon dir (car compilation-arguments)
+			(point-max) (ghost-companion--saved) from))))))))
 
 (defun ghost-companion--build-finished (buffer outcome)
   (with-demoted-errors "ghost: %S"
     (with-current-buffer buffer
-      (pcase-let ((`(,emit ,dir ,command ,start ,saved ,from) ghost-companion--job))
+      (pcase-let ((`(,summon ,dir ,command ,start ,saved ,from) ghost-companion--job))
 	(setq ghost-companion--job nil)
-	(when (and emit
+	(when (and summon
+		   (eq summon ghost-companion--summon)
 		   (or (not (buffer-live-p from))
 		       (with-current-buffer from (ghost-companion--here-p))))
-	  (ghost-companion--report-build emit dir command (string-trim outcome)
+	  (ghost-companion--report-build dir command (string-trim outcome)
 					 start saved))))))
 
-(defun ghost-companion--compilation (emit)
-  (let ((started (apply-partially #'ghost-companion--build-started emit)))
-    (advice-add 'compilation-start :around #'ghost-companion--start-from)
-    (add-hook 'compilation-start-hook started)
-    (add-hook 'compilation-finish-functions #'ghost-companion--build-finished)
-    (lambda ()
-      (advice-remove 'compilation-start #'ghost-companion--start-from)
-      (remove-hook 'compilation-start-hook started)
-      (remove-hook 'compilation-finish-functions #'ghost-companion--build-finished))))
+(defun ghost-companion--start-builds ()
+  "Install hooks to log finished builds for the summoned companion."
+  (advice-add 'compilation-start :around #'ghost-companion--start-from)
+  (add-hook 'compilation-start-hook #'ghost-companion--build-started)
+  (add-hook 'compilation-finish-functions #'ghost-companion--build-finished))
 
-(defun ghost-companion--report-build (emit dir command outcome start saved)
-  (pcase-let ((`(,text ,head ,rest) (ghost-companion--result command outcome start)))
-    (funcall emit dir text :saved saved :command (secure-hash 'md5 command)
-	     :failed (unless (equal outcome "finished") outcome)
-	     :head head :rest rest)))
+(defun ghost-companion--stop-builds ()
+  "Remove the companion's build hooks."
+  (advice-remove 'compilation-start #'ghost-companion--start-from)
+  (remove-hook 'compilation-start-hook #'ghost-companion--build-started)
+  (remove-hook 'compilation-finish-functions #'ghost-companion--build-finished))
+
+(defun ghost-companion--report-build (dir command outcome start saved)
+  (ghost-companion--append 'command dir
+			   (ghost-companion--result command outcome start)
+			   t saved))
+
+(defun ghost-companion--build-output (start end limit)
+  "Output between START and END without ANSI colours, cut in the middle to LIMIT.
+Copies only a bounded prefix and suffix of a very long buffer."
+  (let ((ansi-color-context nil))
+    (if (<= (- end start) (* 4 limit))
+	(ghost-companion--cut-middle
+	 (ansi-color-filter-apply (buffer-substring-no-properties start end))
+	 limit)
+      (let* ((head-limit (/ limit 2))
+	     (tail-limit (- limit head-limit))
+	     (head (ansi-color-filter-apply
+		    (buffer-substring-no-properties start (+ start head-limit))))
+	     (tail (let ((ansi-color-context nil))
+		     (ansi-color-filter-apply
+		      (buffer-substring-no-properties (- end tail-limit) end))))
+	     (head-nl (cl-position ?\n head :from-end t))
+	     (head-lines (and head-nl (> head-nl (/ head-limit 2))))
+	     (head-end (if head-lines (1+ head-nl) (length head)))
+	     (tail-nl (cl-position ?\n tail))
+	     (tail-lines (and tail-nl (< tail-nl (/ tail-limit 2))))
+	     (tail-start (if tail-lines (1+ tail-nl) 0))
+	     (omitted (+ (- (- end start) head-limit tail-limit)
+			 (- (length head) head-end)
+			 tail-start)))
+	(format "%s%s[Omitted: %d %s.]\n%s"
+		(substring head 0 head-end)
+		(if (or head-lines (string-empty-p head)) "" "\n")
+		omitted
+		(if (= omitted 1) "character" "characters")
+		(substring tail tail-start))))))
 
 (defun ghost-companion--result (command outcome start)
-  "What the build of this buffer said, as (TEXT HEAD . REST).
-TEXT has COMMAND, OUTCOME and the output, which comes after its first
-HEAD characters.  OUTCOME is how Emacs says it ended, of the command as
-a whole: which of its steps ran is for the output to tell.  The output
-starts at START and ends where Emacs wrote that it ended; colours are
-left out of it.  Of a long one TEXT has the start, as much as an event
-holds, and REST is how many characters more there are.  No more of it is
-copied, however much was printed."
+  "What the build of this buffer said, as text for a `command' log entry.
+The text has COMMAND, OUTCOME and the output.  OUTCOME is how Emacs says
+it ended, of the command as a whole: which of its steps ran is for the
+output to tell.  The output starts at START and ends where Emacs wrote
+that it ended; colours are left out of it.  Output over
+`ghost-companion--entry-limit' characters is cut in the middle, keeping
+head and tail with a count of what is left out."
   (save-restriction
     (widen)
     (let* ((start (min start (point-max)))
@@ -118,16 +156,11 @@ copied, however much was printed."
 		    (point-max)))
 	   (head (format "$ %s\n%s"
 			 (ghost-companion--cut command ghost-companion--command-limit)
-			 outcome))
-	   (room (- ghost-companion--event-limit (length head) 1))
-	   (more (- end start room))
-	   (ansi-color-context nil)
-	   (output (ansi-color-filter-apply
-		    (buffer-substring-no-properties start (min end (+ start room))))))
-      (cond
-       ;; A blank line is output.
-       ((= start end) (list (concat head ", without output") (length head)))
-       ((<= more 0) (list (concat head "\n" output) (length head)))
-       (t (list (concat head "\n" output) (length head) more))))))
+			 outcome)))
+      (if (= start end)
+	  ;; A blank line is output.
+	  (concat head ", without output")
+	(concat head "\n"
+		(ghost-companion--build-output start end ghost-companion--entry-limit))))))
 
 (provide 'ghost-companion-build)
