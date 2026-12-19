@@ -1,12 +1,12 @@
 # Ghost companion
 
-**Proposal, partly shipped:** [`ghost observe`](#ghost-observe) and the
-observation it makes, with its [reads of nearby source](#nearby-source), and in Emacs [summoning and a manual look](#summon-and-look),
-the [activity log, net diffs and batches](#activity-and-batches), [builds](#builds),
-and [the setup as it comes](#the-setup-as-it-comes). Still proposed are
-file changes as entries in the [activity log](#the-activity-log) (which will
-replace net diffs and build-revision tracking) and the
-[terminal source](#optional-terminal-source). Summon the selected Ghost to watch a project in
+**Shipped, but for the [terminal source](#optional-terminal-source):**
+[`ghost observe`](#ghost-observe) and the observation it makes, with its
+[reads of nearby source](#nearby-source), and in Emacs
+[summoning and a manual look](#summon-and-look),
+[the setup as it comes](#the-setup-as-it-comes) and the
+[activity log](#the-activity-log), with the changes to files,
+[builds](#builds) and [looks](#looks). Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
 
@@ -201,7 +201,7 @@ from the directory of ghost.el on `load-path`:
   as does a command that follows another project.
 - `ghost-companion-look` sends the region, else the 20 lines either side of
   point, as one `ghost observe --json` batch, with the
-  [activity not sent yet](#activity-and-batches). It looks only at a local file
+  [activity not sent yet](#the-activity-log). It looks only at a local file
   of the summoned project from which `ghost-ask` would reach the summoned
   conversation: not a file of a nested project, nor one after another
   agent or KB was set. The batch
@@ -217,24 +217,66 @@ from the directory of ghost.el on `load-path`:
   was sent from: dismissed or summoned again, its outcome isn't reported,
   and its remark stays with the conversation it was sent to.
 
-### Activity and batches
+### The setup as it comes
 
-Shipped in `ghost-companion.el` too. Activity is written to one
-[activity log](#the-activity-log), shown in `*ghost-activity*`, and
-automatic looks come from it. As it comes, finished [builds](#builds) write
-`command` entries that ask for a look; edits and saves alone send nothing.
-Net changes to edited files still join each batch as below until file
-changes move into the activity log.
+The first trial, not a prescription for how often to speak. Nothing is
+set for it: load the companion and summon the ghost in a buffer of the
+project, and builds are the one thing that asks for a look.
 
-- **A hook of your own.** Call `(ghost-companion-log KIND DIR TEXT &optional LOOK)`
-  from any Emacs hook. KIND is a symbol such as `command` or `note`, DIR is
-  the directory where it happened (relative to `default-directory` when not
-  absolute), TEXT is what the ghost should read (cut in the middle at 4,000
-  characters), and non-nil LOOK asks for a look. Nothing is registered, and
-  it does nothing while the ghost is not summoned. An entry from outside the
-  project, or from a project nested in it, is dropped; where each is from is
-  checked again as the batch is made. This hook reports commands that end in
-  Eshell, each where it was run:
+```elisp
+(require 'ghost-companion)
+
+;; As it comes:
+;; (setq ghost-companion-quiet-period 3
+;;       ghost-companion-look-interval 10
+;;       ghost-companion-log-file nil)
+```
+
+`M-x ghost-companion-mode` summons, and again dismisses. Then write, and
+build with `M-x compile` or a command of your own that calls it: as a
+build starts the files you changed get `change` entries in
+`*ghost-activity*`, and as it ends it writes a `command` entry. After
+`ghost-companion-quiet-period` seconds without log entries or Emacs input
+and at least `ghost-companion-look-interval` seconds since the last batch,
+the ghost gets one batch with every unsent entry since the last, and may
+remark in `*ghost*`. `ghost-ask` asks “Why?”. `ghost-companion-look`
+invites a look now, skipping the two clocks.
+
+To feed anything else into the companion, call `ghost-companion-log` from
+your own hook:
+
+```elisp
+(ghost-companion-log 'command dir text t)
+```
+
+Nothing is registered and nothing needs unsubscribing: the function does
+nothing while the ghost is not summoned, drops entries outside the
+summoned project, and bounds long text. Pass non-nil as the fourth
+argument when the entry should ask for a look; omit it to attach context
+for the next look.
+
+## The activity log
+
+Shipped in `ghost-companion.el` too. Everything worth the ghost's notice is
+written to one log, in order, as entries that carry their own content. The
+companion sends what it has not sent yet once the log goes quiet. The log is
+also where you see what the ghost was told.
+
+### The log
+
+- **Entries.** The log is a list in memory that lasts one summon. An entry
+  has a sequence number, the time, a kind, the directory it happened in,
+  its text, and whether it asks for a look. An entry is never changed once
+  written: a command run five times is five entries.
+- **One function writes.** `(ghost-companion-log KIND DIR TEXT &optional LOOK)`
+  appends an entry. KIND is a symbol such as `change`, `command` or `note`.
+  DIR places it, relative to `default-directory` when not absolute: an
+  entry from outside the summoned project, or from a project nested in it,
+  is dropped. TEXT is all the ghost reads of it, cut in the middle at 4,000
+  characters. With LOOK the entry may cause a look; without, it waits for
+  one that does. Nothing is registered and nothing is returned: a hook of
+  your own calls it, and it does nothing while the ghost is not summoned.
+  This hook reports commands that end in Eshell, each where it was run:
 
   ```elisp
   (defvar-local my-eshell-command nil)
@@ -258,86 +300,68 @@ changes move into the activity log.
                  t)
                 (setq my-eshell-command nil))))
   ```
-- **Changes.** Every batch, a look's too, still carries the net change to
-  each file edited: a `diff -U3` of the buffer's text from its baseline,
-  said to be unsaved when it is. The baseline is the text before the first
-  edit after summon, kept in memory, so the first diff is “since summon” and
-  later ones “since the last observation”. It moves to the text that was
-  sent when the ghost remarks or stays silent, and not when the ghost is
-  busy or fails, nor at a save, nor past edits made while the ghost looked.
-  An edit taken back leaves nothing to say. No copy is kept of a file over
-  200,000 characters, and `diff` may be missing: then the batch has the 20
-  lines either side of the latest change, and says why. Followed are the
-  files a look would take. When the buffer of one was closed, or visits
-  another file by now, what was saved of the file is what changed, edits the
-  ghost saw and nobody saved among it; one too long to read back is only
-  named, with a batch that has more to say, and one that left the project is
-  dropped. The copies of a session take 4,000,000 characters together: a
-  file beyond that has none.
-- **When.** A batch goes when all of these hold: an unsent log entry asks
-  for a look; nothing was written to the log for
-  `ghost-companion-quiet-period` seconds (3) and Emacs saw no input for as
-  long; the last batch was sent at least `ghost-companion-look-interval`
-  seconds (10) ago; and the ghost is idle, with no ask from Emacs out and no
-  batch in flight. Without an entry that asks, nothing goes. While an ask
-  from Emacs is out or the ghost is busy the batch waits, and is tried again
-  a quiet period later. `ghost-companion-look` skips the two clocks only.
-- **One at a time.** Entries written while a batch is out stay after its
-  position and go with the next. A batch the ghost turned away as busy
-  leaves the position unchanged, so its entries go with the next batch after
-  the look interval. One that ended without an outcome is sent once more
-  under its ID, 5 seconds later at the earliest and after a pause and any
-  ask as before, then reported failed. A failure is said in the echo area
-  and does not loop; the position stays, so its entries and changes go with
-  the next batch asked for.
-- **Bounds.** An entry over 4,000 characters is cut in the middle, keeping
-  head and tail with a count of what is left out. The log keeps at most
-  1,000,000 characters in memory and `*ghost-activity*`, dropping the oldest
-  entries whether sent or not. Every entry stands as written: repeats are
-  not counted. Changes take 16,000 characters: a file whose diff or excerpt
-  does not fit in what is left waits whole for the next batch, and only one
-  longer than that on its own is cut, with a count of what is left out. A
-  batch over the 65,536 characters `ghost observe` takes sends the newest
-  entries that fit under a line counting those left out, and the position
-  moves past them all; if still cut short, changes come again with the next.
-  Every omission is marked.
-- **A reset.** Companion compares the session ID on watch snapshots.
-  A changed ID moves the position to the end and drops file baselines; the
-  entries stay in `*ghost-activity*`. A late reply from the old session
-  cannot advance the position or a baseline in the new one. Reconnecting to
-  the same session preserves unsent entries and edits.
-- **Limits.** Three promises hold this far, and no further:
-  - *Nothing goes to another conversation.* Where an entry or a file is from
-    is judged when it is logged or followed and again as the batch is made:
-    local, inside the project, and not in a project nested in it. A path
-    that leads elsewhere only in between is not noticed, and a batch that is
-    made, whether out or to be sent again, is not judged again. An entry of
-    `ghost-companion-log` is placed by its DIR alone: an agent or KB set for
-    the buffer that calls it is not looked at. For an edited file it is,
-    when the file is first followed and, while its buffer is open, as the
-    batch is made; a look checks it each time.
-  - *The ghost is not said to have seen what it did not.* A baseline
-    moves only when the ghost remarked on, or stayed silent to, a batch
-    with the file's change in it. The one change that counts as seen in
-    part is one longer than any batch holds, which the batch says. Of a
-    file with no copy kept the ghost gets excerpts, not the net change,
-    and a digest tells an edit taken back.
-  - *A [build](#builds) is not said to be of a text it was not.* What it
-    found is known as far as Emacs saw: a file another program wrote, or
-    one never changed in Emacs since the summon, also one saved then
-    with changes made before it, is taken as it was. Of the builds before
-    the last of a batch, a text that is neither the baseline nor shown is
-    only said to be another. A build in a mode of its own, as of a
-    package for one language, is no build here: log it with
-    `ghost-companion-log`.
+- **The buffer.** `*ghost-activity*` shows the log, each entry under a
+  line with its time, kind and place, written by the same function. It is
+  read-only and keeps no undo. Killing it loses nothing: the list is the
+  log. A batch is its entries as the buffer shows them, so what you read
+  there is what the ghost was sent.
+- **A file, for debugging.** With `ghost-companion-log-file` set, each
+  entry is also appended to that file as one line of JSON. Nothing reads
+  it back, and the companion never truncates or rotates it. It holds source
+  and command output, so it is off unless set, and yours to delete.
+- **Not durable.** The log, the position in it and the baselines are gone
+  at dismissal and when Emacs exits. What the ghost was sent is kept in its
+  session, so only entries not sent yet are lost. The file above is a
+  record, not state: nothing resumes from it.
+
+### What an entry holds
+
+An entry has what the ghost needs for a remark. When it needs more it
+reads [nearby source](#nearby-source) itself.
+
+- **A change.** A `diff -U3` of a followed file's buffer text against its
+  baseline, of which each file has one, kept in memory: its text before
+  the first edit after the summon, then what the log last showed of it.
+  Changes not saved are in it, and the entry then says
+  `includes changes not yet saved`. A new file's diff is the whole file. A
+  file that was only opened has no entry, and no file is sent whole
+  because it was edited: a read of nearby source gives the rest, as saved
+  on disk.
+- **When a change is written.** Not as you type. The changed files get
+  their entries when a build starts, just before an entry from
+  `ghost-companion-log` or a look, and just before a batch is made, so the
+  log reads change, command, output. An edit made while a build runs comes
+  after that build's entry. An edit taken back leaves no entry. A change
+  never asks for a look: edits and saves alone send nothing.
+- **The baseline moves when the change is written**, whether or not the
+  ghost comes to read the entry. A save does not move it.
+- **Which files.** Those a look would take, from their first edit: local
+  files of the summoned project from which `ghost-ask` would reach the
+  summoned conversation. When the buffer of one was closed, or visits
+  another file by now, what was saved of the file is what changed, edits
+  the log showed and nobody saved among it. One too long to read back is
+  only named, and one that left the project is dropped.
+- **Without a diff.** No copy is kept of a file over 200,000 characters,
+  the copies of a session take 4,000,000 characters together, and `diff`
+  may be missing. Then the entry has the 20 lines either side of the
+  latest change, and says why. Of a file with no copy a digest is kept,
+  which tells an edit taken back.
+- **A command.** The command line, where it ran, how it ended, and its
+  output. Output over 4,000 characters is cut in the middle, the head and
+  the tail kept with a count of what is left out: errors come first and a
+  summary last. A [build](#builds) is one, written when it ends, and asks
+  for a look.
+- **A look.** `ghost-companion-look` writes its excerpt as an entry and
+  sends at once.
+- **Unsaved text and commands.** A command reads what is on disk. Where a
+  file had changes not saved when a command ran, the change entry says so,
+  and the ghost is not told which part of them the command saw.
 
 ### Builds
 
 The [build hooks](../shell/emacs/ghost-companion-build.el) run while the
-ghost is summoned and write finished builds to the activity log as `command`
-entries that ask for a look. Moving file changes into the
-[activity log](#the-activity-log) will replace what a build found and the
-two-diff tie below.
+ghost is summoned. As a build starts, the changed files get their entries.
+When it ends, it writes a `command` entry that asks for a look.
 
 - **Which.** A job of `compile`, `recompile` or `project-compile`: one in
   `compilation-mode` itself. Not grep or another mode made from
@@ -372,135 +396,6 @@ two-diff tie below.
   log: repeated builds are not counted or shortened. The ending is of the
   command as a whole: for `cc count.c && ./a.out` it does not say which step
   failed, nor that the program ran, which only the output can show.
-- **What it found.** As a build starts, a digest is taken of each followed
-  file as it is saved then: of its buffer, or of the file when the buffer
-  has changes not saved. A build is thus tied to what was on disk at its
-  start, not to edits made as it ran, and builds that overlap each have
-  their own. A file first changed after the start was saved as its
-  baseline then, if it was last written before.
-- **In a batch.** The changes are read as what the builds above them
-  found. Where the last build of a batch found a file otherwise than it is
-  now, as after an edit while it ran or with changes not saved, the file
-  has two diffs: `As it was saved when the last compilation above
-  started`, then `As it is now, against that`. The two share the room
-  one diff has: each half, and what the other leaves of its half. So has
-  a file that is as the ghost last saw it, when that build found it
-  otherwise. For that the text is kept
-  too, one copy for each file, of the build that started last, within the
-  4,000,000 characters of all copies. Any build that found a file
-  otherwise than the batch shows it says so beneath its entry, of the
-  files still followed as the batch is made: saved `as
-  before the changes below`, `another text`, or `not known`, as for a
-  file too long to read back, one whose baseline was not saved, or after
-  a reset. At most 5 files are named for one build, and the rest counted.
-  A build run again unchanged after the ghost saw the changes has its
-  result and no diff.
-
-### The setup as it comes
-
-The first trial, not a prescription for how often to speak. Nothing is
-set for it: load the companion and summon the ghost in a buffer of the
-project, and builds are the one thing that asks for a look.
-
-```elisp
-(require 'ghost-companion)
-
-;; As it comes:
-;; (setq ghost-companion-quiet-period 3
-;;       ghost-companion-look-interval 10
-;;       ghost-companion-log-file nil)
-```
-
-`M-x ghost-companion-mode` summons, and again dismisses. Then write, and
-build with `M-x compile` or a command of your own that calls it: each
-finished build writes a `command` entry to `*ghost-activity*`. After
-`ghost-companion-quiet-period` seconds without log entries or Emacs input
-and at least `ghost-companion-look-interval` seconds since the last batch,
-the ghost gets one batch with every unsent entry since the last, and may
-remark in `*ghost*`. `ghost-ask` asks “Why?”. `ghost-companion-look`
-invites a look now, skipping the two clocks.
-
-To feed anything else into the companion, call `ghost-companion-log` from
-your own hook:
-
-```elisp
-(ghost-companion-log 'command dir text t)
-```
-
-Nothing is registered and nothing needs unsubscribing: the function does
-nothing while the ghost is not summoned, drops entries outside the
-summoned project, and bounds long text. Pass non-nil as the fourth
-argument when the entry should ask for a look; omit it to attach context
-for the next look.
-
-## The activity log
-
-**Partly shipped.** The log, `*ghost-activity*`, `ghost-companion-log-file`,
-builds writing `command` entries, automatic looks and `ghost-companion-look`
-are shipped. Still proposed is writing file changes into the log as `change`
-entries, which will take the place of the net diffs and build-revision
-tracking above. `ghost observe`, the remark, summoning and the manual look
-stay as they are.
-
-Everything worth the ghost's notice is written to one log, in order, as
-entries that carry their own content. The companion sends what it has not
-sent yet once the log goes quiet. The log is also where you see what the
-ghost was told.
-
-### The log
-
-- **Entries.** The log is a list in memory that lasts one summon. An entry
-  has a sequence number, the time, a kind, the directory it happened in,
-  its text, and whether it asks for a look. An entry is never changed once
-  written: a command run five times is five entries.
-- **One function writes.** `(ghost-companion-log KIND DIR TEXT &optional LOOK)`
-  appends an entry. KIND is a symbol such as `change`, `command` or `look`.
-  DIR places it: an entry from outside the summoned project, or from a
-  project nested in it, is dropped, as an event is now. TEXT is all the
-  ghost reads of it. With LOOK the entry may cause a look; without, it
-  waits for one that does. Nothing is registered and nothing is returned:
-  a hook of your own calls it, and it does nothing while the ghost is not
-  summoned.
-- **The buffer.** `*ghost-activity*` shows the log, each entry under a
-  line with its time, kind and place, written by the same function. It is
-  read-only and keeps no undo. Killing it loses nothing: the list is the
-  log. A batch is its entries as the buffer shows them, so what you read
-  there is what the ghost was sent.
-- **A file, for debugging.** With `ghost-companion-log-file` set, each
-  entry is also appended to that file as one line of JSON. Nothing reads
-  it back, and the companion never truncates or rotates it. It holds source
-  and command output, so it is off unless set, and yours to delete.
-- **Not durable.** The log, the position in it and the baselines are gone
-  at dismissal and when Emacs exits. What the ghost was sent is kept in its
-  session, so only entries not sent yet are lost. The file above is a
-  record, not state: nothing resumes from it.
-
-### What an entry holds
-
-An entry has what the ghost needs for a remark. When it needs more it
-reads [nearby source](#nearby-source) itself.
-
-- **A change.** A `diff -U3` of a followed file's buffer text against what
-  the log last showed of that file: at first, its text before the first
-  edit after the summon. Changes not saved are in it, and the entry then
-  says `includes changes not yet saved`. A new file's diff is the whole
-  file. A file that was only opened has no entry, and no file is sent
-  whole because it was edited: a read of nearby source gives the rest, as
-  saved on disk.
-- **When a change is written.** Not as you type. The changed files get
-  their entries when a build starts, just before a command entry from
-  another writer, and just before a batch is made, so the log reads
-  change, command, output. An edit taken back leaves no entry.
-- **A command.** The command line, where it ran, how it ended, how long it
-  took when that is known, and its output. Output over 4,000 characters is
-  cut in the middle, the head and the tail kept with a count of what is
-  left out: errors come first and a summary last. A [build](#builds) is
-  one, written when it ends, and asks for a look.
-- **A look.** `ghost-companion-look` writes its excerpt as an entry and
-  sends at once.
-- **Unsaved text and commands.** A command reads what is on disk. Where a
-  file had changes not saved when a command ran, the change entry says so,
-  and the ghost is not told which part of them the command saw.
 
 ### Looks
 
@@ -520,15 +415,29 @@ reads [nearby source](#nearby-source) itself.
 - **A batch** is the entries after the companion's position, a sequence
   number. The position moves to the last entry sent when the ghost remarks
   or stays silent. Busy or failed, it stays, and the same entries go with
-  the next batch. One that ended without an outcome is sent once more
-  under its ID, as now.
+  the next batch: after the look interval when the ghost was busy, and
+  with the next entry that asks, or a look, after a failure, which is said
+  in the echo area and does not loop. A batch that ended without an
+  outcome is sent once more under its ID, 5 seconds later at the earliest
+  and after a pause and any ask as before, then reported failed.
+- **One at a time.** Entries written while a batch is out stay after its
+  position and go with the next. An ask goes first: while one from Emacs
+  is out or the ghost is busy the batch waits, and is tried again a quiet
+  period later.
+- **Wait before sending, never before showing.** A remark shows as it
+  arrives, even if the user has resumed typing or fixed the bug. No second
+  idle check, stale-reply filter or cancellation based on edits. Tune
+  frequency before sending and let the agent decide whether to speak.
+  Don't impose a speaking quota.
 - **Other readers.** The companion is the only reader and holds one
   position. A position that is a number and a look flag on each entry are
   what a second agent would need. Nothing more is built for one until
   there is one.
-- **A reset.** As now: when the ghost's session changes, the position
-  moves to the end and the baselines are forgotten. The entries stay in
-  the buffer.
+- **A reset.** The companion compares the session ID on watch snapshots.
+  When it changes, the position moves to the end and the baselines are
+  forgotten. The entries stay in the buffer. A late reply from the old
+  session cannot move the position in the new one. Reconnecting to the
+  same session keeps unsent entries and baselines.
 
 ### Bounds
 
@@ -538,7 +447,7 @@ reads [nearby source](#nearby-source) itself.
 | The log | 1,000,000 characters | The oldest entries go, sent or not |
 | One batch | 65,536 characters, what `ghost observe` takes | The newest entries that fit go, under a line counting those left out, and the position moves past them all |
 
-- The copies of files that diffs are made against keep their bounds:
+- The copies of files that diffs are made against have their bounds:
   200,000 characters a file and 4,000,000 together.
 - A reader whose position is older than the oldest entry kept knows from
   the numbers how many it missed.
@@ -547,68 +456,37 @@ reads [nearby source](#nearby-source) itself.
   can read the source. That takes a ghost busy or out of reach for a long
   while, or a flood of long output with nothing asking for a look.
 
+### Limits
+
+*Nothing goes to another conversation*, this far and no further:
+
+- Where an entry or a file is from is judged twice: an entry when it is
+  logged and again as the batch is made, a file when it is first followed
+  and again as its change is written. Local, inside the project, and not
+  in a project nested in it.
+- A path that leads elsewhere only in between is not noticed, and a batch
+  that is made, whether out or to be sent again, is not judged again.
+- An entry of `ghost-companion-log` is placed by its DIR alone: an agent
+  or KB set for the buffer that calls it is not looked at. For an edited
+  file it is, when the file is first followed and, while its buffer is
+  open, as its change is written; a look checks it each time.
+- A build in a mode of its own, as of a package for one language, is no
+  build here: log it with `ghost-companion-log`.
+
 ### What it gives up
 
-- **A build tied to the text it found.** Now a build is told with the
-  files as saved when it started. The log has one baseline for each file
-  and a note where text was not saved.
+- **A build tied to the text it found.** The log has one baseline for each
+  file, and a note where text was not saved.
 - **A baseline that moves only when the ghost saw the change.** It moves
   when the change is written to the log. Entries that never reach the
   ghost are counted, not sent again.
 - **Repeats counted, and a failed build shortened when run again.** Every
   entry stands as written; the bounds keep the size.
-- **The window from the first activity.** A least time between looks takes
+- **A window from the first activity.** A least time between looks takes
   its place, so a result after a long quiet goes after 3 seconds, not 10.
-- **Sources with modes.** `ghost-companion-sources` and
-  `ghost-companion-register-source` go. Whether an entry may cause a look
-  is said by whoever writes it. The hooks built in, of edits and builds,
-  run while the ghost is summoned.
-
-## When to send
-
-Replaced by [looks](#looks) in the activity log above: the quiet period on
-both the log and Emacs input, plus a least time between looks
-(`ghost-companion-look-interval`), now govern delivery in place of the
-earlier observation window.
-
-Keep at most one observation in flight. Explicit questions go before unsent
-batches. Use idle-only admission (Pi's `whenBusy: "reject"`) so a race can't
-queue stale observations. Retain rejected activity and merge it with later
-events. Reconcile ambiguous transport failures by request ID; never replay
-an accepted batch as a fresh question.
-
-**Wait before sending, never before showing.** New activity during inference
-starts the next batch. Show a remark as it arrives, even if the user has
-resumed typing or fixed the bug. No second idle check, stale-reply filter
-or cancellation based on edits. Tune frequency before sending and let the
-agent decide whether to speak. Don't impose a speaking quota.
-
-## What to send
-
-As shipped, with builds writing `command` entries to the
-[activity log](#the-activity-log) without repeat collapsing or rerun
-shortening. File changes still join each batch as net diffs until the
-activity log takes them over too.
-
-- **Edits and saves.** Coalesce edits into a net diff per file, not a
-  keystroke log. A save doesn't advance the baseline or ask for a look. Take
-  a local snapshot at summon. Label the first diff “since summon”; without a
-  baseline give a bounded, labelled excerpt. No Git dependency or routine
-  whole-file upload.
-- **Compilation.** Shipped as [builds](#builds). Use Emacs compilation start
-  and finish hooks for relevant project builds. Capture saved source at
-  start, not later buffer contents. Include command, outcome and bounded
-  diagnostics or program output cut in the middle, including successful
-  runs. A combined compile-and-run is one entry. Don't infer that the
-  program ran after a failed build.
-- **Experiments.** Keep repeated problems and distinct inputs and results in
-  order as written in the log. An unchanged rerun needs its result, not
-  another diff. Never attribute an old binary's output to newer edits. Mark
-  omissions and truncation.
-
-Advance each baseline only to the revision successfully conveyed, including
-on silence. Don't advance on rejection or failure, or past edits made during
-inference. Keep file snapshots local, bounded and scoped to the session.
+- **Sources with modes.** Whether an entry may cause a look is said by
+  whoever writes it. The hooks built in, of edits and builds, run while
+  the ghost is summoned.
 
 ## Optional terminal source
 
