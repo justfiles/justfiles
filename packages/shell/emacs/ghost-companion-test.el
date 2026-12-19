@@ -1039,6 +1039,71 @@ UNSAVED when it says the buffer had changes not yet saved."
         (should (string-search "\none two three four line 30\n"
 			       (ghost-companion-test--batch 203)))))))
 
+(ert-deftest ghost-companion-test-loses-no-entry-to-a-diff-it-cannot-make ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      ;; No temporary file for `diff': the entry that follows is written
+      ;; all the same, after an excerpt.
+      (ghost-companion-test--type 0 "one ")
+      (cl-letf (((symbol-function 'make-temp-file)
+                 (lambda (&rest _) (signal 'file-error '("Creating file" "No space")))))
+        (ghost-companion-log 'command root "$ make" t))
+      (let ((batch (ghost-companion-test--batch 3)))
+        (should (string-search "No diff, as `diff' did not run" batch))
+        (should (string-suffix-p "$ make\n" batch)))
+      ;; Nor is a build lost that starts then.
+      (ghost-companion-test--type 20 "two ")
+      (cl-letf (((symbol-function 'make-temp-file)
+                 (lambda (&rest _) (signal 'file-error '("Creating file" "No space")))))
+        (ghost-companion-test--build "echo built"))
+      (let ((batch (ghost-companion-test--batch 23)))
+        (should (string-search "No diff, as `diff' did not run" batch))
+        (should (string-suffix-p "$ echo built\nfinished\nbuilt\n" batch))))))
+
+(ert-deftest ghost-companion-test-places-a-change-where-its-file-really-is ()
+  (ghost-companion-test--with
+    (let* ((src (expand-file-name "src/" root))
+           (nested (expand-file-name "vendor/" root))
+           (find-file-visit-truename nil)
+           (visit (lambda (name dir)
+                    (write-region "int y;\n" nil (expand-file-name "lib.c" dir))
+                    (make-symbolic-link (expand-file-name "lib.c" dir)
+                                        (expand-file-name name root))
+                    (find-file-noselect (expand-file-name name root))))
+           inside apart)
+      (make-directory src)
+      (make-directory nested)
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _)
+                   (cons 'transient
+                         (if (file-in-directory-p default-directory nested) nested root)))))
+        (unwind-protect
+            (progn
+              ;; Visited by a link at the root, each file is followed.
+              (setq inside (funcall visit "here.c" src)
+                    apart (funcall visit "there.c" nested))
+              (dolist (buffer (list inside apart))
+                (with-current-buffer buffer
+                  (ghost-companion-test--type 0 "int x;\n")
+                  (should (ghost-companion--entry))))
+              (ghost-companion-log 'command root "$ make" t)
+              ;; One leads into the project: its change is told there.  The
+              ;; other leads into a project nested in it: nothing is told
+              ;; of it, and it is no longer followed.
+              (should (equal (ghost-companion-test--batch 3)
+                             (concat (format "[%s] change /src\n" (ghost-companion-test--ts 0))
+                                     "/src/lib.c (includes changes not yet saved):\n\n"
+                                     "```diff\n@@ -1 +1,2 @@\n+int x;\n int y;\n```\n\n"
+                                     (format "[%s] command /\n$ make\n"
+                                             (ghost-companion-test--ts 0)))))
+              (should (eq (gethash (buffer-file-name apart)
+                                   (ghost-session-files ghost-companion--session))
+                          'other)))
+          (dolist (buffer (list inside apart))
+            (when buffer
+              (with-current-buffer buffer (set-buffer-modified-p nil))
+              (kill-buffer buffer))))))))
+
 (ert-deftest ghost-companion-test-keeps-no-copy-of-a-file-grown-too-long ()
   (ghost-companion-test--with
     (with-current-buffer source

@@ -629,8 +629,10 @@ conversation."
 In the order of their names.  The baseline moves to the text written,
 whether or not the ghost comes to read the entry.  Every followed file
 is looked at again, changed or not: of one that is no longer followed
-nothing more is said, also when it is edited and closed after.  One
-that is closed and too long to read back is only named."
+nothing more is said, also when it is edited and closed after.  An
+entry is placed where its file really is, as a look is: a file whose
+entry is dropped there is no longer followed either.  One that is
+closed and too long to read back is only named."
   (when-let* ((session ghost-companion--session)
               (files (ghost-session-files session)))
     (let (followed)
@@ -657,9 +659,11 @@ that is closed and too long to read back is only named."
                 (setf (ghost-companion--file-changed entry) nil
                       text (format "%s changed.  It is too long to read back."
                                    (ghost--where file))))
-              (when text
-                (ghost-companion--append 'change (file-name-directory file) text
-                                         nil nil t)))))))))
+              (when (and text
+                         (not (ghost-companion--append
+                               'change (file-name-directory (file-truename file))
+                               text nil nil t)))
+                (puthash file 'other files)))))))))
 
 (defun ghost-companion--visit (file fn)
   "Call FN where the text of FILE is: its buffer, else a copy of the file.
@@ -728,25 +732,28 @@ taken back."
 
 (defun ghost-companion--diff (old new)
   "The unified diff from the text OLD to NEW, without its header.
-Nil when `diff' cannot make one."
+Nil when `diff' cannot make one, also for want of a temporary file: the
+entries written with a change are not lost to that."
   (let ((default-directory temporary-file-directory)
         (coding-system-for-read 'utf-8-emacs-unix)
         (coding-system-for-write 'utf-8-emacs-unix)
-        (from (make-temp-file "ghost-old"))
-        (to (make-temp-file "ghost-new")))
+        from to)
     (unwind-protect
-        (with-temp-buffer
-          (write-region old nil from nil 'silent)
-          (write-region new nil to nil 'silent)
-          ;; As text, whatever is in it.
-          (when (eql 1 (ignore-errors (call-process "diff" nil t nil "-a" "-U3" from to)))
-            (goto-char (point-min))
-            ;; Two lines that name the temporary files.
-            (forward-line 2)
-            (when (looking-at-p "@@ ")
-              (buffer-substring (point) (point-max)))))
-      (delete-file from)
-      (delete-file to))))
+        (ignore-errors
+          (setq from (make-temp-file "ghost-old")
+                to (make-temp-file "ghost-new"))
+          (with-temp-buffer
+            (write-region old nil from nil 'silent)
+            (write-region new nil to nil 'silent)
+            ;; As text, whatever is in it.
+            (when (eql 1 (call-process "diff" nil t nil "-a" "-U3" from to))
+              (goto-char (point-min))
+              ;; Two lines that name the temporary files.
+              (forward-line 2)
+              (when (looking-at-p "@@ ")
+                (buffer-substring (point) (point-max))))))
+      (dolist (file (list from to))
+        (when file (ignore-errors (delete-file file)))))))
 
 (defun ghost-companion--cut (text limit)
   "TEXT, or its first LIMIT characters, and what is left out.

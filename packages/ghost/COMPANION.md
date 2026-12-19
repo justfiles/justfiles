@@ -343,7 +343,7 @@ reads [nearby source](#nearby-source) itself.
   only named, and one that left the project is dropped.
 - **Without a diff.** No copy is kept of a file over 200,000 characters,
   the copies of a session take 4,000,000 characters together, and `diff`
-  may be missing. Then the entry has the 20 lines either side of the
+  may be missing or fail. Then the entry has the 20 lines either side of the
   latest change, and says why. Of a file with no copy a digest is kept,
   which tells an edit taken back.
 - **A command.** The command line, where it ran, how it ended, and its
@@ -462,8 +462,10 @@ When it ends, it writes a `command` entry that asks for a look.
 
 - Where an entry or a file is from is judged twice: an entry when it is
   logged and again as the batch is made, a file when it is first followed
-  and again as its change is written. Local, inside the project, and not
-  in a project nested in it.
+  and again each time changes are written. Local, inside the project, and
+  not in a project nested in it. A change is placed where its file really
+  is, as a look is, not where a link to it is: one that leads into a
+  nested project is dropped, and its file no longer followed.
 - A path that leads elsewhere only in between is not noticed, and a batch
   that is made, whether out or to be sent again, is not judged again.
 - An entry of `ghost-companion-log` is placed by its DIR alone: an agent
