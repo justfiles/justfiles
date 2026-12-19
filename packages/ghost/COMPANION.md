@@ -636,36 +636,52 @@ inference. Keep file snapshots local, bounded and scoped to the session.
 
 ## Optional terminal source
 
-Still proposed. With the [activity log](#the-activity-log) a terminal is
-one more writer: personal Emacs config calls `ghost-companion-log` from a
-hook that Portal provides. Neither package depends on the other. Never
-forward arbitrary shell history: only a command run in the summoned
-project becomes an entry, which DIR sees to.
+Still proposed, for Portal terminals. With the
+[activity log](#the-activity-log) the companion treats a terminal as it
+treats a buffer: it follows the ones you use, writes what is new in them
+when it writes the changes to files, and is asked to look by a command
+that ends, as by a build. The code that knows Portal is personal Emacs
+config. Neither package depends on the other.
 
-- **Which commands.** Every command in the project is an entry. It asks
-  for a look when it failed, with an exit status other than 0 and other
-  than 130, an interrupt, or when its command matches a list you keep,
-  such as `make`, `cc` and the program under test. Failures alone would
-  miss a program that exits 0 with a wrong answer.
-- **What Portal can tell.** From Portal's spike of 2026-12-14, in a local
-  terminal with shell integration:
-  - When a command ends, Ghostty reports its exit status and duration,
-    with neither its command line nor its output. Portal does not pass
-    this on to Emacs yet.
-  - The command line is in the title that shell integration sets as the
-    command starts: its first line only, and a program that sets a title
-    of its own replaces it.
-  - Output read from Portal's side after the command ended was right for
-    at most 11 of 28 commands. A change inside Ghostty that reads it as
-    the shell marks the end got 25 of 30 exactly and flagged three of the
-    rest. On macOS that means Portal building its own Ghostty.
-  - A terminal whose shell runs under another server, as a Rex block, was
-    not tried.
-- **Open: the output.** Status alone; status with the last rows of the
-  screen, said to maybe hold earlier commands; or the exact output from a
-  changed Ghostty. Until that is decided the rule stands: omit unavailable
-  data rather than guessing from prompts.
+- **Which terminals.** A terminal is followed from the first time it has
+  the keyboard while the ghost is summoned, when its directory is of the
+  summoned project: as a file is from its first edit. Portal's
+  `portal-input-focus-change-hook` tells of it, for a local terminal and a
+  Rex block alike. A quick terminal and one opened later are two followed
+  terminals. One never given the keyboard is not followed, nor is one of
+  another project. Never forward arbitrary shell history.
+- **Baseline.** Its text when it is first followed, the last rows that
+  have text. What was on the screen before is not sent.
+- **New lines.** At each point where the changes to files are written, a
+  followed terminal whose text changed gets an entry with the lines added
+  since its baseline, cut to head and tail at 4,000 characters like any
+  output. A read that trails the screen leaves the rest for the next.
+  Where the old text is no longer found, as after a full-screen program
+  redrew the screen, a `clear` or a resize, nothing is written and the
+  baseline starts again from the text as it is.
+- **New lines never ask for a look**, as an edit does not. The output of a
+  server that keeps running goes with the next look, whatever asks for it.
+- **A command that ends asks.** Portal is to tell Emacs when a command
+  ends in a local terminal, with its exit status, how long it took and the
+  terminal's title then, which shell integration sets to the command. That
+  writes a command entry. The entry asks for a look when the status is
+  neither 0 nor 130, an interrupt, or when the title matches a list you
+  keep, such as `make`, `cc` and the program under test. Failures alone
+  would miss a program that exits 0 with a wrong answer.
+- **Until Portal tells of that**, nothing in a terminal asks.
+  `ghost-companion-look`, from a file of the project, invites the look,
+  and its batch has the new lines of the followed terminals.
+- **What Portal has to add.** A public read of a terminal's last rows,
+  which exists only as internals, and the report of a command that ended,
+  which Ghostty makes and Portal does not pass on. No change to Ghostty:
+  Portal's spike of 2026-12-14 found that a command's exact output can
+  only be read inside Ghostty, and that is not planned.
+- **Rex blocks** are read the same way: tried on six in a running Emacs on
+  2026-12-19, hidden ones too. They tell of no command that ends, since
+  the Rex server starts their shell without Ghostty's integration, so
+  their lines go with looks asked for elsewhere.
+- **An agent's terminal** in the project is followed once you type into
+  it, and its output is sent. An ignore list by program name is the fix if
+  that is unwanted.
 - **Idle.** Typing in a native terminal does not reset Emacs's idle time.
   The log's own quiet clock sees a command that ended, not typing there.
-- **Order.** A terminal tells of a command only when it ends, so edits
-  made while it ran are written before it.
