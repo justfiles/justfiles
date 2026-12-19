@@ -16,7 +16,23 @@
 ;;                           keeps a watch of the conversation running.
 ;;   `ghost-companion-look'  invite it to look now at the region, else at
 ;;                           the lines around point, unsaved text and all,
-;;                           with the activity not sent yet.
+;;                           with any unsent activity log entries, pending
+;;                           activity and file changes.
+;;   `ghost-companion-log'   append an entry to the activity log in memory
+;;                           for the current summon, shown in
+;;                           `*ghost-activity*' and optionally appended as
+;;                           JSON lines to `ghost-companion-log-file'.
+;;
+;; The activity log is a list of immutable entries kept in memory for one
+;; summon and shown in `*ghost-activity*' (read-only, no undo; killing it
+;; loses nothing, as it is made again from the list).  Entries over 4,000
+;; characters are cut in the middle, and the log keeps at most 1,000,000
+;; characters, dropping the oldest entries from both list and buffer.
+;; With `ghost-companion-log-file' set, each entry is also appended there
+;; as one line of JSON; the file is off by default and never read back,
+;; truncated or rotated.  `ghost-companion-look' writes its excerpt as a
+;; `look' entry and sends entries after the companion's position as the
+;; buffer shows them.
 ;;
 ;; A look is a `ghost observe' of the excerpt: activity, not a question.
 ;; The ghost may make a remark, which `*ghost*' shows as an ordinary answer
@@ -109,6 +125,22 @@ It runs beside `ghost-companion-observation-window', not after it."
   :type 'number
   :group 'ghost)
 
+(defcustom ghost-companion-log-file nil
+  "File to append each activity log entry to as one line of JSON, or nil.
+Off by default, as entries hold source and command output.  The companion
+never reads it back, truncates it or rotates it."
+  :type '(choice (const :tag "Off" nil) file)
+  :group 'ghost)
+
+(defconst ghost-companion--activity-buffer "*ghost-activity*"
+  "Name of the buffer that shows the companion's activity log.")
+
+(defconst ghost-companion--entry-limit 4000
+  "Characters of a log entry's text kept at most; longer text is cut.")
+
+(defconst ghost-companion--log-limit 1000000
+  "Characters the activity log holds at most; the oldest entries go.")
+
 (defconst ghost-companion--around 20
   "Lines before and after point a look takes without a region.")
 
@@ -150,7 +182,16 @@ A source reports only while its own list is here: not after it was
 stopped, nor after another summon started it anew.")
 
 (cl-defstruct (ghost-session (:copier nil))
-  selection id since (files (make-hash-table :test #'equal)))
+  selection id since (files (make-hash-table :test #'equal))
+  log log-tail (seq 0) (position 0) (log-size 0))
+
+(cl-defstruct (ghost-log-entry (:copier nil))
+  "An immutable entry of the companion's activity log.
+SEQ is its sequence number, TIME when it was written (seconds since the
+epoch), KIND a symbol such as `change', `command' or `look', DIR its
+directory, PLACE how the ghost names DIR, TEXT what the ghost reads of
+it, and LOOK non-nil when it asks for a look."
+  seq time kind dir place text look)
 
 (defvar ghost-companion--session nil)
 
@@ -238,15 +279,28 @@ A batch in flight stays with the conversation it was sent to."
   (ghost-companion--forget nil)
   (ghost-companion--stop-sources nil))
 
-(defun ghost-companion--forget (since)
-  (when ghost-companion--session
-    (clrhash (ghost-session-files ghost-companion--session)))
-  (when ghost-companion--timer (cancel-timer ghost-companion--timer))
-  (setq ghost-companion--timer nil ghost-companion--again nil
-	ghost-companion--pending (make-ghost-pending)
-	ghost-companion--session
-	(when since
-	  (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
+(defun ghost-companion--forget (since &optional keep-log)
+  (let ((old ghost-companion--session))
+    (when old
+      (clrhash (ghost-session-files old)))
+    (when ghost-companion--timer (cancel-timer ghost-companion--timer))
+    (setq ghost-companion--timer nil ghost-companion--again nil
+          ghost-companion--pending (make-ghost-pending)
+          ghost-companion--session
+          (when since
+            (if (and keep-log old)
+                (make-ghost-session :selection ghost--selection :id ghost--session-id :since since
+                                    :log (ghost-session-log old)
+                                    :log-tail (ghost-session-log-tail old)
+                                    :seq (ghost-session-seq old)
+                                    :position (ghost-session-seq old)
+                                    :log-size (ghost-session-log-size old))
+              (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
+    (when (and since (not keep-log))
+      (when-let* ((buffer (get-buffer ghost-companion--activity-buffer)))
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t))
+            (erase-buffer)))))))
 
 (defun ghost-companion--summoned-p ()
   "Non-nil while the companion is summoned."
@@ -278,8 +332,236 @@ Killing the buffer ends its watch."
   (when-let* ((session ghost-companion--session)
 	      (id ghost--session-id))
     (if (and (ghost-session-id session) (not (equal id (ghost-session-id session))))
-	(ghost-companion--forget "the session was reset")
+	(ghost-companion--forget "the session was reset" t)
       (setf (ghost-session-id session) id))))
+
+;;;; Activity log
+
+(define-derived-mode ghost-activity-mode special-mode "Ghost-Activity"
+  "Major mode for `*ghost-activity*', the companion's activity log.
+Each entry appears under a header line with its time, kind and place.
+The buffer is read-only and keeps no undo.  Killing it loses nothing:
+the log is kept in memory for the summon and the buffer is made again
+from that list."
+  (buffer-disable-undo))
+
+(defun ghost-companion--format-entry (entry)
+  "ENTRY as it shows in `*ghost-activity*' and in a batch."
+  (format "[%s] %s %s\n%s\n"
+          (format-time-string "%H:%M:%S" (ghost-log-entry-time entry))
+          (ghost-log-entry-kind entry)
+          (ghost-log-entry-place entry)
+          (string-trim-right (ghost-log-entry-text entry) "\n")))
+
+(defun ghost-companion--insert-entry (entry)
+  "Insert ENTRY at the end of `*ghost-activity*'."
+  (goto-char (point-max))
+  (unless (bobp) (insert "\n"))
+  (let ((start (point))
+        (rendered (ghost-companion--format-entry entry)))
+    (insert rendered)
+    (put-text-property start (1+ start) 'ghost-activity-seq (ghost-log-entry-seq entry))
+    (save-excursion
+      (goto-char start)
+      (add-face-text-property start (line-end-position) 'ghost-time))))
+
+(defun ghost-companion--activity-buffer ()
+  "Return `*ghost-activity*', making it from the log in memory when absent."
+  (or (get-buffer ghost-companion--activity-buffer)
+      (with-current-buffer (get-buffer-create ghost-companion--activity-buffer)
+        (ghost-activity-mode)
+        (when-let* ((session ghost-companion--session))
+          (let ((inhibit-read-only t))
+            (dolist (entry (ghost-session-log session))
+              (ghost-companion--insert-entry entry)))
+          (goto-char (point-max)))
+        (current-buffer))))
+
+(defun ghost-companion--update-buffer (session entry trimmed)
+  "Show ENTRY in `*ghost-activity*' for SESSION; trim oldest when TRIMMED."
+  (if-let* ((buffer (get-buffer ghost-companion--activity-buffer)))
+      (with-current-buffer buffer
+        (let ((inhibit-read-only t)
+              (at-end (eobp))
+              (followers (seq-filter (lambda (window) (= (window-point window) (point-max)))
+                                     (get-buffer-window-list buffer nil t))))
+          (save-excursion
+            (ghost-companion--insert-entry entry)
+            (when trimmed
+              (let* ((first (car (ghost-session-log session)))
+                     (pos (and first
+                               (text-property-any (point-min) (point-max)
+                                                  'ghost-activity-seq
+                                                  (ghost-log-entry-seq first)))))
+                (if pos
+                    (delete-region (point-min) pos)
+                  (erase-buffer)
+                  (dolist (item (ghost-session-log session))
+                    (ghost-companion--insert-entry item))))))
+          (when at-end (goto-char (point-max)))
+          (dolist (window followers)
+            (set-window-point window (point-max)))))
+    (ghost-companion--activity-buffer)))
+
+(defun ghost-companion--write-log-file (entry)
+  "Append ENTRY as one line of JSON to `ghost-companion-log-file', when set."
+  (when (and (stringp ghost-companion-log-file)
+             (not (string-empty-p ghost-companion-log-file)))
+    (with-demoted-errors "ghost: %S"
+      (let* ((file (expand-file-name ghost-companion-log-file))
+             (dir (file-name-directory file))
+             (coding-system-for-write 'utf-8-unix)
+             (line (json-serialize
+                    `((seq . ,(ghost-log-entry-seq entry))
+                      (time . ,(format-time-string "%FT%TZ" (ghost-log-entry-time entry) t))
+                      (kind . ,(symbol-name (ghost-log-entry-kind entry)))
+                      (dir . ,(ghost-log-entry-dir entry))
+                      (text . ,(ghost-log-entry-text entry))
+                      (look . ,(if (ghost-log-entry-look entry) t :false))))))
+        (when (and dir (not (file-directory-p dir)))
+          (make-directory dir t))
+        (write-region (concat line "\n") nil file 'append 'silent)))))
+
+(defun ghost-companion--cut-middle (text limit)
+  "TEXT, or its head and tail within LIMIT characters with what is left out.
+The cuts prefer line boundaries unless that drops most of either half."
+  (let ((len (length text)))
+    (if (<= len limit)
+        text
+      (let* ((head-limit (/ limit 2))
+             (tail-limit (- limit head-limit))
+             (head-nl (cl-position ?\n text :end head-limit :from-end t))
+             (head-lines (and head-nl (> head-nl (/ head-limit 2))))
+             (head-end (if head-lines (1+ head-nl) head-limit))
+             (tail-min (- len tail-limit))
+             (tail-nl (cl-position ?\n text :start tail-min))
+             (tail-lines (and tail-nl (< (- tail-nl tail-min) (/ tail-limit 2))))
+             (tail-start (if tail-lines (1+ tail-nl) tail-min))
+             (omitted (- tail-start head-end)))
+        (format "%s%s[Omitted: %d %s.]\n%s"
+                (substring text 0 head-end)
+                (if head-lines "" "\n")
+                omitted
+                (if (= omitted 1) "character" "characters")
+                (substring text tail-start))))))
+
+(defun ghost-companion--append (kind dir text &optional look)
+  "Append an already-bounded entry of KIND at DIR with TEXT to the activity log.
+Drops entries outside the summoned project or in a nested project."
+  (when-let* ((session ghost-companion--session)
+              (expanded (and (stringp dir) (expand-file-name dir))))
+    (when (ghost-companion--within-p expanded)
+      (let* ((root (alist-get 'root (ghost-session-selection session)))
+             (norm (directory-file-name expanded))
+             (place (let ((ghost-root root)) (ghost--where norm)))
+             (seq (cl-incf (ghost-session-seq session)))
+             (entry (make-ghost-log-entry
+                     :seq seq
+                     :time (ghost-companion--now)
+                     :kind kind
+                     :dir norm
+                     :place place
+                     :text (substring-no-properties text)
+                     :look (and look t)))
+             (len (length (ghost-companion--format-entry entry)))
+             (cell (list entry))
+             (trimmed nil))
+        (if (ghost-session-log session)
+            (progn
+              (setcdr (ghost-session-log-tail session) cell)
+              (cl-incf (ghost-session-log-size session) (1+ len)))
+          (setf (ghost-session-log session) cell
+                (ghost-session-log-size session) len))
+        (setf (ghost-session-log-tail session) cell)
+        (while (and (cdr (ghost-session-log session))
+                    (> (ghost-session-log-size session) ghost-companion--log-limit))
+          (let* ((old (pop (ghost-session-log session)))
+                 (old-len (length (ghost-companion--format-entry old))))
+            (cl-decf (ghost-session-log-size session) (1+ old-len))
+            (setq trimmed t)))
+        (ghost-companion--update-buffer session entry trimmed)
+        (ghost-companion--write-log-file entry))))
+  nil)
+
+(defun ghost-companion-log (kind dir text &optional look)
+  "Append an entry of KIND at DIR with TEXT to the companion's activity log.
+KIND is a symbol such as `change', `command' or `look'.  DIR is the
+directory where it happened, relative to `default-directory' when not
+absolute; an entry from outside the summoned project or from a project
+nested in it is dropped.  TEXT is what the ghost reads of it; text over
+4,000 characters is cut in the middle, keeping head and tail with a
+count of what is left out.  With non-nil LOOK, the entry asks for a
+look.
+
+The entry is never changed once written.  Entries are shown in
+`*ghost-activity*' (bounded to 1,000,000 characters, dropping the oldest
+from both list and buffer) and, when `ghost-companion-log-file' is set,
+appended there as one line of JSON.  Does nothing while the ghost is not
+summoned.  Returns nil."
+  (when (and ghost-companion--session
+             kind (symbolp kind)
+             (stringp dir)
+             (stringp text) (not (string-blank-p text)))
+    (ghost-companion--append
+     kind dir
+     (ghost-companion--cut-middle (substring-no-properties text)
+                                  ghost-companion--entry-limit)
+     (and look t)))
+  nil)
+
+(defun ghost-companion--js-length (text)
+  "Length of TEXT as JavaScript counts it (UTF-16 code units)."
+  (+ (length text) (cl-count-if (lambda (char) (> char #xFFFF)) text)))
+
+(defun ghost-companion--log-batch (session room)
+  "Unsent log entries of SESSION fitting in ROOM JS chars, as (TEXT . UPTO).
+Returns nil when there are no entries after the session's position."
+  (let* ((pos (ghost-session-position session))
+         (unsent (seq-filter (lambda (entry) (> (ghost-log-entry-seq entry) pos))
+                             (ghost-session-log session))))
+    (when unsent
+      (let* ((upto (ghost-log-entry-seq (car (last unsent))))
+             (dropped (max 0 (- (ghost-log-entry-seq (car unsent)) (1+ pos))))
+             (rendered (mapcar #'ghost-companion--format-entry unsent))
+             (n (length rendered))
+             (note (lambda (count)
+                     (format "[Omitted: %d earlier %s.]\n\n"
+                             count (if (= count 1) "entry" "entries"))))
+             (all-len (+ (cl-loop for item in rendered
+                                  sum (ghost-companion--js-length item))
+                         (max 0 (1- n)))))
+        (if (and (= dropped 0) (<= all-len room))
+            (cons (string-join rendered "\n") upto)
+          (let ((rev (reverse rendered))
+                (kept nil)
+                (kept-count 0)
+                (kept-len 0)
+                (done nil))
+            (while (and rev (not done))
+              (let* ((item (car rev))
+                     (item-len (ghost-companion--js-length item))
+                     (sep (if (> kept-count 0) 1 0))
+                     (new-omitted (+ dropped (- n (1+ kept-count))))
+                     (note-len (if (> new-omitted 0)
+                                   (length (funcall note new-omitted))
+                                 0))
+                     (total (+ note-len kept-len sep item-len)))
+                (if (<= total room)
+                    (progn
+                      (push item kept)
+                      (cl-incf kept-len (+ sep item-len))
+                      (cl-incf kept-count)
+                      (pop rev))
+                  (setq done t))))
+            ;; Keep at least the newest entry when room is tight;
+            ;; `ghost-companion--fit' enforces the hard CLI cap.
+            (unless kept
+              (push (car (last rendered)) kept)
+              (setq kept-count 1))
+            (let ((omitted (+ dropped (- n kept-count))))
+              (cons (concat (when (> omitted 0) (funcall note omitted))
+                            (string-join kept "\n"))
+                    upto))))))))
 
 ;;;; Sources
 
@@ -864,9 +1146,10 @@ Not while one is in flight: its end sets the timer for the next."
 ;;;###autoload
 (defun ghost-companion-look ()
   "Invite the summoned ghost to look at the region, else around point.
-The excerpt goes now as an observation, not a question, with the
-activity not sent yet: the ghost may remark on it in `*ghost*', or stay
-silent."
+The excerpt is written to the activity log as a `look' entry and sent
+now with any earlier entries after the companion's position, as
+`*ghost-activity*' shows them, alongside pending activity and changes:
+the ghost may remark on it in `*ghost*', or stay silent."
   (interactive)
   (unless ghost-companion-mode
     (user-error "Summon the ghost first with `ghost-companion-mode'"))
@@ -880,11 +1163,14 @@ silent."
     (user-error "The ghost is still looking"))
   (if (ghost-companion--busy-p)
       (ghost-companion--busy)
-    (let ((look (ghost-companion--excerpt))
+    (let ((excerpt (ghost-companion--excerpt))
           (dir (ghost--local-dir (file-name-directory (buffer-file-name)))))
       (deactivate-mark)
+      (unless ghost-companion--session
+        (user-error "The ghost companion was dismissed; nothing was sent"))
+      (ghost-companion--append 'look dir excerpt t)
       (ghost-companion--recheck)
-      (ghost-companion--flush look dir))))
+      (ghost-companion--flush t dir))))
 
 (defun ghost-companion--excerpt ()
   "Where the look was invited, and the region or the lines around point."
@@ -1003,24 +1289,33 @@ one.  No more than `ghost-companion--otherwise-limit' files are named."
 
 (defun ghost-companion--flush (&optional look dir)
   "Send the pending activity and the net changes as one batch, from DIR.
-LOOK, the excerpt of an invited look, comes first.  Without anything to
-say, as after edits that were undone, nothing is sent.  The batch takes
-the pending activity with it: what comes now is of the next."
+When LOOK is non-nil, include the activity log entries after the
+companion's position first.  Without anything to say, as after edits
+that were undone, nothing is sent.  The batch takes the pending activity
+with it: what comes now is of the next."
   (unless ghost-companion--session
     (user-error "The ghost companion was dismissed; nothing was sent"))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
-  (let* ((pending ghost-companion--pending)
+  (let* ((session ghost-companion--session)
+         (pending ghost-companion--pending)
 	 (followed (ghost-companion--followed))
 	 (changes (ghost-companion--changes followed (or look (ghost-pending-events pending))))
 	 (activity (ghost-companion--activity pending followed (nth 2 changes)))
-         (parts (delq nil (list look activity (car changes))))
+         (extra-parts (delq nil (list activity (car changes))))
+         (extra (and extra-parts (string-join extra-parts "\n")))
+         (extra-len (if extra (1+ (ghost-companion--js-length extra)) 0))
+         (log-batch (when look
+                      (ghost-companion--log-batch
+                       session (max 0 (- ghost-companion--batch-limit extra-len)))))
+         (parts (delq nil (list (car log-batch) activity (car changes))))
          (whole (string-join parts "\n"))
          (text (ghost-companion--fit whole))
          (batch (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
                       :text text
 		      :dir (or dir (alist-get 'root (ghost-companion--selection)))
-		      :session ghost-companion--session
+		      :session session
                       :look (and look t)
+                      :upto (cdr log-batch)
 		      :pending pending
                       ;; Cut short, the changes come again with the next.
                       :revisions (and (eq text whole) (nth 1 changes))
@@ -1116,6 +1411,9 @@ Then the activity that came meanwhile may go."
     (let-alist reply
       (pcase (and (equal .type "observed") .status)
         ((or "remark" "silent")
+         (when-let* ((upto (plist-get batch :upto)))
+           (setf (ghost-session-position ghost-companion--session)
+                 (max (ghost-session-position ghost-companion--session) upto)))
          (ghost-companion--advance (plist-get batch :revisions))
          (when (and look (equal .status "silent"))
            (message "ghost: looked, nothing to say")))

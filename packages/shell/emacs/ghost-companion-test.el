@@ -96,6 +96,7 @@ Edits are context, and the source `test' may cause a batch."
           (ghost-companion-sources '((buffer-edit . context) (test . observe)))
           (ghost-companion-observation-window 10)
           (ghost-companion-quiet-period 3)
+          (ghost-companion-log-file nil)
           (ghost-selection-change-hook nil)
           (ghost-companion-test--messages nil)
           (ghost-companion-test--now 0)
@@ -155,6 +156,8 @@ Edits are context, and the source `test' may cause a batch."
               (when (process-live-p ghost-companion--process)
                 (delete-process ghost-companion--process))
               (ghost-companion-mode -1)
+              (when-let* ((activity (get-buffer "*ghost-activity*")))
+                (kill-buffer activity))
               (dolist (buffer ghost-companion-test--builds)
                 (when (get-buffer-process buffer)
                   (delete-process (get-buffer-process buffer)))
@@ -374,7 +377,9 @@ for it."
       (should (buffer-modified-p)))
     (let ((batch (ghost-companion-test--file bin "observe.in")))
       (should (string-prefix-p
-               (concat "The user invited a look in Emacs.  "
+               (concat (format "[%s] look /\n"
+                               (format-time-string "%H:%M:%S" ghost-companion-test--now))
+                       "The user invited a look in Emacs.  "
                        "From Emacs: /count.c, line 30 (unsaved changes)\n\n"
                        "The excerpt is the buffer's text, with changes not yet saved.\n\n"
                        "From /count.c, lines 10-50:\n\n```c\nline 10\n")
@@ -1715,8 +1720,11 @@ for it."
       (ghost-companion-test--wait
        (ghost-companion-test--look :reply ghost-companion-test--silent))
       (let ((batch (ghost-companion-test--file bin "observe.in")))
-        (should (string-prefix-p "The user invited a look in Emacs.  From Emacs: /count.c, line 1 (unsaved changes)\n\n"
-                                 batch))
+        (should (string-prefix-p
+                 (concat (format "[%s] look /\n"
+                                 (format-time-string "%H:%M:%S" ghost-companion-test--now))
+                         "The user invited a look in Emacs.  From Emacs: /count.c, line 1 (unsaved changes)\n\n")
+                 batch))
         (should (string-suffix-p
                  (concat "line 21\n```\n\n"
                          "Activity in Emacs, oldest first:\n\n"
@@ -2609,6 +2617,357 @@ for it."
         (should (= (length (split-string (ghost-companion-test--file bin "observe.calls")
                                          "\n" t))
                    2))))))
+
+;;;; Activity log
+
+(ert-deftest ghost-companion-test-log-scopes-entries-to-the-summoned-project ()
+  (ghost-companion-test--with
+    (let* ((sub (expand-file-name "sub/" root))
+           (nested (expand-file-name "vendor/" root))
+           (outside (file-name-as-directory (file-truename (make-temp-file "ghost-outside" t))))
+           (link (expand-file-name "escape" root)))
+      (make-directory sub)
+      (make-directory nested)
+      (make-symbolic-link outside link)
+      (unwind-protect
+          (progn
+            ;; Nothing happens while not summoned.
+            (ghost-companion-mode -1)
+            (should-not (ghost-companion-log 'command root "$ echo off" t))
+            (should-not (get-buffer "*ghost-activity*"))
+            ;; Summon again: entries in root and subdirs are kept; outside,
+            ;; remote, escaping symlink and nested project are dropped.
+            (with-current-buffer source (ghost-companion-mode 1))
+            (cl-letf (((symbol-function 'project-current)
+                       (lambda (&rest _)
+                         (cons 'transient
+                               (if (file-in-directory-p default-directory nested) nested root)))))
+              (ghost-companion-test--at 10)
+              (should-not (ghost-companion-log 'command root "$ echo one" t))
+              (ghost-companion-test--at 15)
+              (let ((default-directory root))
+                (should-not (ghost-companion-log 'note "sub" "relative note")))
+              ;; Repeating the same text writes a new entry, never changing old ones.
+              (should-not (ghost-companion-log 'command root "$ echo one" t))
+              ;; Dropped entries.
+              (should-not (ghost-companion-log 'command outside "outside" t))
+              (should-not (ghost-companion-log 'command link "symlink escape" t))
+              (should-not (ghost-companion-log 'command nested "nested project" t))
+              (should-not (ghost-companion-log 'command "/ssh:host:/src/" "remote" t))
+              (should-not (ghost-companion-log nil root "no kind"))
+              (should-not (ghost-companion-log 'command root "   "))
+              (should-not (ghost-companion-log 'command nil "no dir")))
+            (let ((entries (ghost-session-log ghost-companion--session)))
+              (should (= (length entries) 3))
+              (pcase-let ((`(,e1 ,e2 ,e3) entries))
+                (should (= (ghost-log-entry-seq e1) 1))
+                (should (= (ghost-log-entry-time e1) 10))
+                (should (eq (ghost-log-entry-kind e1) 'command))
+                (should (equal (ghost-log-entry-dir e1) (directory-file-name root)))
+                (should (equal (ghost-log-entry-place e1) "/"))
+                (should (equal (ghost-log-entry-text e1) "$ echo one"))
+                (should (eq (ghost-log-entry-look e1) t))
+                (should (= (ghost-log-entry-seq e2) 2))
+                (should (= (ghost-log-entry-time e2) 15))
+                (should (eq (ghost-log-entry-kind e2) 'note))
+                (should (equal (ghost-log-entry-dir e2) (directory-file-name sub)))
+                (should (equal (ghost-log-entry-place e2) "/sub"))
+                (should (equal (ghost-log-entry-text e2) "relative note"))
+                (should-not (ghost-log-entry-look e2))
+                (should (= (ghost-log-entry-seq e3) 3))
+                (should (equal (ghost-log-entry-text e3) "$ echo one"))))
+            ;; Dismissal drops the log; a new summon starts clean.
+            (ghost-companion-mode -1)
+            (should-not ghost-companion--session)
+            (should-not (ghost-companion-log 'command root "after dismiss" t))
+            (with-current-buffer source (ghost-companion-mode 1))
+            (should-not (ghost-session-log ghost-companion--session))
+            (should (= (ghost-session-seq ghost-companion--session) 0))
+            (should (= (ghost-session-position ghost-companion--session) 0))
+            (should (equal (with-current-buffer "*ghost-activity*" (buffer-string)) "")))
+        (delete-directory outside t)))))
+
+(ert-deftest ghost-companion-test-log-cuts-long-text-in-the-middle ()
+  (ghost-companion-test--with
+    ;; Exactly 4,000 characters stays whole.
+    (let ((exact (make-string 4000 ?a)))
+      (ghost-companion-log 'command root exact)
+      (should (equal (ghost-log-entry-text (car (ghost-session-log ghost-companion--session)))
+                     exact)))
+    ;; Multi-line text over 4,000 characters keeps head and tail at line
+    ;; boundaries with an exact omitted count.
+    (let* ((lines (cl-loop for i from 1 to 100
+                           collect (format "line-%03d %s\n" i (make-string 50 ?x))))
+           (whole (apply #'concat lines)))
+      (should (> (length whole) 4000))
+      (ghost-companion-log 'command root whole)
+      (let* ((text (ghost-log-entry-text (car (last (ghost-session-log ghost-companion--session))))))
+        (should (string-prefix-p "line-001 " text))
+        (should (string-suffix-p (car (last lines)) text))
+        (should (string-match "\\`\\([[:ascii:]\n]*?\\)\\[Omitted: \\([0-9]+\\) characters\\.\\]\n\\([[:ascii:]\n]*\\)\\'"
+                              text))
+        (let ((head (match-string 1 text))
+              (omitted (string-to-number (match-string 2 text)))
+              (tail (match-string 3 text)))
+          (should (string-suffix-p "\n" head))
+          (should (= (+ (length head) omitted (length tail)) (length whole)))
+          (should (<= (+ (length head) (length tail)) 4000)))))
+    ;; One long line with no newlines keeps head and tail directly.
+    (let* ((whole (concat (make-string 3000 ?a) (make-string 2000 ?m) (make-string 3000 ?z))))
+      (ghost-companion-log 'command root whole)
+      (let ((text (ghost-log-entry-text (car (last (ghost-session-log ghost-companion--session))))))
+        (should (equal text
+                       (concat (make-string 2000 ?a)
+                               "\n[Omitted: 4000 characters.]\n"
+                               (make-string 2000 ?z))))))))
+
+(ert-deftest ghost-companion-test-log-bounds-list-and-buffer ()
+  (ghost-companion-test--with
+    (let ((ghost-companion--log-limit 200))
+      ;; First entry is sent, then later entries push both sent and unsent
+      ;; oldest entries past the bound.
+      (ghost-companion-log 'command root (make-string 50 ?a))
+      (setf (ghost-session-position ghost-companion--session) 1)
+      (ghost-companion-log 'command root (make-string 50 ?b))
+      (ghost-companion-log 'command root (make-string 50 ?c))
+      (ghost-companion-log 'command root (make-string 50 ?d))
+      (let* ((entries (ghost-session-log ghost-companion--session))
+             (seqs (mapcar #'ghost-log-entry-seq entries))
+             (buf-text (with-current-buffer "*ghost-activity*"
+                         (buffer-substring-no-properties (point-min) (point-max)))))
+        ;; Entry 1 (sent) and entry 2 (unsent!) were dropped from both list
+        ;; and buffer; only entries 3 and 4 remain.
+        (should (equal seqs '(3 4)))
+        (should (<= (length buf-text) ghost-companion--log-limit))
+        (should-not (string-search (make-string 50 ?a) buf-text))
+        (should-not (string-search (make-string 50 ?b) buf-text))
+        (should (string-search (make-string 50 ?c) buf-text))
+        (should (string-search (make-string 50 ?d) buf-text))
+        (should-not (string-prefix-p "\n" buf-text))
+        (should (equal buf-text
+                       (string-join (mapcar #'ghost-companion--format-entry entries) "\n"))))
+      ;; Next look notices the dropped unsent entry (seq 2) via sequence numbers.
+      (let ((ghost-companion--log-limit 1000000))
+        (with-current-buffer source
+          (ghost-companion-test--wait
+           (ghost-companion-test--look :reply ghost-companion-test--silent)))
+        (let ((batch (ghost-companion-test--file bin "observe.in")))
+          (should (string-prefix-p "[Omitted: 1 earlier entry.]\n\n" batch))
+          (should (string-search (make-string 50 ?c) batch))
+          (should (string-search (make-string 50 ?d) batch))
+          (should (= (ghost-session-position ghost-companion--session) 5)))))))
+
+(ert-deftest ghost-companion-test-activity-buffer-survives-being-killed ()
+  (ghost-companion-test--with
+    (let ((sub (expand-file-name "src/" root)))
+      (make-directory sub)
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _) (cons 'transient root))))
+        (ghost-companion-test--at 42)
+        (ghost-companion-log 'command root "$ make")
+        (ghost-companion-test--at 99)
+        (ghost-companion-log 'note sub "check bounds"))
+      (let* ((buf (get-buffer "*ghost-activity*"))
+             (before (with-current-buffer buf
+                       (should buffer-read-only)
+                       (should (eq buffer-undo-list t))
+                       (buffer-substring-no-properties (point-min) (point-max)))))
+        (should (equal before
+                       (concat (format "[%s] command /\n$ make\n\n"
+                                       (format-time-string "%H:%M:%S" 42))
+                               (format "[%s] note /src\ncheck bounds\n"
+                                       (format-time-string "%H:%M:%S" 99)))))
+        ;; Killing `*ghost-activity*' loses nothing: remade from the list.
+        (kill-buffer buf)
+        (should-not (get-buffer "*ghost-activity*"))
+        (let ((remade (ghost-companion--activity-buffer)))
+          (with-current-buffer remade
+            (should buffer-read-only)
+            (should (eq buffer-undo-list t))
+            (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                           before))))
+        ;; Kill again and append a third entry: buffer is remade with all three.
+        (kill-buffer "*ghost-activity*")
+        (ghost-companion-test--at 120)
+        (ghost-companion-log 'command root "$ ./count")
+        (with-current-buffer "*ghost-activity*"
+          (should buffer-read-only)
+          (should (eq buffer-undo-list t))
+          (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                         (concat before "\n"
+                                 (format "[%s] command /\n$ ./count\n"
+                                         (format-time-string "%H:%M:%S" 120))))))))))
+
+(ert-deftest ghost-companion-test-log-file-appends-json-lines ()
+  (should-not (default-value 'ghost-companion-log-file))
+  (ghost-companion-test--with
+    (let ((file (expand-file-name "activity.jsonl" bin)))
+      ;; Off by default: nothing is written.
+      (ghost-companion-log 'command root "$ echo quiet")
+      (should-not (file-exists-p file))
+      ;; Pre-existing content is never truncated or read back.
+      (write-region "{\"existing\":true}\n" nil file nil 'silent)
+      (let ((ghost-companion-log-file file))
+        (ghost-companion-test--at 60)
+        (ghost-companion-log 'command root "$ make\nok" t)
+        (ghost-companion-test--at 120)
+        (ghost-companion-log 'note root "plain note")
+        ;; Dismiss and summon anew: file keeps growing and is never read back.
+        (ghost-companion-mode -1)
+        (with-current-buffer source (ghost-companion-mode 1))
+        (should-not (ghost-session-log ghost-companion--session))
+        (ghost-companion-test--at 180)
+        (ghost-companion-log 'command root "$ test"))
+      (let* ((lines (split-string (ghost-companion-test--file bin "activity.jsonl") "\n" t))
+             (parsed (mapcar (lambda (line) (json-parse-string line :object-type 'alist))
+                             lines)))
+        (should (= (length parsed) 4))
+        (should (equal (nth 0 parsed) '((existing . t))))
+        (let ((e1 (nth 1 parsed))
+              (e2 (nth 2 parsed))
+              (e3 (nth 3 parsed)))
+          (should (= (alist-get 'seq e1) 2))
+          (should (equal (alist-get 'time e1) "1970-01-01T00:01:00Z"))
+          (should (equal (alist-get 'kind e1) "command"))
+          (should (equal (alist-get 'dir e1) (directory-file-name root)))
+          (should (equal (alist-get 'text e1) "$ make\nok"))
+          (should (eq (alist-get 'look e1) t))
+          (should (= (alist-get 'seq e2) 3))
+          (should (equal (alist-get 'time e2) "1970-01-01T00:02:00Z"))
+          (should (equal (alist-get 'kind e2) "note"))
+          (should (eq (alist-get 'look e2) :false))
+          ;; Fresh summon started seq at 1 again, appended without truncation.
+          (should (= (alist-get 'seq e3) 1))
+          (should (equal (alist-get 'time e3) "1970-01-01T00:03:00Z"))
+          (should (equal (alist-get 'text e3) "$ test")))))))
+
+(ert-deftest ghost-companion-test-look-moves-position-by-outcome ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      ;; 1. Remark advances position; entries logged while in flight stay unsent.
+      (ghost-companion-test--at 10)
+      (ghost-companion-log 'command root "$ cc count.c")
+      (let* ((gate (expand-file-name "go" bin))
+             (proc (ghost-companion-test--look :reply ghost-companion-test--remark :wait gate)))
+        (let ((shown (with-current-buffer "*ghost-activity*"
+                       (buffer-substring-no-properties (point-min) (point-max)))))
+          (ghost-companion-test--at 12)
+          (ghost-companion-log 'command root "$ ./a.out")
+          (write-region "" nil gate)
+          (ghost-companion-test--wait proc)
+          ;; Sent text matches what `*ghost-activity*' showed for entries 1..2.
+          (should (equal (ghost-companion-test--file bin "observe.in") shown)))
+        (should (= (ghost-session-position ghost-companion--session) 2))
+        (delete-file gate))
+      ;; 2. Silent advances position, sending only entries after seq 2.
+      (ghost-companion-test--at 20)
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :reply ghost-companion-test--silent))
+      (let ((batch (ghost-companion-test--file bin "observe.in")))
+        (should-not (string-search "$ cc count.c" batch))
+        (should (string-search "$ ./a.out" batch)))
+      (should (= (ghost-session-position ghost-companion--session) 4))
+      ;; 3. Busy leaves position unchanged.
+      (ghost-companion-test--at 30)
+      (ghost-companion-log 'command root "$ make busy")
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :reply ghost-companion-test--busy :exit "3"))
+      (should (= (ghost-session-position ghost-companion--session) 4))
+      ;; 4. Failure leaves position unchanged; earlier unsent entries go again.
+      (ghost-companion-test--at 40)
+      (ghost-companion-test--wait
+       (ghost-companion-test--look
+        :reply "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"failed\",\"failure\":{\"kind\":\"model\",\"message\":\"boom\"}}"
+        :exit "1"))
+      (should (string-search "$ make busy" (ghost-companion-test--file bin "observe.in")))
+      (should (= (ghost-session-position ghost-companion--session) 4))
+      ;; 5. Exit 2 (CLI refused) leaves position unchanged.
+      (ghost-companion-test--at 50)
+      (ghost-companion-test--wait
+       (ghost-companion-test--look
+        :reply "{\"type\":\"error\",\"message\":\"bad batch\"}"
+        :exit "2"))
+      (should (= (ghost-session-position ghost-companion--session) 4))
+      ;; 6. Unknown outcome retries once under the same ID; succeeding moves position
+      ;;    only to the retried batch, not past entries logged while waiting.
+      (delete-file (expand-file-name "observe.calls" bin))
+      (ghost-companion-test--at 60)
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :exit "1" :stderr "ghost: no daemon"))
+      (should (= (ghost-session-position ghost-companion--session) 4))
+      (should ghost-companion--again)
+      (let ((upto (ghost-session-seq ghost-companion--session)))
+        (ghost-companion-test--at 62)
+        (ghost-companion-log 'command root "$ after-unknown")
+        (ghost-companion-test--env :reply ghost-companion-test--silent)
+        (ghost-companion-test--at (+ 60 ghost-companion--retry-delay))
+        (ghost-companion-test--wait ghost-companion--process)
+        (let ((calls (split-string (ghost-companion-test--file bin "observe.calls") "\n" t)))
+          (should (= (length calls) 2))
+          (should (equal (car calls) (cadr calls))))
+        (should (= (ghost-session-position ghost-companion--session) upto)))
+      ;; 7. Unknown outcome whose retry also fails leaves position unchanged.
+      (let ((before-pos (ghost-session-position ghost-companion--session)))
+        (delete-file (expand-file-name "observe.calls" bin))
+        (ghost-companion-test--at 80)
+        (ghost-companion-test--wait
+         (ghost-companion-test--look :exit "1" :stderr "ghost: no daemon"))
+        (ghost-companion-test--env :exit "1" :stderr "ghost: no daemon")
+        (ghost-companion-test--at (+ 80 ghost-companion--retry-delay))
+        (ghost-companion-test--wait ghost-companion--process)
+        (let ((calls (split-string (ghost-companion-test--file bin "observe.calls") "\n" t)))
+          (should (= (length calls) 2))
+          (should (equal (car calls) (cadr calls))))
+        (should (= (ghost-session-position ghost-companion--session) before-pos)))
+      ;; 8. Session reset moves position to the end while keeping buffer entries.
+      (let ((buf-before (with-current-buffer "*ghost-activity*"
+                          (buffer-substring-no-properties (point-min) (point-max))))
+            (seq-before (ghost-session-seq ghost-companion--session)))
+        (ghost--event (ghost-test--snapshot (ghost-test--entry :id 1 :kind "reset")))
+        (ghost--event (ghost-test--snapshot (ghost-test--entry :id 9 :kind "reset")))
+        (should (= (ghost-session-position ghost-companion--session) seq-before))
+        (should (equal (with-current-buffer "*ghost-activity*"
+                         (buffer-substring-no-properties (point-min) (point-max)))
+                       buf-before))))))
+
+(ert-deftest ghost-companion-test-look-overflow-sends-newest-and-advances-past-all ()
+  (ghost-companion-test--with
+    ;; Write 20 entries of ~3,900 chars each (~78,000 chars total > 65,536).
+    (dotimes (i 20)
+      (ghost-companion-test--at (* i 10))
+      (ghost-companion-log 'command root
+                           (format "entry-%02d %s" (1+ i) (make-string 3890 ?x))))
+    ;; Include a non-BMP character to verify UTF-16 length counting.
+    (ghost-companion-log 'command root (concat "entry-21 " (make-string 100 ?😀)))
+    (with-current-buffer source
+      ;; Busy on overflow keeps position at 0.
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :reply ghost-companion-test--busy :exit "3"))
+      (should (= (ghost-session-position ghost-companion--session) 0))
+      ;; Silent sends newest entries that fit under the omission line and
+      ;; advances position past every entry, including those omitted.
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :reply ghost-companion-test--silent))
+      (let ((batch (ghost-companion-test--file bin "observe.in")))
+        (should (<= (ghost-companion--js-length batch) ghost-companion--batch-limit))
+        (should (string-match "\\`\\[Omitted: \\([0-9]+\\) earlier entries\\.\\]\n\n" batch))
+        (let ((omitted (string-to-number (match-string 1 batch))))
+          (should (> omitted 0))
+          ;; Oldest entries were omitted; newest entries and the look fit.
+          (should-not (string-search "entry-01 " batch))
+          (should-not (string-search (format "entry-%02d " omitted) batch))
+          (should (string-search (format "entry-%02d " (1+ omitted)) batch))
+          (should (string-search "entry-21 " batch))
+          (should (string-search "The user invited a look in Emacs." batch))))
+      (should (= (ghost-session-position ghost-companion--session) 23))
+      ;; The next look starts fresh after the advanced position.
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :reply ghost-companion-test--silent))
+      (let ((next (ghost-companion-test--file bin "observe.in")))
+        (should-not (string-search "[Omitted:" next))
+        (should-not (string-search "entry-21 " next))
+        (should (string-search "The user invited a look in Emacs." next)))
+      (should (= (ghost-session-position ghost-companion--session) 24)))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here
