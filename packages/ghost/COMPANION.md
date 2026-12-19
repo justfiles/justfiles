@@ -340,7 +340,8 @@ reads [nearby source](#nearby-source) itself.
   summoned conversation. When the buffer of one was closed, or visits
   another file by now, what was saved of the file is what changed, edits
   the log showed and nobody saved among it. One too long to read back is
-  only named, and one that left the project is dropped.
+  only named, and followed anew from its next edit. One that left the
+  project is dropped.
 - **Without a diff.** No copy is kept of a file over 200,000 characters,
   the copies of a session take 4,000,000 characters together, and `diff`
   may be missing or fail. Then the entry has the 20 lines either side of the

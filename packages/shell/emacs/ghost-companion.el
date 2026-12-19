@@ -644,7 +644,8 @@ is looked at again, changed or not: of one that is no longer followed
 nothing more is said, also when it is edited and closed after.  An
 entry is placed where its file really is, as a look is: a file whose
 entry is dropped there is no longer followed either.  One that is
-closed and too long to read back is only named."
+closed and too long to read back is only named, and followed anew from
+its next edit."
   (when-let* ((session ghost-companion--session)
               (files (ghost-session-files session)))
     (let (followed)
@@ -669,9 +670,9 @@ closed and too long to read back is only named."
             (let ((text (ghost-companion--visit
                          file (lambda () (ghost-companion--change file entry)))))
               (when (eq text 'long)
-                (setf (ghost-companion--file-changed entry) nil
-                      (ghost-companion--file-unsaved entry) nil
-                      text (format "%s changed.  It is too long to read back."
+                ;; Its baseline is not what it was before this change.
+                (remhash file files)
+                (setq text (format "%s changed.  It is too long to read back."
                                    (ghost--where file))))
               (when (and text
                          (not (ghost-companion--append
@@ -740,9 +741,10 @@ taken back."
                            (ghost-companion--lines nil ghost-companion--diff-limit)))))))))
     (unless same
       (setf (ghost-companion--file-text entry) new
-            (ghost-companion--file-digest entry) (and (not new) digest)
-            (ghost-companion--file-unsaved entry) (buffer-modified-p)))
-    (setf (ghost-companion--file-changed entry) nil)
+            (ghost-companion--file-digest entry) (and (not new) digest)))
+    ;; Also of an edit taken back: what was saved meanwhile may differ.
+    (setf (ghost-companion--file-unsaved entry) (buffer-modified-p)
+          (ghost-companion--file-changed entry) nil)
     text))
 
 (defun ghost-companion--diff (old new)

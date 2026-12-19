@@ -1249,7 +1249,19 @@ UNSAVED when it says the buffer had changes not yet saved."
       (with-current-buffer source
         (ghost-companion-test--type 20 "two "))
       (ghost-companion-log 'command root "$ make two" t)
-      (should-not (string-search "wc.c" (ghost-companion-test--batch 23))))))
+      (should-not (string-search "wc.c" (ghost-companion-test--batch 23)))
+      ;; Nothing of it was shown, so it is followed anew: made as it was
+      ;; before, that is a change.
+      (with-current-buffer (find-file-noselect (expand-file-name "wc.c" root))
+        (ghost-companion-test--at 40)
+        (erase-buffer)
+        (ghost-companion-log 'command root "$ make three" t)
+        (set-buffer-modified-p nil)
+        (kill-buffer))
+      (should (string-search
+               (concat "/wc.c (includes changes not yet saved).  No diff, as no "
+                       "copy of its text is kept")
+               (ghost-companion-test--batch 43))))))
 
 (ert-deftest ghost-companion-test-a-closed-file-is-named-only-when-it-is-not-as-the-log-has-it ()
   (ghost-companion-test--with
@@ -1390,6 +1402,27 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-test--at 40)
       (ghost-companion-log 'command root "$ make" t)
       (should-not (string-search "wc.c" (ghost-companion-test--batch 43))))))
+
+(ert-deftest ghost-companion-test-tells-what-was-saved-before-an-edit-taken-back ()
+  (ghost-companion-test--with
+    (let ((file (expand-file-name "wc.c" root)))
+      (write-region "int n;\n" nil file)
+      (with-current-buffer (find-file-noselect file)
+        ;; Saved with an edit that is then taken back: nothing to tell yet.
+        (ghost-companion-test--type 0 "long m;\n")
+        (save-buffer 0)
+        (delete-region (point-min) (point))
+        (ghost-companion-log 'command root "$ make" t)
+        (should (equal (ghost-companion-test--batch 3)
+                       (format "[%s] command /\n$ make\n" (ghost-companion-test--ts 0))))
+        ;; Closed without another save, the file is as it was saved.
+        (set-buffer-modified-p nil)
+        (kill-buffer))
+      (ghost-companion-test--at 20)
+      (ghost-companion-log 'command root "$ make" t)
+      (should (string-prefix-p
+               (ghost-companion-test--change 20 "/wc.c" "@@ -1 +1,2 @@\n+long m;\n int n;\n")
+               (ghost-companion-test--batch 23))))))
 
 (ert-deftest ghost-companion-test-bounds-the-copies-it-keeps-together ()
   (ghost-companion-test--with
