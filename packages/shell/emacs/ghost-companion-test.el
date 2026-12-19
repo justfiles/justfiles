@@ -107,6 +107,10 @@ Edits are context, and the source `test' may cause a batch."
           (ghost-companion-test--builds nil)
           (run-at-time (symbol-function 'run-at-time))
           (cancel-timer (symbol-function 'cancel-timer))
+          (saved-activity (when-let* ((buf (get-buffer "*ghost-activity*")))
+                            (with-current-buffer buf
+                              (rename-buffer (generate-new-buffer-name " *ghost-activity-saved*")))
+                            buf))
           (source (find-file-noselect (expand-file-name "count.c" root))))
      (ghost-companion-test--env)
      (unwind-protect
@@ -156,12 +160,15 @@ Edits are context, and the source `test' may cause a batch."
               (when (process-live-p ghost-companion--process)
                 (delete-process ghost-companion--process))
               (ghost-companion-mode -1)
-              (when-let* ((activity (get-buffer "*ghost-activity*")))
-                (kill-buffer activity))
               (dolist (buffer ghost-companion-test--builds)
                 (when (get-buffer-process buffer)
                   (delete-process (get-buffer-process buffer)))
                 (kill-buffer buffer)))))
+       (when-let* ((activity (get-buffer "*ghost-activity*")))
+         (kill-buffer activity))
+       (when (buffer-live-p saved-activity)
+         (with-current-buffer saved-activity
+           (rename-buffer "*ghost-activity*")))
        (with-current-buffer source (set-buffer-modified-p nil))
        (kill-buffer source)
        (delete-directory bin t)
@@ -3071,24 +3078,51 @@ for it."
                                  nested
                                root)))))
             (ghost-companion-log 'command root "$ make keep")
+            (ghost-companion-log 'command root "$ make keep-2")
+            (ghost-companion-log 'command root "$ make keep-3")
             (ghost-companion-log 'command sub "$ cat secret-link")
+            (ghost-companion-log 'command sub "$ cat secret-link-2")
             (ghost-companion-log 'command nested "$ cat secret-nested")
             ;; After logging, `sub' becomes a symlink outside the project and
             ;; `nested' becomes a nested project.
             (delete-directory sub)
             (make-symbolic-link outside sub)
             (setq became-nested t)
-            (with-current-buffer source
-              (ghost-companion-test--wait
-               (ghost-companion-test--look :reply ghost-companion-test--silent)))
+            ;; Batch recheck calls `ghost-companion--within-p' once per distinct directory.
+            (let ((checks 0)
+                  (orig (symbol-function 'ghost-companion--within-p)))
+              (with-current-buffer source
+                (cl-letf (((symbol-function 'ghost-companion--within-p)
+                           (lambda (dir)
+                             (cl-incf checks)
+                             (funcall orig dir))))
+                  (ghost-companion-test--wait
+                   (ghost-companion-test--look :reply ghost-companion-test--silent))))
+              ;; 1 check for appending the look entry + 3 distinct dirs (root, sub, nested).
+              (should (= checks 4)))
             (let ((batch (ghost-companion-test--file bin "observe.in")))
               (should (string-search "$ make keep" batch))
+              (should (string-search "$ make keep-3" batch))
               (should-not (string-search "$ cat secret-link" batch))
               (should-not (string-search "$ cat secret-nested" batch))
               (should-not (string-search "[Omitted:" batch)))
             ;; Position advances past all entries including the excluded ones.
-            (should (= (ghost-session-position ghost-companion--session) 4)))
+            (should (= (ghost-session-position ghost-companion--session) 7)))
         (delete-directory outside t)))))
+
+(ert-deftest ghost-companion-test-fixture-preserves-existing-activity-buffer ()
+  (let ((existing (get-buffer-create "*ghost-activity*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer existing
+            (insert "user notes"))
+          (ghost-companion-test--with
+            (ghost-companion-log 'command root "$ echo inside-test")
+            (should-not (eq (get-buffer "*ghost-activity*") existing)))
+          (should (eq (get-buffer "*ghost-activity*") existing))
+          (with-current-buffer existing
+            (should (equal (buffer-string) "user notes"))))
+      (when (buffer-live-p existing) (kill-buffer existing)))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

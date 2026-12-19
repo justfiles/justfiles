@@ -541,9 +541,14 @@ excluded when assembling the batch.  Returns nil when none remain."
     (when after
       (let* ((upto (ghost-log-entry-seq (car (last after))))
              (dropped (max 0 (- (ghost-log-entry-seq (car after)) (1+ pos))))
-             (unsent (seq-filter (lambda (entry)
-                                   (ghost-companion--within-p (ghost-log-entry-dir entry)))
-                                 after)))
+             (unsent (let ((cache (make-hash-table :test #'equal)))
+                       (seq-filter (lambda (entry)
+                                     (let* ((dir (ghost-log-entry-dir entry))
+                                            (hit (gethash dir cache 'miss)))
+                                       (if (eq hit 'miss)
+                                           (puthash dir (and (ghost-companion--within-p dir) t) cache)
+                                         hit)))
+                                   after))))
         (when unsent
           (let* ((rendered (mapcar #'ghost-companion--format-entry unsent))
                  (n (length rendered))
