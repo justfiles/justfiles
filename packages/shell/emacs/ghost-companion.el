@@ -174,10 +174,11 @@ It ended without an outcome, so it may or may not have arrived.")
 TEXT is its baseline: its text before the first change, then what the
 log last showed of it; nil when there is no room for a copy, and DIGEST
 tells it then, to know an edit taken back.  CHANGED is where it last
-changed since the baseline, or nil.  BUFFER is where it was last seen:
-when that no longer visits it, what the log showed of it may never have
-been saved."
-  text changed buffer digest)
+changed since the baseline, or nil.  BUFFER is where it was last seen.
+UNSAVED is non-nil while the baseline has text that was not saved: once
+BUFFER no longer visits the file, what the log showed of it may never
+have been."
+  text changed buffer digest unsaved)
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
@@ -213,6 +214,7 @@ session when it happens, before a batch of what came before it goes."
   (add-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
   (add-hook 'ghost-keep-watch-functions #'ghost-companion--summoned-p)
   (add-hook 'before-change-functions #'ghost-companion--before-change)
+  (add-hook 'after-save-hook #'ghost-companion--after-save)
   (ghost-companion--watch)
   (ghost-companion--start-builds))
 
@@ -223,6 +225,7 @@ A batch in flight stays with the conversation it was sent to."
   (remove-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
   (remove-hook 'ghost-keep-watch-functions #'ghost-companion--summoned-p)
   (remove-hook 'before-change-functions #'ghost-companion--before-change)
+  (remove-hook 'after-save-hook #'ghost-companion--after-save)
   (ghost-companion--stop-builds)
   (setq ghost-companion--summon nil
         ghost-companion--process nil)
@@ -574,6 +577,7 @@ The first call makes it, with the text of the buffer as its baseline:
                                     (ghost-companion--file-create
                                      :text text
                                      :digest (unless text (ghost-companion--digest))
+                                     :unsaved (buffer-modified-p)
                                      :buffer (current-buffer)))
                                 'other)
                               files))))
@@ -613,6 +617,14 @@ One file and all the copies together have their bounds."
       (setf (ghost-companion--file-changed entry) beg
             (ghost-companion--file-buffer entry) (current-buffer)))))
 
+(defun ghost-companion--after-save ()
+  "Note that the baseline of this buffer's file is saved, when it is its text."
+  (when-let* ((session ghost-companion--session)
+              (entry (gethash buffer-file-name (ghost-session-files session)))
+              ((ghost-companion--file-p entry))
+              ((not (ghost-companion--file-changed entry))))
+    (setf (ghost-companion--file-unsaved entry) nil)))
+
 (defun ghost-companion--followed-p (file)
   "Non-nil while FILE is of the summoned project and conversation.
 Not one that now leads out of the project, or is of a project nested in
@@ -644,19 +656,21 @@ closed and too long to read back is only named."
                      (sort followed (lambda (a b) (string< (car a) (car b)))))
         (if (not (ghost-companion--followed-p file))
             (puthash file 'other files)
-          ;; Closed or written elsewhere, maybe with edits the log showed
-          ;; and nobody saved: compare what was saved.
+          ;; Closed or written elsewhere, with edits the log showed and
+          ;; nobody saved: compare what was saved.
           (when-let* ((buffer (ghost-companion--file-buffer entry))
                       ((not (and (buffer-live-p buffer)
                                  (equal (buffer-file-name buffer) file)))))
             (setf (ghost-companion--file-buffer entry) nil)
-            (unless (ghost-companion--file-changed entry)
+            (when (and (ghost-companion--file-unsaved entry)
+                       (not (ghost-companion--file-changed entry)))
               (setf (ghost-companion--file-changed entry) 1)))
           (when (ghost-companion--file-changed entry)
             (let ((text (ghost-companion--visit
                          file (lambda () (ghost-companion--change file entry)))))
               (when (eq text 'long)
                 (setf (ghost-companion--file-changed entry) nil
+                      (ghost-companion--file-unsaved entry) nil
                       text (format "%s changed.  It is too long to read back."
                                    (ghost--where file))))
               (when (and text
@@ -726,7 +740,8 @@ taken back."
                            (ghost-companion--lines nil ghost-companion--diff-limit)))))))))
     (unless same
       (setf (ghost-companion--file-text entry) new
-            (ghost-companion--file-digest entry) (and (not new) digest)))
+            (ghost-companion--file-digest entry) (and (not new) digest)
+            (ghost-companion--file-unsaved entry) (buffer-modified-p)))
     (setf (ghost-companion--file-changed entry) nil)
     text))
 

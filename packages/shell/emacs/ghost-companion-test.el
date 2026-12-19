@@ -1251,6 +1251,45 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-log 'command root "$ make two" t)
       (should-not (string-search "wc.c" (ghost-companion-test--batch 23))))))
 
+(ert-deftest ghost-companion-test-a-closed-file-is-named-only-when-it-is-not-as-the-log-has-it ()
+  (ghost-companion-test--with
+    (let* ((ghost-companion--baseline-limit 100)
+           (file (expand-file-name "long.c" root))
+           (kinds (lambda ()
+                    (mapcar #'ghost-log-entry-kind
+                            (ghost-session-log ghost-companion--session))))
+           (named "/long.c changed.  It is too long to read back."))
+      (write-region (make-string 300 ?x) nil file)
+      ;; Saved, told as a build starts, and closed: it is as the log has it.
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 0 "one ")
+        (save-buffer 0)
+        (ghost-companion-test--build "echo built")
+        (kill-buffer))
+      (ghost-companion-log 'note root "closed")
+      (should (equal (funcall kinds) '(change command note)))
+      ;; Told with changes not saved, then saved and closed: so it is too.
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 10 "two ")
+        (ghost-companion-log 'note root "typed")
+        (save-buffer 0)
+        (kill-buffer))
+      (ghost-companion-log 'note root "closed")
+      (should (equal (funcall kinds) '(change command note change note note)))
+      ;; Told with changes that are then thrown away: it is not.
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 20 "three ")
+        (ghost-companion-log 'note root "typed")
+        (set-buffer-modified-p nil)
+        (kill-buffer))
+      (ghost-companion-log 'note root "closed")
+      (pcase-let ((`(,change ,note) (last (ghost-session-log ghost-companion--session) 2)))
+        (should (equal (ghost-log-entry-text change) named))
+        (should (equal (ghost-log-entry-text note) "closed")))
+      (should (= (seq-count (lambda (entry) (equal (ghost-log-entry-text entry) named))
+                            (ghost-session-log ghost-companion--session))
+                 1)))))
+
 (ert-deftest ghost-companion-test-diffs-bytes-that-are-no-text ()
   (ghost-companion-test--with
     (with-current-buffer source
