@@ -2676,9 +2676,12 @@ for it."
                 (should-not (ghost-log-entry-look e2))
                 (should (= (ghost-log-entry-seq e3) 3))
                 (should (equal (ghost-log-entry-text e3) "$ echo one"))))
-            ;; Dismissal drops the log; a new summon starts clean.
+            ;; Dismissal drops the log and clears `*ghost-activity*'; a new summon starts clean.
             (ghost-companion-mode -1)
             (should-not ghost-companion--session)
+            (should (equal (with-current-buffer "*ghost-activity*"
+                             (save-restriction (widen) (buffer-string)))
+                           ""))
             (should-not (ghost-companion-log 'command root "after dismiss" t))
             (with-current-buffer source (ghost-companion-mode 1))
             (should-not (ghost-session-log ghost-companion--session))
@@ -2790,13 +2793,44 @@ for it."
         (kill-buffer "*ghost-activity*")
         (ghost-companion-test--at 120)
         (ghost-companion-log 'command root "$ ./count")
-        (with-current-buffer "*ghost-activity*"
-          (should buffer-read-only)
-          (should (eq buffer-undo-list t))
-          (should (equal (buffer-substring-no-properties (point-min) (point-max))
-                         (concat before "\n"
-                                 (format "[%s] command /\n$ ./count\n"
-                                         (format-time-string "%H:%M:%S" 120))))))))))
+        (let ((three (concat before "\n"
+                             (format "[%s] command /\n$ ./count\n"
+                                     (format-time-string "%H:%M:%S" 120)))))
+          (with-current-buffer "*ghost-activity*"
+            (should buffer-read-only)
+            (should (eq buffer-undo-list t))
+            (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                           three)))
+          ;; Kill and reuse the name as an ordinary buffer: rebuilt on next update.
+          (kill-buffer "*ghost-activity*")
+          (with-current-buffer (get-buffer-create "*ghost-activity*")
+            (insert "stale scratch"))
+          (ghost-companion-test--at 125)
+          (ghost-companion-log 'command root "$ ./count -l")
+          (let ((four (concat three "\n"
+                              (format "[%s] command /\n$ ./count -l\n"
+                                      (format-time-string "%H:%M:%S" 125)))))
+            (with-current-buffer "*ghost-activity*"
+              (should (derived-mode-p 'ghost-activity-mode))
+              (should buffer-read-only)
+              (should (eq buffer-undo-list t))
+              (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                             four)))
+            ;; Narrowing `*ghost-activity*' does not misplace appends or trims.
+            (with-current-buffer "*ghost-activity*"
+              (goto-char (point-min))
+              (narrow-to-region (point-min) (line-end-position)))
+            (let ((ghost-companion--log-limit 120))
+              (ghost-companion-test--at 130)
+              (ghost-companion-log 'command root (make-string 40 ?q))
+              (with-current-buffer "*ghost-activity*"
+                (let* ((entries (ghost-session-log ghost-companion--session))
+                       (full (save-restriction
+                               (widen)
+                               (buffer-substring-no-properties (point-min) (point-max)))))
+                  (should (equal full
+                                 (string-join (mapcar #'ghost-companion--format-entry entries)
+                                              "\n"))))))))))))
 
 (ert-deftest ghost-companion-test-log-file-appends-json-lines ()
   (should-not (default-value 'ghost-companion-log-file))
@@ -2968,6 +3002,31 @@ for it."
         (should-not (string-search "entry-21 " next))
         (should (string-search "The user invited a look in Emacs." next)))
       (should (= (ghost-session-position ghost-companion--session) 24)))))
+
+(ert-deftest ghost-companion-test-look-aborts-when-file-is-in-a-nested-project ()
+  (ghost-companion-test--with
+    (let ((nested (expand-file-name "vendor/" root)))
+      (make-directory nested)
+      (ghost-companion-log 'command root "$ echo pending")
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _)
+                   (cons 'transient
+                         (if (file-in-directory-p default-directory nested) nested root)))))
+        (let ((nested-buf (find-file-noselect (expand-file-name "lib.c" nested))))
+          (unwind-protect
+              (with-current-buffer nested-buf
+                (insert "int x;\n")
+                ;; Even if default-directory was changed to root so `ghost--resolve'
+                ;; reaches the summoned conversation, the file belongs to the nested project.
+                (setq default-directory root)
+                (should-error (ghost-companion-look) :type 'user-error))
+            (with-current-buffer nested-buf (set-buffer-modified-p nil))
+            (kill-buffer nested-buf))))
+      ;; Nothing was appended or flushed; earlier entry stays unsent.
+      (should-not ghost-companion--process)
+      (should-not (file-exists-p (expand-file-name "observe.in" bin)))
+      (should (= (ghost-session-seq ghost-companion--session) 1))
+      (should (= (ghost-session-position ghost-companion--session) 0)))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

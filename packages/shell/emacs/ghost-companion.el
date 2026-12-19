@@ -296,11 +296,13 @@ A batch in flight stays with the conversation it was sent to."
                                     :position (ghost-session-seq old)
                                     :log-size (ghost-session-log-size old))
               (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
-    (when (and since (not keep-log))
+    (unless keep-log
       (when-let* ((buffer (get-buffer ghost-companion--activity-buffer)))
         (with-current-buffer buffer
-          (let ((inhibit-read-only t))
-            (erase-buffer)))))))
+          (when (derived-mode-p 'ghost-activity-mode)
+            (widen)
+            (let ((inhibit-read-only t))
+              (erase-buffer))))))))
 
 (defun ghost-companion--summoned-p ()
   "Non-nil while the companion is summoned."
@@ -366,42 +368,49 @@ from that list."
       (add-face-text-property start (line-end-position) 'ghost-time))))
 
 (defun ghost-companion--activity-buffer ()
-  "Return `*ghost-activity*', making it from the log in memory when absent."
-  (or (get-buffer ghost-companion--activity-buffer)
-      (with-current-buffer (get-buffer-create ghost-companion--activity-buffer)
+  "Return `*ghost-activity*', making or rebuilding it from the log when needed."
+  (let ((buffer (get-buffer ghost-companion--activity-buffer)))
+    (if (and buffer (with-current-buffer buffer (derived-mode-p 'ghost-activity-mode)))
+        buffer
+      (with-current-buffer (or buffer (get-buffer-create ghost-companion--activity-buffer))
         (ghost-activity-mode)
-        (when-let* ((session ghost-companion--session))
-          (let ((inhibit-read-only t))
+        (widen)
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (when-let* ((session ghost-companion--session))
             (dolist (entry (ghost-session-log session))
-              (ghost-companion--insert-entry entry)))
-          (goto-char (point-max)))
-        (current-buffer))))
+              (ghost-companion--insert-entry entry))))
+        (goto-char (point-max))
+        (current-buffer)))))
 
 (defun ghost-companion--update-buffer (session entry trimmed)
   "Show ENTRY in `*ghost-activity*' for SESSION; trim oldest when TRIMMED."
-  (if-let* ((buffer (get-buffer ghost-companion--activity-buffer)))
-      (with-current-buffer buffer
-        (let ((inhibit-read-only t)
-              (at-end (eobp))
-              (followers (seq-filter (lambda (window) (= (window-point window) (point-max)))
-                                     (get-buffer-window-list buffer nil t))))
-          (save-excursion
-            (ghost-companion--insert-entry entry)
-            (when trimmed
-              (let* ((first (car (ghost-session-log session)))
-                     (pos (and first
-                               (text-property-any (point-min) (point-max)
-                                                  'ghost-activity-seq
-                                                  (ghost-log-entry-seq first)))))
-                (if pos
-                    (delete-region (point-min) pos)
-                  (erase-buffer)
-                  (dolist (item (ghost-session-log session))
-                    (ghost-companion--insert-entry item))))))
-          (when at-end (goto-char (point-max)))
-          (dolist (window followers)
-            (set-window-point window (point-max)))))
-    (ghost-companion--activity-buffer)))
+  (let ((buffer (get-buffer ghost-companion--activity-buffer)))
+    (if (and buffer (with-current-buffer buffer (derived-mode-p 'ghost-activity-mode)))
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t))
+            (save-restriction
+              (widen)
+              (let ((at-end (eobp))
+                    (followers (seq-filter (lambda (window) (= (window-point window) (point-max)))
+                                           (get-buffer-window-list buffer nil t))))
+                (save-excursion
+                  (ghost-companion--insert-entry entry)
+                  (when trimmed
+                    (let* ((first (car (ghost-session-log session)))
+                           (pos (and first
+                                     (text-property-any (point-min) (point-max)
+                                                        'ghost-activity-seq
+                                                        (ghost-log-entry-seq first)))))
+                      (if pos
+                          (delete-region (point-min) pos)
+                        (erase-buffer)
+                        (dolist (item (ghost-session-log session))
+                          (ghost-companion--insert-entry item))))))
+                (when at-end (goto-char (point-max)))
+                (dolist (window followers)
+                  (set-window-point window (point-max)))))))
+      (ghost-companion--activity-buffer))))
 
 (defun ghost-companion--write-log-file (entry)
   "Append ENTRY as one line of JSON to `ghost-companion-log-file', when set."
@@ -447,7 +456,8 @@ The cuts prefer line boundaries unless that drops most of either half."
 
 (defun ghost-companion--append (kind dir text &optional look)
   "Append an already-bounded entry of KIND at DIR with TEXT to the activity log.
-Drops entries outside the summoned project or in a nested project."
+Drops entries outside the summoned project or in a nested project.
+Return the appended entry, or nil when dropped."
   (when-let* ((session ghost-companion--session)
               (expanded (and (stringp dir) (expand-file-name dir))))
     (when (ghost-companion--within-p expanded)
@@ -480,8 +490,8 @@ Drops entries outside the summoned project or in a nested project."
             (cl-decf (ghost-session-log-size session) (1+ old-len))
             (setq trimmed t)))
         (ghost-companion--update-buffer session entry trimmed)
-        (ghost-companion--write-log-file entry))))
-  nil)
+        (ghost-companion--write-log-file entry)
+        entry))))
 
 (defun ghost-companion-log (kind dir text &optional look)
   "Append an entry of KIND at DIR with TEXT to the companion's activity log.
@@ -1168,7 +1178,9 @@ the ghost may remark on it in `*ghost*', or stay silent."
       (deactivate-mark)
       (unless ghost-companion--session
         (user-error "The ghost companion was dismissed; nothing was sent"))
-      (ghost-companion--append 'look dir excerpt t)
+      (unless (ghost-companion--append 'look dir excerpt t)
+        (user-error "Not a file of the summoned project, %s"
+                    (alist-get 'root (ghost-companion--selection))))
       (ghost-companion--recheck)
       (ghost-companion--flush t dir))))
 
