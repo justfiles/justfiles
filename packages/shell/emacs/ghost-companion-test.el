@@ -2801,36 +2801,62 @@ for it."
             (should (eq buffer-undo-list t))
             (should (equal (buffer-substring-no-properties (point-min) (point-max))
                            three)))
-          ;; Kill and reuse the name as an ordinary buffer: rebuilt on next update.
+          ;; Kill and reuse the name as an empty ordinary buffer (as `switch-to-buffer'
+          ;; does): initialized in place on next update.
           (kill-buffer "*ghost-activity*")
-          (with-current-buffer (get-buffer-create "*ghost-activity*")
-            (insert "stale scratch"))
-          (ghost-companion-test--at 125)
-          (ghost-companion-log 'command root "$ ./count -l")
-          (let ((four (concat three "\n"
-                              (format "[%s] command /\n$ ./count -l\n"
-                                      (format-time-string "%H:%M:%S" 125)))))
-            (with-current-buffer "*ghost-activity*"
-              (should (derived-mode-p 'ghost-activity-mode))
-              (should buffer-read-only)
-              (should (eq buffer-undo-list t))
-              (should (equal (buffer-substring-no-properties (point-min) (point-max))
-                             four)))
-            ;; Narrowing `*ghost-activity*' does not misplace appends or trims.
-            (with-current-buffer "*ghost-activity*"
-              (goto-char (point-min))
-              (narrow-to-region (point-min) (line-end-position)))
-            (let ((ghost-companion--log-limit 120))
-              (ghost-companion-test--at 130)
-              (ghost-companion-log 'command root (make-string 40 ?q))
+          (let ((reopened (get-buffer-create "*ghost-activity*")))
+            (ghost-companion-test--at 125)
+            (ghost-companion-log 'command root "$ ./count -l")
+            (let ((four (concat three "\n"
+                                (format "[%s] command /\n$ ./count -l\n"
+                                        (format-time-string "%H:%M:%S" 125)))))
+              (should (eq (get-buffer "*ghost-activity*") reopened))
               (with-current-buffer "*ghost-activity*"
-                (let* ((entries (ghost-session-log ghost-companion--session))
-                       (full (save-restriction
-                               (widen)
-                               (buffer-substring-no-properties (point-min) (point-max)))))
-                  (should (equal full
-                                 (string-join (mapcar #'ghost-companion--format-entry entries)
-                                              "\n"))))))))))))
+                (should (derived-mode-p 'ghost-activity-mode))
+                (should buffer-read-only)
+                (should (eq buffer-undo-list t))
+                (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                               four)))
+              ;; Kill and reuse the name with unsaved user content: preserve the
+              ;; unrelated buffer by renaming it rather than erasing its text.
+              (kill-buffer "*ghost-activity*")
+              (let ((scratch (get-buffer-create "*ghost-activity*")))
+                (unwind-protect
+                    (progn
+                      (with-current-buffer scratch
+                        (insert "unsaved user notes"))
+                      (ghost-companion-test--at 128)
+                      (ghost-companion-log 'command root "$ ./count -w")
+                      (should-not (eq (get-buffer "*ghost-activity*") scratch))
+                      (with-current-buffer scratch
+                        (should-not (derived-mode-p 'ghost-activity-mode))
+                        (should-not buffer-read-only)
+                        (should-not (eq buffer-undo-list t))
+                        (should (equal (buffer-string) "unsaved user notes")))
+                      (with-current-buffer "*ghost-activity*"
+                        (should (derived-mode-p 'ghost-activity-mode))
+                        (should buffer-read-only)
+                        (should (eq buffer-undo-list t))
+                        (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                                       (concat four "\n"
+                                               (format "[%s] command /\n$ ./count -w\n"
+                                                       (format-time-string "%H:%M:%S" 128)))))))
+                  (when (buffer-live-p scratch) (kill-buffer scratch))))
+              ;; Narrowing `*ghost-activity*' does not misplace appends or trims.
+              (with-current-buffer "*ghost-activity*"
+                (goto-char (point-min))
+                (narrow-to-region (point-min) (line-end-position)))
+              (let ((ghost-companion--log-limit 120))
+                (ghost-companion-test--at 130)
+                (ghost-companion-log 'command root (make-string 40 ?q))
+                (with-current-buffer "*ghost-activity*"
+                  (let* ((entries (ghost-session-log ghost-companion--session))
+                         (full (save-restriction
+                                 (widen)
+                                 (buffer-substring-no-properties (point-min) (point-max)))))
+                    (should (equal full
+                                   (string-join (mapcar #'ghost-companion--format-entry entries)
+                                                "\n")))))))))))))
 
 (ert-deftest ghost-companion-test-log-file-appends-json-lines ()
   (should-not (default-value 'ghost-companion-log-file))
@@ -3027,6 +3053,42 @@ for it."
       (should-not (file-exists-p (expand-file-name "observe.in" bin)))
       (should (= (ghost-session-seq ghost-companion--session) 1))
       (should (= (ghost-session-position ghost-companion--session) 0)))))
+
+(ert-deftest ghost-companion-test-log-rechecks-scope-before-sending ()
+  (ghost-companion-test--with
+    (let ((sub (expand-file-name "sub" root))
+          (nested (expand-file-name "vendor" root))
+          (outside (make-temp-file "ghost-outside" t))
+          (became-nested nil))
+      (make-directory sub)
+      (make-directory nested)
+      (unwind-protect
+          (cl-letf (((symbol-function 'project-current)
+                     (lambda (&rest _)
+                       (cons 'transient
+                             (if (and became-nested
+                                      (file-in-directory-p default-directory nested))
+                                 nested
+                               root)))))
+            (ghost-companion-log 'command root "$ make keep")
+            (ghost-companion-log 'command sub "$ cat secret-link")
+            (ghost-companion-log 'command nested "$ cat secret-nested")
+            ;; After logging, `sub' becomes a symlink outside the project and
+            ;; `nested' becomes a nested project.
+            (delete-directory sub)
+            (make-symbolic-link outside sub)
+            (setq became-nested t)
+            (with-current-buffer source
+              (ghost-companion-test--wait
+               (ghost-companion-test--look :reply ghost-companion-test--silent)))
+            (let ((batch (ghost-companion-test--file bin "observe.in")))
+              (should (string-search "$ make keep" batch))
+              (should-not (string-search "$ cat secret-link" batch))
+              (should-not (string-search "$ cat secret-nested" batch))
+              (should-not (string-search "[Omitted:" batch)))
+            ;; Position advances past all entries including the excluded ones.
+            (should (= (ghost-session-position ghost-companion--session) 4)))
+        (delete-directory outside t)))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

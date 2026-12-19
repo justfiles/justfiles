@@ -368,10 +368,18 @@ from that list."
       (add-face-text-property start (line-end-position) 'ghost-time))))
 
 (defun ghost-companion--activity-buffer ()
-  "Return `*ghost-activity*', making or rebuilding it from the log when needed."
+  "Return `*ghost-activity*', making or rebuilding it from the log when needed.
+An unrelated buffer holding that name with text or a visited file is
+renamed uniquely rather than erased."
   (let ((buffer (get-buffer ghost-companion--activity-buffer)))
     (if (and buffer (with-current-buffer buffer (derived-mode-p 'ghost-activity-mode)))
         buffer
+      (when buffer
+        (with-current-buffer buffer
+          (when (or buffer-file-name
+                    (save-restriction (widen) (> (buffer-size) 0)))
+            (rename-uniquely)
+            (setq buffer nil))))
       (with-current-buffer (or buffer (get-buffer-create ghost-companion--activity-buffer))
         (ghost-activity-mode)
         (widen)
@@ -525,53 +533,58 @@ summoned.  Returns nil."
 
 (defun ghost-companion--log-batch (session room)
   "Unsent log entries of SESSION fitting in ROOM JS chars, as (TEXT . UPTO).
-Returns nil when there are no entries after the session's position."
+Entries whose directory is no longer within the summoned project are
+excluded when assembling the batch.  Returns nil when none remain."
   (let* ((pos (ghost-session-position session))
-         (unsent (seq-filter (lambda (entry) (> (ghost-log-entry-seq entry) pos))
-                             (ghost-session-log session))))
-    (when unsent
-      (let* ((upto (ghost-log-entry-seq (car (last unsent))))
-             (dropped (max 0 (- (ghost-log-entry-seq (car unsent)) (1+ pos))))
-             (rendered (mapcar #'ghost-companion--format-entry unsent))
-             (n (length rendered))
-             (note (lambda (count)
-                     (format "[Omitted: %d earlier %s.]\n\n"
-                             count (if (= count 1) "entry" "entries"))))
-             (all-len (+ (cl-loop for item in rendered
-                                  sum (ghost-companion--js-length item))
-                         (max 0 (1- n)))))
-        (if (and (= dropped 0) (<= all-len room))
-            (cons (string-join rendered "\n") upto)
-          (let ((rev (reverse rendered))
-                (kept nil)
-                (kept-count 0)
-                (kept-len 0)
-                (done nil))
-            (while (and rev (not done))
-              (let* ((item (car rev))
-                     (item-len (ghost-companion--js-length item))
-                     (sep (if (> kept-count 0) 1 0))
-                     (new-omitted (+ dropped (- n (1+ kept-count))))
-                     (note-len (if (> new-omitted 0)
-                                   (length (funcall note new-omitted))
-                                 0))
-                     (total (+ note-len kept-len sep item-len)))
-                (if (<= total room)
-                    (progn
-                      (push item kept)
-                      (cl-incf kept-len (+ sep item-len))
-                      (cl-incf kept-count)
-                      (pop rev))
-                  (setq done t))))
-            ;; Keep at least the newest entry when room is tight;
-            ;; `ghost-companion--fit' enforces the hard CLI cap.
-            (unless kept
-              (push (car (last rendered)) kept)
-              (setq kept-count 1))
-            (let ((omitted (+ dropped (- n kept-count))))
-              (cons (concat (when (> omitted 0) (funcall note omitted))
-                            (string-join kept "\n"))
-                    upto))))))))
+         (after (seq-filter (lambda (entry) (> (ghost-log-entry-seq entry) pos))
+                            (ghost-session-log session))))
+    (when after
+      (let* ((upto (ghost-log-entry-seq (car (last after))))
+             (dropped (max 0 (- (ghost-log-entry-seq (car after)) (1+ pos))))
+             (unsent (seq-filter (lambda (entry)
+                                   (ghost-companion--within-p (ghost-log-entry-dir entry)))
+                                 after)))
+        (when unsent
+          (let* ((rendered (mapcar #'ghost-companion--format-entry unsent))
+                 (n (length rendered))
+                 (note (lambda (count)
+                         (format "[Omitted: %d earlier %s.]\n\n"
+                                 count (if (= count 1) "entry" "entries"))))
+                 (all-len (+ (cl-loop for item in rendered
+                                      sum (ghost-companion--js-length item))
+                             (max 0 (1- n)))))
+            (if (and (= dropped 0) (<= all-len room))
+                (cons (string-join rendered "\n") upto)
+              (let ((rev (reverse rendered))
+                    (kept nil)
+                    (kept-count 0)
+                    (kept-len 0)
+                    (done nil))
+                (while (and rev (not done))
+                  (let* ((item (car rev))
+                         (item-len (ghost-companion--js-length item))
+                         (sep (if (> kept-count 0) 1 0))
+                         (new-omitted (+ dropped (- n (1+ kept-count))))
+                         (note-len (if (> new-omitted 0)
+                                       (length (funcall note new-omitted))
+                                     0))
+                         (total (+ note-len kept-len sep item-len)))
+                    (if (<= total room)
+                        (progn
+                          (push item kept)
+                          (cl-incf kept-len (+ sep item-len))
+                          (cl-incf kept-count)
+                          (pop rev))
+                      (setq done t))))
+                ;; Keep at least the newest entry when room is tight;
+                ;; `ghost-companion--fit' enforces the hard CLI cap.
+                (unless kept
+                  (push (car (last rendered)) kept)
+                  (setq kept-count 1))
+                (let ((omitted (+ dropped (- n kept-count))))
+                  (cons (concat (when (> omitted 0) (funcall note omitted))
+                                (string-join kept "\n"))
+                        upto))))))))))
 
 ;;;; Sources
 
