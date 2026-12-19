@@ -3001,16 +3001,28 @@ for it."
           (should (= (length calls) 2))
           (should (equal (car calls) (cadr calls))))
         (should (= (ghost-session-position ghost-companion--session) before-pos)))
-      ;; 8. Session reset moves position to the end while keeping buffer entries.
+      ;; 8. Session reset moves position to the end while keeping buffer entries,
+      ;;    and clears the old session's log references so unfinished builds don't pin it.
       (let ((buf-before (with-current-buffer "*ghost-activity*"
                           (buffer-substring-no-properties (point-min) (point-max))))
-            (seq-before (ghost-session-seq ghost-companion--session)))
+            (seq-before (ghost-session-seq ghost-companion--session))
+            (old-session ghost-companion--session))
         (ghost--event (ghost-test--snapshot (ghost-test--entry :id 1 :kind "reset")))
         (ghost--event (ghost-test--snapshot (ghost-test--entry :id 9 :kind "reset")))
+        (should-not (eq ghost-companion--session old-session))
+        (should-not (ghost-session-log old-session))
+        (should-not (ghost-session-log-tail old-session))
+        (should (= (ghost-session-log-size old-session) 0))
         (should (= (ghost-session-position ghost-companion--session) seq-before))
         (should (equal (with-current-buffer "*ghost-activity*"
                          (buffer-substring-no-properties (point-min) (point-max)))
-                       buf-before))))))
+                       buf-before))
+        ;; Dismissal likewise releases the session's log references.
+        (let ((reset-session ghost-companion--session))
+          (ghost-companion-mode -1)
+          (should-not (ghost-session-log reset-session))
+          (should-not (ghost-session-log-tail reset-session))
+          (should (= (ghost-session-log-size reset-session) 0)))))))
 
 (ert-deftest ghost-companion-test-look-overflow-sends-newest-and-advances-past-all ()
   (ghost-companion-test--with
@@ -3069,7 +3081,19 @@ for it."
                 (setq default-directory root)
                 (should-error (ghost-companion-look) :type 'user-error))
             (with-current-buffer nested-buf (set-buffer-modified-p nil))
-            (kill-buffer nested-buf))))
+            (kill-buffer nested-buf)))
+        ;; A file symlink in the outer root pointing to a file in the nested project
+        ;; is also rejected, even when Emacs visits it under the symlink's name.
+        (let* ((target (expand-file-name "lib.c" nested))
+               (link (expand-file-name "link.c" root))
+               (find-file-visit-truename nil))
+          (write-region "int secret = 1;\n" nil target nil 'silent)
+          (make-symbolic-link target link)
+          (let ((link-buf (find-file-noselect link)))
+            (unwind-protect
+                (with-current-buffer link-buf
+                  (should-error (ghost-companion-look) :type 'user-error))
+              (kill-buffer link-buf)))))
       ;; Nothing was appended or flushed; earlier entry stays unsent.
       (should-not ghost-companion--process)
       (should-not (file-exists-p (expand-file-name "observe.in" bin)))

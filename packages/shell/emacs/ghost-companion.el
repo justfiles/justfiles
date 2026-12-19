@@ -282,8 +282,6 @@ A batch in flight stays with the conversation it was sent to."
 
 (defun ghost-companion--forget (since &optional keep-log)
   (let ((old ghost-companion--session))
-    (when old
-      (clrhash (ghost-session-files old)))
     (when ghost-companion--timer (cancel-timer ghost-companion--timer))
     (setq ghost-companion--timer nil ghost-companion--again nil
           ghost-companion--pending (make-ghost-pending)
@@ -297,6 +295,11 @@ A batch in flight stays with the conversation it was sent to."
                                     :position (ghost-session-seq old)
                                     :log-size (ghost-session-log-size old))
               (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
+    (when old
+      (clrhash (ghost-session-files old))
+      (setf (ghost-session-log old) nil
+            (ghost-session-log-tail old) nil
+            (ghost-session-log-size old) 0))
     (unless keep-log
       (when-let* ((buffer (get-buffer ghost-companion--activity-buffer)))
         (with-current-buffer buffer
@@ -1193,12 +1196,13 @@ the ghost may remark on it in `*ghost*', or stay silent."
     (user-error "The ghost is still looking"))
   (if (ghost-companion--busy-p)
       (ghost-companion--busy)
-    (let ((excerpt (ghost-companion--excerpt))
-          (dir (ghost--local-dir (file-name-directory (buffer-file-name)))))
+    (let* ((excerpt (ghost-companion--excerpt))
+           (file-dir (file-name-directory (file-truename (buffer-file-name))))
+           (dir (ghost--local-dir file-dir)))
       (deactivate-mark)
       (unless ghost-companion--session
         (user-error "The ghost companion was dismissed; nothing was sent"))
-      (unless (ghost-companion--append 'look dir excerpt t)
+      (unless (ghost-companion--append 'look file-dir excerpt t)
         (user-error "Not a file of the summoned project, %s"
                     (alist-get 'root (ghost-companion--selection))))
       (ghost-companion--recheck)
