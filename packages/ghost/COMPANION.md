@@ -650,6 +650,11 @@ config. Neither package depends on the other.
   Rex block alike. A quick terminal and one opened later are two followed
   terminals. One never given the keyboard is not followed, nor is one of
   another project. Never forward arbitrary shell history.
+- **Following a text.** `(ghost-companion-follow KEY DIR READ)` follows a
+  text that is not a file: READ is a function that returns the text as it
+  is now, here the last rows of a terminal, or nil once it is gone. The
+  companion keeps the baseline and writes the new lines; it knows nothing
+  of terminals.
 - **Baseline.** Its text when it is first followed, the last rows that
   have text. What was on the screen before is not sent.
 - **New lines.** At each point where the changes to files are written, a
