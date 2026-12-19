@@ -467,7 +467,7 @@ for it."
                      `((,ghost-companion-test--remark nil nil nil)
                        (,ghost-companion-test--silent nil nil "ghost: looked, nothing to say")
                        (,ghost-companion-test--busy
-                        "3" nil "ghost: busy, nothing was sent; look again when it is idle")
+                        "3" nil "ghost: busy; queued to send when it is idle")
                        ("{\"type\":\"observed\",\"id\":\"o\",\"status\":\"failed\",\"failure\":{\"kind\":\"model\",\"message\":\"boom\"}}"
                         "1" nil "ghost: the look failed: model: boom")
                        ;; Refused by the CLI, which sent nothing.
@@ -2088,7 +2088,8 @@ for it."
                  (concat "built\n"
                          "What was saved of /count.c when it started is not known.\n")
 		 (ghost-companion-test--batch 35)))
-        ;; A reset as a build runs: nothing is known of the files it found.
+        ;; A reset as a build runs: nothing is known of the files it found,
+        ;; and the look interval from the previous batch at 35 s still holds.
         (delete-file go)
         (ghost-companion-test--type 40 "three ")
         (save-buffer 0)
@@ -2097,12 +2098,14 @@ for it."
           (ghost-companion-test--type 41 "four ")
           (write-region "" nil go)
           (ghost-companion-test--end build))
+        (ghost-companion-test--at 44)
+        (should-not ghost-companion--process)
         (should (string-search
                  (concat "built\n"
                          "What was saved of /count.c when it started is not known.\n\n"
                          "/count.c changed since the session was reset, "
                          "with changes not yet saved:\n")
-		 (ghost-companion-test--batch 44)))))))
+		 (ghost-companion-test--batch 45)))))))
 
 (ert-deftest ghost-companion-test-names-a-few-files-a-build-found-otherwise ()
   (ghost-companion-test--with
@@ -2851,6 +2854,48 @@ for it."
       (should (= (ghost-session-last-ask ghost-companion--session) 5))
       (should ghost-companion-test--timers)
       (should (string-search (make-string 60 ?e) (ghost-companion-test--batch 53))))))
+
+(ert-deftest ghost-companion-test-preserves-look-interval-across-session-reset ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost--event '((type . "snapshot") (transcript (session . "0/0") (entries . []))))
+      ;; First batch goes at 3 s (`last-sent' = 3).
+      (ghost-companion-log 'command root "$ make one" t)
+      (should (string-search "$ make one" (ghost-companion-test--batch 3)))
+      ;; Session resets at 4 s; a new asking entry at 5 s still waits until 13 s.
+      (ghost-companion-test--at 4)
+      (ghost--event '((type . "snapshot") (transcript (session . "1/0") (entries . []))))
+      (ghost-companion-test--at 5)
+      (ghost-companion-log 'command root "$ make two" t)
+      (ghost-companion-test--at 12.5)
+      (should-not ghost-companion--process)
+      (let ((batch (ghost-companion-test--batch 13)))
+        (should-not (string-search "$ make one" batch))
+        (should (string-search "$ make two" batch))))))
+
+(ert-deftest ghost-companion-test-bounds-build-note-rendering-to-fitting-entries ()
+  (ghost-companion-test--with
+    (with-current-buffer source
+      (ghost-companion-test--type 0 "one ")
+      (save-buffer 0)
+      ;; Record 30 builds (~3,900 chars each, > 110,000 chars total > 65,536 cap).
+      (dotimes (i 30)
+        (ghost-companion-test--result
+         (format "echo build-%02d" (1+ i))
+         (format "out-%02d %s\n" (1+ i) (make-string 3850 ?z))))
+      (let ((then-calls 0)
+            (orig-then (symbol-function 'ghost-companion--then)))
+        (cl-letf (((symbol-function 'ghost-companion--then)
+                   (lambda (saved files shown)
+                     (cl-incf then-calls)
+                     (funcall orig-then saved files shown))))
+          (let ((batch (ghost-companion-test--batch 3)))
+            (should (string-prefix-p "[Omitted: " batch))
+            (should (string-search "echo build-30" batch))
+            (should-not (string-search "echo build-01" batch))))
+        ;; Only entries that fit (plus the first one that overflows) are rendered,
+        ;; not all 30 builds.
+        (should (< then-calls 20))))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

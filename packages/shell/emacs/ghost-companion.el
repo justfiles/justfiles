@@ -252,7 +252,8 @@ A batch in flight stays with the conversation it was sent to."
                                     :log-tail (ghost-session-log-tail old)
                                     :seq (ghost-session-seq old)
                                     :position (ghost-session-seq old)
-                                    :log-size (ghost-session-log-size old))
+                                    :log-size (ghost-session-log-size old)
+                                    :last-sent (ghost-session-last-sent old))
               (make-ghost-session :selection ghost--selection :id ghost--session-id :since since))))
     (when old
       (clrhash (ghost-session-files old))
@@ -533,43 +534,48 @@ position, else nil."
   "Render UNSENT log entries fitting in ROOM JS chars, as (TEXT . LAST-SAVED).
 DROPPED counts older entries already evicted from the log.  FOLLOWED and
 SHOWN supply per-build saved-file notes until file changes move into the
-activity log.  LAST-SAVED is the build snapshot of the newest build entry
-retained in TEXT, or nil."
-  (let* ((files (and (seq-some #'ghost-log-entry-saved unsent)
-                     (mapcar (pcase-lambda (`(,file . ,entry))
-                               (list file entry (ghost-companion--base entry)))
-                             followed)))
-         (rendered (mapcar (lambda (entry)
-                             (let ((base (ghost-companion--format-entry entry))
-                                   (saved (ghost-log-entry-saved entry)))
-                               (cons (if saved
-                                         (concat base (ghost-companion--then saved files shown))
-                                       base)
-                                     saved)))
-                           unsent))
-         (n (length rendered))
+activity log.  Entries are rendered newest-first and iteration stops as
+soon as the next entry cannot fit.  LAST-SAVED is the build snapshot of
+the newest build entry retained in TEXT, or nil."
+  (let* ((n (length unsent))
+         (files 'uncomputed)
+         (render (lambda (entry)
+                   (let ((base (ghost-companion--format-entry entry))
+                         (saved (ghost-log-entry-saved entry)))
+                     (if saved
+                         (progn
+                           (when (eq files 'uncomputed)
+                             (setq files
+                                   (mapcar (pcase-lambda (`(,file . ,fentry))
+                                             (list file fentry (ghost-companion--base fentry)
+                                                   (ghost--where file)))
+                                           followed)))
+                           (concat base (ghost-companion--then saved files shown)))
+                       base))))
          (note (lambda (count)
                  (format "[Omitted: %d earlier %s.]\n\n"
                          count (if (= count 1) "entry" "entries"))))
-         (rev (reverse rendered))
+         (rev (reverse unsent))
+         (first-item nil)
          (kept nil)
          (kept-saved nil)
          (kept-count 0)
          (kept-len 0)
          (done nil))
     (while (and rev (not done))
-      (let* ((pair (car rev))
-             (item (car pair))
+      (let* ((entry (car rev))
+             (item (funcall render entry))
              (item-len (ghost-companion--js-length item))
              (sep (if (> kept-count 0) 1 0))
              (new-omitted (+ dropped (- n (1+ kept-count))))
              (note-len (if (> new-omitted 0)
                            (length (funcall note new-omitted))
                          0)))
+        (unless first-item (setq first-item item))
         (if (<= (+ note-len kept-len sep item-len) room)
             (progn
               (push item kept)
-              (unless kept-saved (setq kept-saved (cdr pair)))
+              (unless kept-saved (setq kept-saved (ghost-log-entry-saved entry)))
               (cl-incf kept-len (+ sep item-len))
               (cl-incf kept-count)
               (pop rev))
@@ -577,9 +583,9 @@ retained in TEXT, or nil."
     ;; Keep at least the newest entry when room is tight;
     ;; `ghost-companion--fit' enforces the hard CLI cap.
     (unless kept
-      (let ((newest (car (last rendered))))
-        (push (car newest) kept)
-        (setq kept-saved (cdr newest)
+      (let ((newest (car rev)))
+        (push first-item kept)
+        (setq kept-saved (ghost-log-entry-saved newest)
               kept-count 1)))
     (let ((omitted (+ dropped (- n kept-count))))
       (cons (concat (when (> omitted 0) (funcall note omitted))
@@ -1086,14 +1092,14 @@ farthest from point."
 
 (defun ghost-companion--then (saved files shown)
   "Say which of FILES were saved otherwise, as SAVED has them, than the batch does.
-FILES has a (FILE ENTRY BASE) for each followed file, BASE the digest of
-its baseline, and SHOWN the digest of what the batch shows of a changed
-one.  No more than `ghost-companion--otherwise-limit' files are named."
+FILES has a (FILE ENTRY BASE WHERE) for each followed file, BASE the
+digest of its baseline, WHERE its Volume path, and SHOWN the digest of
+what the batch shows of a changed one.  No more than
+`ghost-companion--otherwise-limit' files are named."
   (let ((said (delq nil
                     (mapcar
-                     (pcase-lambda (`(,file ,entry ,base))
-                       (let ((then (ghost-companion--saved-digest saved file entry))
-                             (where (ghost--where file)))
+                     (pcase-lambda (`(,file ,entry ,base ,where))
+                       (let ((then (ghost-companion--saved-digest saved file entry)))
                          (cond
                           ((equal then (alist-get file shown base nil #'equal)) nil)
                           ((not then)
@@ -1271,7 +1277,8 @@ Then the activity that came meanwhile may go."
          (when (and look (equal .status "silent"))
            (message "ghost: looked, nothing to say")))
         ("busy"
-         (when look (ghost-companion--busy)))
+         (when look
+           (message "ghost: busy; queued to send when it is idle")))
         ("failed"
          (ghost-companion--mark-failed batch)
          (message "ghost: the look failed: %s: %s" .failure.kind .failure.message))
