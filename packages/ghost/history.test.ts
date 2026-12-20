@@ -2,19 +2,27 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai'
 import { type Volume, volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Tool } from './index.ts'
+import { openRotating } from './ghost.ts'
+import { openGhost, type Tool } from './index.ts'
 import { parseLines } from './mirror.ts'
+import { layout } from './paths.ts'
+import { openNodeSqliteState } from './state/node-sqlite.ts'
 import {
 	calls,
 	dec,
+	depsOn,
 	faux,
+	open,
 	openOn,
 	put,
 	record,
+	sessionsOf,
 	snapshotOf,
 	stateFile,
+	tables,
 	toolResults
 } from './test-support.ts'
+import { transcriptTool } from './transcript-tool.ts'
 
 describe('transcript mirror, shell record and transcript tool', () => {
 	const NOW = new Date('2026-10-19T12:00:00Z')
@@ -61,7 +69,7 @@ describe('transcript mirror, shell record and transcript tool', () => {
 
 		const lines = await mirrorOf(world)
 		expect(lines).toMatchObject([
-			{ at: NOW.toISOString(), kind: 'user', text: 'Talk.', askId: '1' },
+			{ at: NOW.toISOString(), kind: 'user', text: 'Talk.' },
 			{ kind: 'assistant', toolCalls: [{ name: 'long', input: '{}' }] },
 			{ kind: 'assistant', text: 'said' },
 			{ kind: 'user', text: 'Once more.' },
@@ -321,5 +329,178 @@ describe('transcript mirror, shell record and transcript tool', () => {
 			'Shell laptop, 2026-10-20, times in Pacific/Auckland.\n#2 01:00 assistant: Pot it in peat-free compost.'
 		)
 		expect(found).toContain('Pot it in peat-free compost.')
+	})
+
+	describe('in a home', () => {
+		const shells = {
+			laptop: { id: 'laptop', name: 'Laptop', kind: 'mac' },
+			desk: { id: 'desk', name: 'Desk', kind: 'mac' }
+		}
+
+		async function openHome(
+			path: string,
+			home: Volume,
+			{ shell = shells.laptop, maxBytes }: { shell?: typeof shells.laptop; maxBytes?: number } = {}
+		) {
+			const deps = {
+				...depsOn(await openNodeSqliteState(path), volume(memStore()), [long], {}, shell),
+				home: { volume: home, agent: 'main', task: 'work' }
+			}
+			const ghost = await (maxBytes === undefined ? openGhost(deps) : openRotating(deps, maxBytes))
+			open.push(ghost)
+			return ghost
+		}
+
+		/** Each session file of `shell`, by name, as its entries. */
+		async function sessions(home: Volume, shell = 'laptop') {
+			const files = await sessionsOf(home, 'main', shell)
+			return Object.fromEntries(
+				Object.entries(files).map(([name, text]) => [name, parseLines(text)])
+			)
+		}
+
+		it('keeps a session in one file across places and restarts, and a reset starts the next', async () => {
+			const home = volume(memStore())
+			const path = stateFile()
+			faux.setResponses([
+				...calls(['long', {}]),
+				fauxAssistantMessage('Here.'),
+				fauxAssistantMessage('There.'),
+				fauxAssistantMessage('Again.'),
+				fauxAssistantMessage('- Asked three times.'),
+				fauxAssistantMessage('Fresh.')
+			])
+			const first = await openHome(path, home)
+			await first.ask('Look here.', { id: 'a', cwd: '/ken', context: 'From Emacs: /ken/build.log' })
+			vi.setSystemTime(new Date(NOW.getTime() + 60_000))
+			await first.ask('And there?', { id: 'b', cwd: '/justfiles' })
+			await first.close()
+			const second = await openHome(path, home)
+			await second.ask('Once more.', { id: 'c' })
+			vi.setSystemTime(new Date(NOW.getTime() + 300_000))
+			await second.newSession('Carry on with the build.')
+			await second.ask('Where were we?', { id: 'd' })
+			await second.close()
+
+			const files = await sessions(home)
+			expect(Object.keys(files).sort()).toEqual([
+				'2026-10-19T120000.jsonl',
+				'2026-10-19T120500.jsonl'
+			])
+			expect(files['2026-10-19T120000.jsonl']).toMatchObject([
+				{ kind: 'user', text: 'Look here.', context: 'From Emacs: /ken/build.log' },
+				{ kind: 'assistant', toolCalls: [{ name: 'long', input: '{}' }] },
+				{ kind: 'assistant', text: 'Here.' },
+				{ kind: 'user', text: 'And there?' },
+				{ kind: 'assistant', text: 'There.' },
+				{ kind: 'user', text: 'Once more.' },
+				{ kind: 'assistant', text: 'Again.' }
+			])
+			expect(files['2026-10-19T120500.jsonl']).toMatchObject([
+				{ kind: 'reset', handoff: 'Carry on with the build.' },
+				{ kind: 'user', text: 'Where were we?' },
+				{ kind: 'assistant', text: 'Fresh.' }
+			])
+			const text = JSON.stringify(files)
+			expect(text).not.toMatch(/askId|cwd|xxxxxxxxxx|\/justfiles/)
+			expect(await home.exists('/agents/main/transcripts')).toBe(false)
+		})
+
+		it('keeps its place through storage rotation', async () => {
+			const home = volume(memStore())
+			const path = stateFile()
+			faux.setResponses([
+				fauxAssistantMessage('one'),
+				fauxAssistantMessage('- Asked once.'),
+				fauxAssistantMessage('two'),
+				fauxAssistantMessage('three')
+			])
+			const first = await openHome(path, home, { maxBytes: 0 })
+			await first.ask('first', { id: '1' })
+			await first.newSession()
+			await first.close()
+			const state = await openNodeSqliteState(path)
+			// The old generation is gone; the binding is not.
+			expect((await tables(state)).sort()).toEqual([
+				'ghost_requests',
+				'ghost_state',
+				'ghost_transcript'
+			])
+			await state.close()
+
+			vi.setSystemTime(new Date(NOW.getTime() + 60_000))
+			const second = await openHome(path, home)
+			await second.ask('second', { id: '2' })
+			await second.close()
+			vi.setSystemTime(new Date(NOW.getTime() + 120_000))
+			const third = await openHome(path, home)
+			await third.ask('third', { id: '3' })
+			await third.close()
+
+			const files = await sessions(home)
+			expect(files).toMatchObject({
+				'2026-10-19T120000.jsonl': [{ text: 'first' }, { text: 'one' }],
+				'2026-10-19T120100.jsonl': [
+					{ text: 'second' },
+					{ text: 'two' },
+					{ text: 'third' },
+					{ text: 'three' }
+				]
+			})
+			const ids = Object.values(files).flatMap((lines) => lines.map((line) => line.id))
+			expect(ids).toEqual([...new Set(ids)].sort((a, b) => a - b))
+		})
+
+		it('searches a session that runs past midnight from the day given', async () => {
+			const home = volume(memStore())
+			const lines = [
+				{ at: '2026-12-20T23:59:00.000Z', id: 1, kind: 'user', text: 'Late fern.' },
+				{ at: '2026-12-21T00:01:00.000Z', id: 2, kind: 'user', text: 'Early fern.' }
+			]
+			await put(
+				home,
+				'/agents/main/shells/laptop/2026-12-20T235900.jsonl',
+				lines.map((line) => `${JSON.stringify(line)}\n`).join('')
+			)
+			const tool = transcriptTool(home, layout({ agent: 'main', task: 'work' }), 'UTC')
+			const signal = new AbortController().signal
+
+			const found = await tool.execute(
+				{ action: 'search', query: 'fern', since: '2026-12-21' },
+				{ signal, cwd: '/' }
+			)
+
+			expect(found.text).toBe('Times in UTC.\nlaptop 2026-12-20T235900 #2 00:01 user: Early fern.')
+		})
+
+		it("finds and shows another shell's session", async () => {
+			const home = volume(memStore())
+			faux.setResponses([fauxAssistantMessage('Pot it in peat-free compost.')])
+			const laptop = await openHome(stateFile('laptop.sqlite'), home)
+			await laptop.ask('How do I repot the fern?', { id: '1' })
+			await laptop.close()
+
+			faux.setResponses([
+				...calls(
+					['transcript', { action: 'search', query: 'fern' }],
+					['transcript', { action: 'show', shell: 'laptop', date: '2026-10-19T120000' }]
+				),
+				fauxAssistantMessage('done')
+			])
+			const desk = await openHome(stateFile('desk.sqlite'), home, { shell: shells.desk })
+			await desk.ask('What was I doing?', { id: 'q' })
+
+			const [search, show] = toolResults(desk)
+			expect(search?.text).toBe(
+				'Times in UTC.\nlaptop 2026-10-19T120000 #1 12:00 user: How do I repot the fern?'
+			)
+			expect(show?.text).toBe(
+				[
+					'Shell laptop, 2026-10-19T120000, times in UTC.',
+					'#1 12:00 user: How do I repot the fern?',
+					'#2 12:00 assistant: Pot it in peat-free compost.'
+				].join('\n')
+			)
+		})
 	})
 })

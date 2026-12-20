@@ -10,6 +10,9 @@ const META = 'ghost_state'
 /** How the inputs of retired generations settled, by request id; it outlives every rotation. */
 const REQUESTS = 'ghost_requests'
 
+/** Which file the session in progress is mirrored to, and how far; it outlives every rotation. */
+export const TRANSCRIPT_BINDING = 'ghost_transcript'
+
 /** How many of the latest asks, and apart from them observations, the request ledger keeps. */
 export const REQUESTS_KEPT = 50
 
@@ -123,7 +126,7 @@ export async function dropOtherGenerations(db: StateDatabase, generation: number
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
 	)
 	const old = tables.filter(
-		({ name }) => name !== META && name !== REQUESTS && !name.startsWith(prefix)
+		({ name }) => ![META, REQUESTS, TRANSCRIPT_BINDING].includes(name) && !name.startsWith(prefix)
 	)
 	if (old.length === 0) return
 	for (const { name } of old) await db.exec(`DROP TABLE "${name}"`)

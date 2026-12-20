@@ -41,6 +41,8 @@ export function layout(home?: { agent: string; task?: string }) {
 		shellTranscripts,
 		transcript: (shell: string, day: string) => `${shellTranscripts(shell)}/${day}.jsonl`,
 		shellsDir,
+		/** This shell's directory, holding a transcript per session. */
+		shellSessions: shellDir,
 		shellFile: (id: string) => (journal ? `${shellDir(id)}/shell.json` : `${shellsDir}/${id}.json`)
 	}
 }

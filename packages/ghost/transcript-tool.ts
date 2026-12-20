@@ -1,7 +1,7 @@
 import { type MirroredEntry, parseLines } from './mirror.ts'
 import type { Layout } from './paths.ts'
 import { names, readText } from './sections.ts'
-import { formatInTimezone } from './timezone.ts'
+import { dayInTz, formatInTimezone } from './timezone.ts'
 import type { Tool, MemoryVolume as Volume } from './types.ts'
 
 /** Of the matches, the newest this many are shown. */
@@ -19,14 +19,16 @@ interface Params {
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
+/** A session transcript's name: when it began, numbered when another began the same second. */
+const SESSION = /^\d{4}-\d{2}-\d{2}T\d{6}(-\d+)?$/
 
 /** Every shell's mirrored transcript, searched and shown as text with times in `timeZone`. */
 export function transcriptTool(volume: Volume, paths: Layout, timeZone: string): Tool<Params> {
 	return {
 		name: 'transcript',
-		description: `Read the conversations of every shell, this one included, from their mirrored transcripts under ${paths.transcriptsDir}.
-- search: the newest ${SEARCH_LIMIT} entries holding every word of \`query\`, oldest first, optionally only from \`shell\` and from \`since\` (YYYY-MM-DD) on.
-- show: one shell's day (\`shell\`, \`date\` YYYY-MM-DD), optionally a \`range\` of entry numbers as search and show print them, "12" or "12-30".
+		description: `Read the conversations of every shell, this one included, from their mirrored transcripts. A transcript is a day's, named YYYY-MM-DD, or a session's, named by when it began, YYYY-MM-DDTHHmmss.
+- search: the newest ${SEARCH_LIMIT} entries holding every word of \`query\`, oldest first, each after its shell and transcript, optionally only from \`shell\` and from \`since\` (YYYY-MM-DD) on.
+- show: one transcript (\`shell\`, \`date\` as search prints it), optionally a \`range\` of entry numbers as search and show print them, "12" or "12-30".
 Each tool call is one line, its name and the start of its input; what a tool returned is not kept.`,
 		parameters: {
 			type: 'object',
@@ -38,7 +40,10 @@ Each tool call is one line, its name and the start of its input; what a tool ret
 					description: 'A shell id, as its transcripts directory is named.'
 				},
 				since: { type: 'string', description: 'search: the oldest day to look in, YYYY-MM-DD.' },
-				date: { type: 'string', description: 'show: the day, YYYY-MM-DD.' },
+				date: {
+					type: 'string',
+					description: 'show: the transcript, YYYY-MM-DD or YYYY-MM-DDTHHmmss as search prints it.'
+				},
 				range: { type: 'string', description: 'show: entry numbers, "12" or "12-30".' }
 			},
 			required: ['action']
@@ -55,26 +60,23 @@ Each tool call is one line, its name and the start of its input; what a tool ret
 		if (since !== undefined && !DAY.test(since))
 			throw new Error(`since is not YYYY-MM-DD: ${since}`)
 		const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
-		const matches: { shell: string; day: string; n: number; entry: MirroredEntry }[] = []
-		const shells = shell === undefined ? await names(volume, paths.transcriptsDir) : [shell]
-		for (const id of shells)
-			for (const file of await names(volume, paths.shellTranscripts(id))) {
-				const day = file.slice(0, -'.jsonl'.length)
-				if (!file.endsWith('.jsonl') || (since !== undefined && day < since)) continue
-				const entries = parseLines(
-					(await readText(volume, `${paths.shellTranscripts(id)}/${file}`)) ?? ''
-				)
-				entries.forEach((entry, i) => {
-					const haystack = said(entry).toLowerCase()
-					if (terms.every((term) => haystack.includes(term)))
-						matches.push({ shell: id, day, n: i + 1, entry })
-				})
-			}
+		const matches: { shell: string; name: string; n: number; entry: MirroredEntry }[] = []
+		for (const { shell: id, name, path } of await files(shell)) {
+			// A day's file holds no entry from before it; a session can run on past midnight.
+			if (since !== undefined && DAY.test(name) && name < since) continue
+			const entries = parseLines((await readText(volume, path)) ?? '')
+			entries.forEach((entry, i) => {
+				const haystack = said(entry).toLowerCase()
+				if (since !== undefined && dayInTz(new Date(entry.at), timeZone) < since) return
+				if (terms.every((term) => haystack.includes(term)))
+					matches.push({ shell: id, name, n: i + 1, entry })
+			})
+		}
 		if (matches.length === 0) return 'No matches.'
 		matches.sort((a, b) => a.entry.at.localeCompare(b.entry.at))
 		const shown = matches.slice(-SEARCH_LIMIT)
-		const lines = shown.flatMap(({ shell, day, n, entry }) =>
-			render(entry, n).map((line) => `${shell} ${day} ${collapse(line)}`)
+		const lines = shown.flatMap(({ shell, name, n, entry }) =>
+			render(entry, n).map((line) => `${shell} ${name} ${collapse(line)}`)
 		)
 		const older = matches.length - shown.length
 		if (older > 0) lines.unshift(`${older} older matches not shown; narrow with shell or since.`)
@@ -83,14 +85,38 @@ Each tool call is one line, its name and the start of its input; what a tool ret
 
 	async function show({ shell, date, range }: Params): Promise<string> {
 		if (shell === undefined) throw new Error('show needs a shell.')
-		if (date === undefined || !DAY.test(date)) throw new Error('show needs a date, YYYY-MM-DD.')
-		const text = await readText(volume, paths.transcript(shell, date))
+		if (date === undefined || !(DAY.test(date) || SESSION.test(date)))
+			throw new Error('show needs a date, YYYY-MM-DD, or a session as search prints it.')
+		const text = await readText(
+			volume,
+			DAY.test(date) ? paths.transcript(shell, date) : `${paths.shellSessions(shell)}/${date}.jsonl`
+		)
 		if (text === undefined) throw new Error(`No transcript for shell ${shell} on ${date}.`)
 		const [from, to] = bounds(range)
 		const lines = parseLines(text).flatMap((entry, i) =>
 			i + 1 >= from && i + 1 <= to ? render(entry, i + 1) : []
 		)
 		return [`Shell ${shell}, ${date}, times in ${timeZone}.`, ...lines].join('\n')
+	}
+
+	/**
+	 * Every transcript file, or `shell`'s: a day's, named by the day, as a conversation was
+	 * mirrored before it had a file per session, and each session's, named by when it began.
+	 */
+	async function files(shell?: string) {
+		const found: { shell: string; name: string; path: string }[] = []
+		const dirs = [
+			{ of: paths.transcriptsDir, at: paths.shellTranscripts, kind: DAY },
+			{ of: paths.shellsDir, at: paths.shellSessions, kind: SESSION }
+		]
+		for (const { of, at, kind } of dirs)
+			for (const id of shell === undefined ? await names(volume, of) : [shell])
+				for (const file of await names(volume, at(id))) {
+					const name = file.slice(0, -'.jsonl'.length)
+					if (file.endsWith('.jsonl') && kind.test(name))
+						found.push({ shell: id, name, path: `${at(id)}/${file}` })
+				}
+		return found
 	}
 
 	/** An entry as text: its first line numbered and timed, each tool call on a line of its own. */
