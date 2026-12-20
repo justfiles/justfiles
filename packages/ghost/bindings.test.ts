@@ -366,4 +366,25 @@ describe('a turn bound to its origin', () => {
 			expect(log).toEqual([`open ${justfiles.workspace}`, `release ${justfiles.workspace}`])
 		)
 	})
+
+	it('releases what a turn holds before the ghost finishes closing', async () => {
+		const { log, bind } = await host()
+		const ghost = await ghostOn(':memory:', bind)
+		const { wait: thinking, resolve: think } = gate()
+		faux.setResponses([
+			...calls(['read', { path: 'notes.md' }]),
+			async (_context, options) => {
+				think()
+				await new Promise((resolve) => options?.signal?.addEventListener('abort', resolve))
+				return fauxAssistantMessage('Cut.', { stopReason: 'aborted' })
+			}
+		])
+
+		const asked = ghost.ask('Read it.', { id: 'a', origin: justfiles }).catch(() => undefined)
+		await thinking
+		await ghost.close()
+
+		expect(log).toEqual([`open ${justfiles.workspace}`, `release ${justfiles.workspace}`])
+		await asked
+	})
 })
