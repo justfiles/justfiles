@@ -87,9 +87,10 @@ export async function conversation(
 		return { busy, resetting: hasReset(inbox) }
 	}
 
-	async function recalled(id: string, kind: string) {
+	async function recalled(id: string, kind: string, origin: Origin | undefined) {
 		const retired = await recalledRequest(db, id)
 		if (retired && retired.kind !== kind) throw named(id, kind)
+		if (retired?.origin && !sameBinding(retired.origin, origin)) throw moved(id, retired.origin)
 		return retired?.outcome
 	}
 
@@ -98,7 +99,7 @@ export async function conversation(
 			requestId: id,
 			entry: { kind }
 		} = draft
-		const retired = await recalled(id, kind)
+		const retired = await recalled(id, kind, origin)
 		if (retired) return { outcome: Promise.resolve(retired) }
 		const { known, from, busy, resetting } = await root.commit(async (tx) => {
 			const record = await tx.submissionByRequest(root.id, id)
@@ -108,7 +109,8 @@ export async function conversation(
 		}, context)
 		if (busy && kind === OBSERVE) return
 		if (known !== undefined && known !== kind) throw named(id, kind)
-		if (known !== undefined && !sameBinding(from, origin)) throw moved(id, from)
+		// An input withdrawn from the queue leaves no origin to hold a retry to; it waits for nothing new.
+		if (known !== undefined && from && !sameBinding(from, origin)) throw moved(id, from)
 		if (!known && !resetting && draft.whenBusy !== 'steer' && (await session.newDay())) {
 			const { finished } = await session.reset()
 			if (!busy) await finished
@@ -155,7 +157,7 @@ export async function conversation(
 		}
 		if (pending && kind === OBSERVE) {
 			if (!(await root.commit((tx) => tx.submissionByRequest(root.id, id), context)))
-				return (await recalled(id, kind)) ?? { id, status: 'busy' }
+				return (await recalled(id, kind, origin)) ?? { id, status: 'busy' }
 		}
 		const outcome = exclusive(() => admit(draft, origin)).then(
 			(result) => result?.outcome ?? { id, status: 'busy' as const }
@@ -265,7 +267,7 @@ function named(id: string, kind: string): Error {
 }
 
 /**
- * How the newest asks and observations on `conversationId` settled, newest first, up to
+ * How the newest asks and observations on `conversationId` settled, and where from, newest first, up to
  * `REQUESTS_KEPT` of each kind; those still waiting left out. Submission ids count on from `idsBefore`.
  */
 export async function settledRequests(
@@ -292,7 +294,8 @@ export async function settledRequests(
 			if ((kind !== ASK && kind !== OBSERVE) || seen[kind]++ >= REQUESTS_KEPT) continue
 			const outcome =
 				kind === ASK ? await settledOf(tx, id, record) : await observedOf(tx, id, record)
-			requests.push({ id, kind, outcome, seq: idsBefore + record.id })
+			const origin = await submittedOrigin(tx, conversationId, record)
+			requests.push({ id, kind, outcome, ...(origin && { origin }), seq: idsBefore + record.id })
 		}
 		cursor = seen[ASK] < REQUESTS_KEPT || seen[OBSERVE] < REQUESTS_KEPT ? page.next : undefined
 	} while (cursor !== undefined)

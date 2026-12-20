@@ -83,8 +83,16 @@ export function locationHeader(origin: Origin, home?: string): string {
 	const at = file ?? (cwd === '/' ? undefined : `${cwd}/`)
 	// Within a named workspace a path reads from its root; alone, as the Volume path it is.
 	const within = at === undefined ? undefined : place === undefined ? at : at.slice(1)
-	const parts = [from, place, within].filter((part) => part !== undefined)
+	const parts = [from, place, within].filter((part) => part !== undefined).map(oneLine)
 	return `[${parts.length === 0 ? '/' : parts.join(' · ')}]`
+}
+
+/** `text` on one line: a path may hold line breaks and other control characters, shown escaped. */
+function oneLine(text: string): string {
+	return text.replace(
+		/[\p{Cc}\u2028\u2029]/gu,
+		(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+	)
 }
 
 /**

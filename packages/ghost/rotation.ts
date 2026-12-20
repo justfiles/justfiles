@@ -1,5 +1,5 @@
 import { ASK, OBSERVE } from './transcript.ts'
-import type { Observed, Settled, StateDatabase } from './types.ts'
+import type { Observed, Origin, Settled, StateDatabase } from './types.ts'
 
 // The state database holds one generation of pi's tables at a time, each under its own
 // prefix; generation 0 is pi's unprefixed tables, as the first ghosts wrote them. Rotating
@@ -32,26 +32,33 @@ export interface Carried {
 }
 
 /**
- * A settled input of a retired generation: its request id, entry kind and outcome, and `seq`,
- * its submission id counted across generations, which orders the newest.
+ * A settled input of a retired generation: its request id, entry kind, outcome and origin when
+ * known, and `seq`, its submission id counted across generations, which orders the newest.
  */
 export interface Request {
 	id: string
 	kind: string
 	outcome: Settled | Observed
+	origin?: Origin
 	seq: number
 }
 
-/** How the retired request `id` settled, and its kind; undefined when the ledger has none. */
+/** How the retired request `id` settled, its kind and origin; undefined when the ledger has none. */
 export async function recalledRequest(
 	db: StateDatabase,
 	id: string
-): Promise<{ kind: string; outcome: Settled | Observed } | undefined> {
-	const row = await db.get<{ kind: string; outcome: string }>(
-		`SELECT kind, outcome FROM ${REQUESTS} WHERE id = ?`,
+): Promise<Omit<Request, 'id' | 'seq'> | undefined> {
+	const row = await db.get<{ kind: string; outcome: string; origin: string | null }>(
+		`SELECT kind, outcome, origin FROM ${REQUESTS} WHERE id = ?`,
 		id
 	)
-	return row && { kind: row.kind, outcome: JSON.parse(row.outcome) }
+	if (row === undefined) return undefined
+	const { kind, outcome, origin } = row
+	return {
+		kind,
+		outcome: JSON.parse(outcome),
+		...(origin === null ? {} : { origin: JSON.parse(origin) })
+	}
 }
 
 /** The generation in use, 0 for a database that has never rotated, and what it was handed. */
@@ -62,8 +69,12 @@ export async function currentGeneration(
 		`CREATE TABLE IF NOT EXISTS ${META} (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), generation INTEGER NOT NULL, carried TEXT NOT NULL)`
 	)
 	await db.exec(
-		`CREATE TABLE IF NOT EXISTS ${REQUESTS} (id TEXT PRIMARY KEY, kind TEXT NOT NULL, outcome TEXT NOT NULL, seq INTEGER NOT NULL)`
+		`CREATE TABLE IF NOT EXISTS ${REQUESTS} (id TEXT PRIMARY KEY, kind TEXT NOT NULL, outcome TEXT NOT NULL, seq INTEGER NOT NULL, origin TEXT)`
 	)
+	// A ledger from before origins gains the column; its requests stay without one.
+	const columns = await db.all<{ name: string }>(`PRAGMA table_info(${REQUESTS})`)
+	if (!columns.some(({ name }) => name === 'origin'))
+		await db.exec(`ALTER TABLE ${REQUESTS} ADD COLUMN origin TEXT`)
 	const row = await db.get<{ generation: number; carried: string }>(
 		`SELECT generation, carried FROM ${META}`
 	)
@@ -95,13 +106,14 @@ export async function useGeneration(
 	keep = REQUESTS_KEPT
 ): Promise<void> {
 	await db.transaction(async (tx) => {
-		for (const { id, kind, outcome, seq } of requests)
+		for (const { id, kind, outcome, origin, seq } of requests)
 			await tx.run(
-				`INSERT OR IGNORE INTO ${REQUESTS} (id, kind, outcome, seq) VALUES (?, ?, ?, ?)`,
+				`INSERT OR IGNORE INTO ${REQUESTS} (id, kind, outcome, seq, origin) VALUES (?, ?, ?, ?, ?)`,
 				id,
 				kind,
 				JSON.stringify(outcome),
-				seq
+				seq,
+				origin === undefined ? null : JSON.stringify(origin)
 			)
 		await tx.run(
 			`INSERT INTO ${META} (singleton, generation, carried) VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET generation = excluded.generation, carried = excluded.carried`,
