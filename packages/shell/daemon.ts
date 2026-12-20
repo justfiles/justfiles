@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises'
 import { createServer, type Socket } from 'node:net'
 import type { AuthEvent } from '@earendil-works/pi-ai'
 import type { Ghost, GhostStatus } from '@justfiles/ghost'
-import { asRequest, decoder, encode, type Reply, type Request } from './protocol.ts'
+import { asRequest, decoder, encode, type Origin, type Reply, type Request } from './protocol.ts'
 import type { Quick } from './quick.ts'
 
 /** How long the daemon stays up with nothing to do. */
@@ -27,14 +27,33 @@ export type Login = (
 ) => Promise<boolean>
 
 /**
+ * The workspace and KB a daemon's tools reach: one of each, the KB's real directory or none,
+ * until each turn binds its own.
+ */
+export type Binding = { workspace: string; kb?: string }
+
+/** Why the daemon bound to `binding` cannot act where `origin` says, or undefined when it can. */
+export function misplaced(origin: Origin, binding: Binding): string | undefined {
+	const kb = (path: string | undefined) => (path === undefined ? 'no KB' : `the KB ${path}`)
+	if (origin.workspace !== binding.workspace || origin.kb?.path !== binding.kb)
+		return `this ghost serves ${binding.workspace} with ${kb(binding.kb)}, not ${origin.workspace} with ${kb(origin.kb?.path)}`
+}
+
+/**
  * Serve `ghost` on the Unix socket at `path` until it has stayed idle for `idleMs`,
  * `signal` aborts or a login asks for a restart, then close the ghost. Resolves once it
- * is closed.
+ * is closed. With a `binding`, an ask or observation from elsewhere is refused unadmitted.
  */
 export async function serve(
 	ghost: Ghost,
 	path: string,
-	opts: { idleMs?: number; signal?: AbortSignal; login?: Login; quick?: Quick } = {}
+	opts: {
+		idleMs?: number
+		signal?: AbortSignal
+		login?: Login
+		quick?: Quick
+		binding?: Binding
+	} = {}
 ): Promise<void> {
 	const idleMs = opts.idleMs ?? IDLE_MS
 	const clients = new Set<Socket>()
@@ -58,17 +77,24 @@ export async function serve(
 		check()
 	})
 
+	function refuseMisplaced(origin: Origin) {
+		const refusal = opts.binding && misplaced(origin, opts.binding)
+		if (refusal !== undefined) throw new Error(refusal)
+	}
+
 	async function handle(request: Request, send: (reply: Reply) => void, left: AbortSignal) {
 		switch (request.type) {
 			case 'ask': {
-				const { id, text, cwd, context, steer } = request
+				const { id, text, origin, context, steer } = request
+				refuseMisplaced(origin)
 				const whenBusy = steer ? 'steer' : 'queue'
-				const settled = await ghost.ask(text, { id, cwd, context, whenBusy })
+				const settled = await ghost.ask(text, { id, origin, context, whenBusy })
 				return send({ type: 'settled', ...settled })
 			}
 			case 'observe': {
-				const { id, text, cwd } = request
-				return send({ type: 'observed', ...(await ghost.observe(text, { id, cwd })) })
+				const { id, text, origin } = request
+				refuseMisplaced(origin)
+				return send({ type: 'observed', ...(await ghost.observe(text, { id, origin })) })
 			}
 			case 'quick': {
 				if (opts.quick === undefined) throw new Error('quick is not available')

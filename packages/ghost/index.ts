@@ -1,5 +1,5 @@
 export { openGhost } from './ghost.ts'
-export { isVolumePath } from './origin.ts'
+export { invalidOrigin, isVolumePath } from './origin.ts'
 export { agentName } from './sections.ts'
 export type {
 	Failure,

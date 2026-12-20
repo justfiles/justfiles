@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { shellDir } from './paths.ts'
+import { invalidOrigin } from '@justfiles/ghost'
+import { shellDir, volumeCwd } from './paths.ts'
+import type { Origin } from './protocol.ts'
 import { readSettings } from './settings.ts'
 
 type Options = { agent?: string; workspace?: string; kb?: string }
@@ -47,3 +49,29 @@ export function selection(
 	return { base, home, agent, root, kb, kbName, task, runtime }
 }
 export type Selection = ReturnType<typeof selection>
+
+/**
+ * Where a request sent from the directory `here` comes from, resolved by the caller: the
+ * selection's workspace and KB, `here` in it, and when given, what sent it and the file, from
+ * `here`, it is about. A file outside the workspace is refused, as is a label of more than one
+ * short line.
+ */
+export function requestOrigin(
+	{ root, kb, kbName }: Selection,
+	here: string,
+	{ from, file }: { from?: string; file?: string } = {}
+): Origin {
+	const path = file === undefined ? undefined : canonical(resolve(here, expand(file)))
+	const inside = path === undefined ? undefined : volumeCwd(path, root)
+	if (inside === '/' && path !== root) throw new Error(`${file} is outside the workspace ${root}`)
+	const origin: Origin = {
+		workspace: root,
+		cwd: volumeCwd(canonical(here), root),
+		kb: kb === undefined ? null : { path: kb, ...(kbName === undefined ? {} : { name: kbName }) },
+		...(from === undefined ? {} : { from }),
+		...(inside === undefined ? {} : { file: inside })
+	}
+	const invalid = invalidOrigin(origin)
+	if (invalid !== undefined) throw new Error(invalid)
+	return origin
+}

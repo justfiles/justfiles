@@ -32,18 +32,20 @@ export function isVolumePath(path: unknown): path is string {
 /** A short label of one line for the header: no control characters and no brackets. */
 const LABEL = /^[^\p{Cc}[\]]{1,40}$/u
 
-/** Why `origin` is no origin, or undefined when it is one. */
+/** Why `origin` is no origin, or undefined when it is one; it may come from JSON. */
 export function invalidOrigin(origin: Origin): string | undefined {
 	if (!isVolumePath(origin.cwd)) return `cwd ${JSON.stringify(origin.cwd)} is no Volume path`
 	if (origin.file !== undefined && !isVolumePath(origin.file))
 		return `file ${JSON.stringify(origin.file)} is no Volume path`
 	if (origin.workspace !== undefined && (typeof origin.workspace !== 'string' || !origin.workspace))
 		return 'the workspace has no name'
-	if (origin.from !== undefined && !LABEL.test(origin.from))
+	if (origin.from !== undefined && !(typeof origin.from === 'string' && LABEL.test(origin.from)))
 		return `from ${JSON.stringify(origin.from)} is not a short label of one line`
 	const { kb } = origin
-	if (kb !== undefined && kb !== null && (typeof kb.path !== 'string' || kb.path === ''))
-		return 'the KB has no path'
+	if (kb === undefined || kb === null) return undefined
+	if (typeof kb.path !== 'string' || kb.path === '') return 'the KB has no path'
+	if (kb.name !== undefined && (typeof kb.name !== 'string' || kb.name === ''))
+		return 'the KB name is empty'
 }
 
 /** What a turn acts on: the workspace, the directory in it and the KB, without labels. */

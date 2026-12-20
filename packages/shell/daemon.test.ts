@@ -16,7 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connect, exchange, Lost } from './client.ts'
 import { idle, serve } from './daemon.ts'
 import { socketPath } from './paths.ts'
-import type { Reply, Request } from './protocol.ts'
+import type { Origin, Reply, Request } from './protocol.ts'
+
+/** An origin in the workspace these daemons serve, from `cwd`. */
+const at = (cwd: string): Origin => ({ workspace: '/w', cwd, kb: null })
 
 describe('idle', () => {
 	it('is idle with no client and nothing running', () => {
@@ -70,8 +73,8 @@ describe('serve', () => {
 		const replies: string[] = []
 		try {
 			const requests: Request[] = [
-				{ type: 'ask', id: 'q', text: 'Capital?', cwd: '/', stream: false },
-				{ type: 'observe', id: 'o', text: 'saved', cwd: '/' },
+				{ type: 'ask', id: 'q', text: 'Capital?', origin: at('/'), stream: false },
+				{ type: 'observe', id: 'o', text: 'saved', origin: at('/') },
 				{ type: 'status' }
 			]
 			for (const request of requests)
@@ -96,7 +99,7 @@ describe('serve', () => {
 		const replies: Reply[] = []
 		await exchange(
 			await connected(dir),
-			{ type: 'ask', id: 'q1', text: 'Capital of France?', cwd: '/' },
+			{ type: 'ask', id: 'q1', text: 'Capital of France?', origin: at('/') },
 			(reply) => {
 				replies.push(reply)
 				return reply.type === 'settled'
@@ -167,7 +170,12 @@ describe('serve', () => {
 			return false
 		}).catch(() => {})
 
-		const observe = (id: string, text: string): Request => ({ type: 'observe', id, text, cwd: '/' })
+		const observe = (id: string, text: string): Request => ({
+			type: 'observe',
+			id,
+			text,
+			origin: at('/')
+		})
 		expect(await one(dir, observe('o1', 'compile: ok'), 'observed')).toEqual({
 			type: 'observed',
 			id: 'o1',
@@ -219,7 +227,7 @@ describe('serve', () => {
 				return fauxAssistantMessage('Counting lines.')
 			}
 		]
-		const observe: Request = { type: 'observe', id: 'o', text: 'diff: count.c', cwd: '/src' }
+		const observe: Request = { type: 'observe', id: 'o', text: 'diff: count.c', origin: at('/src') }
 		const remark = { type: 'observed', id: 'o', status: 'remark', text: 'Counting lines.' }
 
 		faux.setResponses(reads('count.c', 'up', 'abs', '../../b/src/count.c'))
@@ -269,7 +277,7 @@ describe('serve', () => {
 		expect(results[0]?.text).toContain('workspace b')
 		expect(JSON.stringify(results)).not.toContain('workspace a')
 		// An ask keeps its usual tools.
-		const ask: Request = { type: 'ask', id: 'q', text: 'What is in count.c?', cwd: '/src' }
+		const ask: Request = { type: 'ask', id: 'q', text: 'What is in count.c?', origin: at('/src') }
 		const shown: Reply[] = []
 		await exchange(await connected(join(dir, 'run-b')), ask, (reply) => {
 			shown.push(reply)
@@ -307,7 +315,12 @@ describe('serve', () => {
 		const served = serve(await ghost(':memory:', workspace), socketPath(dir), {
 			signal: stop.signal
 		})
-		const observe = (id: string): Request => ({ type: 'observe', id, text: 'saved', cwd: '/' })
+		const observe = (id: string): Request => ({
+			type: 'observe',
+			id,
+			text: 'saved',
+			origin: at('/')
+		})
 
 		expect(await one(dir, observe('o1'), 'observed')).toMatchObject({ status: 'silent' })
 		expect(read[0]).toContain('first')
@@ -338,9 +351,9 @@ describe('serve', () => {
 		const stop = new AbortController()
 		const served = serve(await ghost(), socketPath(dir), { signal: stop.signal })
 
-		const asked = one(dir, { type: 'ask', id: 'q', text: 'Capital?', cwd: '/' }, 'settled')
+		const asked = one(dir, { type: 'ask', id: 'q', text: 'Capital?', origin: at('/') }, 'settled')
 		await waitForBusy(dir)
-		const request: Request = { type: 'observe', id: 'o', text: 'saved a.c', cwd: '/' }
+		const request: Request = { type: 'observe', id: 'o', text: 'saved a.c', origin: at('/') }
 		expect(await one(dir, request, 'observed')).toEqual({
 			type: 'observed',
 			id: 'o',
@@ -348,7 +361,7 @@ describe('serve', () => {
 		})
 		release()
 		expect(await asked).toMatchObject({ type: 'settled', status: 'done' })
-		const malformed = { type: 'observe', id: 'o', text: '', cwd: '/' } as Request
+		const malformed = { type: 'observe', id: 'o', text: '', origin: at('/') } as Request
 		expect(await one(dir, malformed, 'observed')).toEqual({
 			type: 'error',
 			message: 'not a request'
@@ -374,7 +387,7 @@ describe('serve', () => {
 			},
 			fauxAssistantMessage('Check the last line.')
 		])
-		const request: Request = { type: 'observe', id: 'o', text: '$ ./count a.txt', cwd: '/' }
+		const request: Request = { type: 'observe', id: 'o', text: '$ ./count a.txt', origin: at('/') }
 		const first = new AbortController()
 		const served = serve(await ghost(path), socketPath(dir), { signal: first.signal })
 		const lost = one(dir, request, 'observed').catch((error: unknown) => error)

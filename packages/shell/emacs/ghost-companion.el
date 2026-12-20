@@ -1069,7 +1069,7 @@ or stay silent."
       (unless (ghost-companion--append 'look file-dir excerpt t t t)
         (user-error "Not a file of the summoned project, %s"
                     (alist-get 'root (ghost-companion--selection))))
-      (ghost-companion--flush t dir))))
+      (ghost-companion--flush t dir (file-truename (buffer-file-name))))))
 
 (defun ghost-companion--excerpt ()
   "Where the look was invited, and the region or the lines around point."
@@ -1117,8 +1117,8 @@ farthest from point."
                 (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
                         limit))))))
 
-(defun ghost-companion--flush (&optional look dir)
-  "Send the unsent log entries as one batch, from DIR.
+(defun ghost-companion--flush (&optional look dir file)
+  "Send the unsent log entries as one batch, from DIR, about FILE.
 The changed files get their entries first.  When LOOK is non-nil, this
 is a manual look.  An automatic batch goes only when an unsent entry
 still in the project asks for a look."
@@ -1149,6 +1149,7 @@ still in the project asks for a look."
                       (ghost-companion--log-batch unsent dropped
                                                   ghost-companion--batch-limit))
                :dir (or dir (alist-get 'root (ghost-companion--selection)))
+               :file file
                :session session
                :look (and look t)
                :upto upto
@@ -1194,8 +1195,12 @@ process, or nil when the CLI could not run."
          (proc (condition-case err
                    (make-process
                     :name "ghost-observe"
-                    :command (list ghost-program "observe" "--json"
-                                   "--id" (plist-get batch :id))
+                    :command `(,ghost-program "observe" "--json"
+                                              ;; A look is invited in Emacs, about its file.
+                                              ,@(and (plist-get batch :look) '("--from=Emacs"))
+                                              ,@(and (plist-get batch :file)
+                                                     (list (concat "--file=" (plist-get batch :file))))
+                                              "--id" ,(plist-get batch :id))
                     :connection-type 'pipe
                     :coding 'utf-8
                     :noquery t

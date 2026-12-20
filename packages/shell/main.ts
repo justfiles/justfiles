@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { hostname } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { type AuthPrompt, createModels, type Models } from '@earendil-works/pi-ai'
@@ -97,6 +97,7 @@ export async function main({
 			home: { volume: homeFiles, agent, task },
 			kb: kb ? files(kb, privateRoot) : undefined,
 			withMemoryLock: exclusive(join(base, 'memory.lock')),
+			userHome: homedir(),
 			state: await openNodeSqliteState(join(dir, 'state.sqlite')),
 			models,
 			shell,
@@ -128,7 +129,9 @@ export async function main({
 			await serve(ghost, socketPath(dir), {
 				signal: stop.signal,
 				login,
-				quick: createQuick(models, provider, modelId, effort)
+				quick: createQuick(models, provider, modelId, effort),
+				// Until each turn binds its own, the selection routes a request to its daemon.
+				binding: { workspace: root, kb }
 			})
 		} finally {
 			for (const signal of signals) process.off(signal, shutdown)

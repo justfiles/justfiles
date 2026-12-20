@@ -58,7 +58,7 @@ TO-GHOST, an ask to the ghost that joins PROMPT and the text."
     (ghost--restore selection)
     (if to-ghost
 	(ghost--ask (ghost--join prompt text) default-directory 'ask
-		    (ghost-context))
+		    (ghost-context) (ghost--source-file))
       (message "ghost: thinking…")
       (let ((name (ghost--name)))
 	(ghost--quick text prompt

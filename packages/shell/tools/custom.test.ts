@@ -31,7 +31,7 @@ describe('loadCustomTools', () => {
 		await writeFile(join(dir, 'types.d.ts'), 'export type X = 1\n')
 		const tools = await loadCustomTools(dir, { root: '/volume' })
 		expect(tools.map(({ name }) => name)).toEqual(['a1', 'a2', 'b', 'c1', 'c2'])
-		const ctx = { signal: new AbortController().signal, cwd: '/' }
+		const ctx = { signal: new AbortController().signal, cwd: '/', origin: { cwd: '/' } }
 		expect(await tools[3].execute({}, ctx)).toEqual({ text: '/volume' })
 	})
 
