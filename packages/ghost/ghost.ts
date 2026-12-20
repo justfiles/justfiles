@@ -516,6 +516,8 @@ async function openOn(
 		newDay,
 		answered,
 		snapshot: transcript.current,
+		/** Cancelled as the ghost closes, ending any wait on it. */
+		alive: alive.context,
 		cancel: alive.cancel,
 		async close() {
 			await noting

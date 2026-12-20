@@ -19,6 +19,7 @@ import {
 	invalidOrigin,
 	locationHeader,
 	sameBinding,
+	steerElsewhere,
 	steerRefusal,
 	submittedOrigin
 } from './origin.ts'
@@ -111,6 +112,10 @@ export async function conversation(
 		if (known !== undefined && known !== kind) throw named(id, kind)
 		// An input withdrawn from the queue leaves no origin to hold a retry to; it waits for nothing new.
 		if (known !== undefined && from && !sameBinding(from, origin)) throw moved(id, from)
+		if (!known && kind === ASK && draft.whenBusy !== 'steer') {
+			const withdrawn = await afterSteersElsewhere(origin)
+			if (withdrawn) return { outcome: Promise.resolve<Outcome>({ id, ...withdrawn }) }
+		}
 		if (!known && !resetting && draft.whenBusy !== 'steer' && (await session.newDay())) {
 			const { finished } = await session.reset()
 			if (!busy) await finished
@@ -140,6 +145,22 @@ export async function conversation(
 			)
 		})
 		return { outcome }
+	}
+
+	/**
+	 * Wait until no steer from elsewhere is queued, so a follow-up from `origin` never shares a
+	 * turn with one. Returns the failure of an abort that withdrew such a steer, which withdraws
+	 * this follow-up as well, as it would had it been queued.
+	 */
+	async function afterSteersElsewhere(origin: Origin | undefined) {
+		for (;;) {
+			const steer = await root.commit((tx) => steerElsewhere(tx, root.id, origin), context)
+			if (steer === undefined) return undefined
+			const submission = await session.harness.submission(steer, session.alive)
+			const record = await submission?.wait(session.alive)
+			if (record?.status === 'unanswered' && record.reason === 'aborted')
+				return { status: 'failed' as const, failure: classifyFailure(record.reason, record.detail) }
+		}
 	}
 
 	function submit(draft: Input<typeof ASK>, origin?: Origin): Promise<Settled>

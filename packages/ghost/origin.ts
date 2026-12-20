@@ -2,6 +2,7 @@ import {
 	type ConversationId,
 	InboxDoc,
 	LiveDoc,
+	type SubmissionId,
 	type SubmissionRecord,
 	type Tx
 } from '@earendil-works/pi-durable'
@@ -127,6 +128,21 @@ export async function steerRefusal(
 	const elsewhere = places.findIndex((place) => !sameBinding(place, origin))
 	if (elsewhere < 0) return undefined
 	return `A steer joins the turn under way, which acts in ${describeOrigin(places[elsewhere])}, not ${describeOrigin(origin)}. Send it as a follow-up instead.`
+}
+
+/**
+ * A steer still queued from somewhere other than `origin`. Pi places a steer still queued when
+ * a run ends together with the next follow-up, in one turn: one from `origin` waits for it.
+ */
+export async function steerElsewhere(
+	tx: Tx,
+	conversationId: ConversationId,
+	origin: Origin | undefined
+): Promise<SubmissionId | undefined> {
+	const { items } = await tx.doc(InboxDoc, conversationId)
+	return items.find(
+		(item) => item.mode === 'steer' && !sameBinding(originOf(item.entry?.data), origin)
+	)?.id
 }
 
 /** Where the input `record` was submitted from, queued or placed. */
