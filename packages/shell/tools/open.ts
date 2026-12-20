@@ -20,12 +20,12 @@ export function openTool(): Tool<{ target: string }> {
 			required: ['target']
 		},
 		async execute({ target }, { signal, cwd, origin }) {
-			const root = origin.workspace
-			if (!URL.test(target) && root === undefined)
-				return { text: 'This request names no workspace to open a file from.', isError: true }
-			const opened = URL.test(target)
-				? target
-				: devicePath(posix.resolve(cwd, target), root as string)
+			let opened = target
+			if (!URL.test(target)) {
+				if (origin.workspace === undefined)
+					return { text: 'This request names no workspace to open a file from.', isError: true }
+				opened = devicePath(posix.resolve(cwd, target), origin.workspace)
+			}
 			const program = process.platform === 'darwin' ? 'open' : 'xdg-open'
 			try {
 				await promisify(execFile)(program, [opened], { signal, timeout: 10_000 })

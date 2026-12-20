@@ -96,8 +96,8 @@ export function ghostSections(
 		const inputs = live?.run?.inputs ?? []
 		const answering = String(inputs[0] ?? '')
 		if (turn?.input !== answering) {
-			const next = (async () =>
-				measure(deps.turnKb && inputs.length > 0 ? await deps.turnKb(inputs, context) : deps.kb))()
+			const kb = deps.turnKb && inputs.length > 0 ? deps.turnKb(inputs, context) : deps.kb
+			const next = Promise.resolve(kb).then(measure)
 			turn = { input: answering, rendered: next }
 			// A failed read is not this run's prompt; the next request reads again.
 			next.catch(() => {

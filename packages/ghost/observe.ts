@@ -47,11 +47,11 @@ export const staySilent = defineTool({
 
 /**
  * Reads one bounded excerpt of a workspace file for an observation and changes nothing: text
- * as saved, from a path taken from the observation's own cwd. `inTurn` gives `excerpt` the
+ * as saved, from a path taken from the observation's own cwd. `withReader` gives `excerpt` the
  * reader of the observation's workspace, which keeps inside it, and its cwd, from its origin.
  */
 export function readSource(
-	inTurn: (
+	withReader: (
 		api: ToolExecutionApi,
 		context: Context,
 		excerpt: (read: Read, cwd: string) => Promise<ToolExecutionResult>
@@ -76,7 +76,7 @@ export function readSource(
 		callers: ['model'],
 		async execute(args, api, context) {
 			const { path, line } = args as { path: string; line?: number }
-			return inTurn(api, context, async (read, cwd) => {
+			return withReader(api, context, async (read, cwd) => {
 				try {
 					const text = await excerpt(read, cwd, path, line)
 					return { output: [{ type: 'text', text }] }

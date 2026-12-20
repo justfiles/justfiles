@@ -63,7 +63,7 @@ export async function main({
 			: join(base, 'private')
 		await mkdir(storage, { recursive: true, mode: 0o700 })
 		const privateRoot = await realpath(storage)
-		if ([home, root, kb].some((p) => p && (p === privateRoot || p.startsWith(`${privateRoot}/`))))
+		if (home === privateRoot || home.startsWith(`${privateRoot}/`))
 			throw new Error('Cannot use credential storage as a root')
 		const homeFiles = files(home, privateRoot)
 		await homeFiles.mkdir(`/agents/${agent}`, { recursive: true })

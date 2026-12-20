@@ -34,7 +34,7 @@ export function memoryTools(
 ): KbTool[] {
 	if (!deps.home) return []
 	const home = deps.home.volume
-	const kbs = !!deps.kb || !!deps.bind
+	const anyKb = !!deps.kb || !!deps.bind
 	const locked = deps.withMemoryLock ?? (async <T>(write: () => Promise<T>) => write())
 	const tools: KbTool[] = []
 	function register<P>(
@@ -101,7 +101,7 @@ export function memoryTools(
 			: 'Read a skill by its catalogue path, list or read this task’s daily notes, or browse the KB. Omit path to list the root. With scope daily, query finds the note lines holding every word.',
 		schema(
 			{
-				scope: { type: 'string', enum: ['skill', 'daily', ...(kbs ? ['kb'] : [])] },
+				scope: { type: 'string', enum: ['skill', 'daily', ...(anyKb ? ['kb'] : [])] },
 				path: string,
 				query: string
 			},
@@ -127,7 +127,7 @@ export function memoryTools(
 		}
 	)
 
-	if (kbs)
+	if (anyKb)
 		register<{ path: string; text: string; source: string }>(
 			'recordFact',
 			'Append an established fact or attributed decision and its evidence to a Markdown page in the KB of this request. Use the original wording when promoting a note.',

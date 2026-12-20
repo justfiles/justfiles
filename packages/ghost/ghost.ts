@@ -639,14 +639,14 @@ function toPiTool(tool: Tool | KbTool, inTurn?: InTurn) {
 		parameters: tool.parameters,
 		async execute(params, api, context) {
 			const signal = context.abortSignal ?? new AbortController().signal
-			const run = async (origin: Origin, kb?: MemoryVolume) => {
+			const call = async (origin: Origin, kb?: MemoryVolume) => {
 				const result = await tool.execute(params, { signal, cwd: origin.cwd, origin, kb })
 				const output = [{ type: 'text' as const, text: result.text }]
 				return { output, isError: result.isError ?? false }
 			}
-			if (inTurn) return withTargets(inTurn, api, context, (origin, { kb }) => run(origin, kb))
+			if (inTurn) return withTargets(inTurn, api, context, (origin, { kb }) => call(origin, kb))
 			const { origin } = await api.commit((tx) => turnOf(tx, api.conversationId), context)
-			return run(origin)
+			return call(origin)
 		}
 	})
 }
