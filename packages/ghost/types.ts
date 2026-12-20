@@ -11,15 +11,33 @@ export type MemoryVolume = Pick<
 
 /** Everything the ghost needs, handed in by the shell. */
 export interface GhostDeps {
-	/** Workspace files. Also holds legacy /.ghost when home is omitted. */
-	volume: Volume
+	/**
+	 * Workspace files, with `deny`, `bash` and `kb` the targets of every turn, or with `bind` of
+	 * one whose origin names no workspace. Also holds legacy /.ghost when home is omitted.
+	 */
+	volume?: Volume
+	/**
+	 * Binds each turn whose origin names a workspace to the targets there, in place of `volume`,
+	 * `deny`, `bash` and `kb`, so asks from several roots share one conversation.
+	 */
+	bind?: {
+		/** The Bash every binding gives, which declares the `bash` tool; none without it. */
+		bash?: 'volume' | 'device'
+		/**
+		 * The targets of a turn from `origin`, opened at the turn's first call of a file, Bash,
+		 * KB or `read_source` tool, released once the turn ends, aborted or not, and opened again
+		 * for a turn resumed after a restart. Throws when a target is gone, never standing in
+		 * another: the call fails with the message.
+		 */
+		open(origin: Origin & { workspace: string }): Promise<Binding>
+	}
 	/**
 	 * Fixed for the life of this conversation and its state database. With a `task`, daily notes
 	 * and transcripts stay that task's. Without one, notes go to the agent's journal for this
 	 * shell, beside the shell record, and recent notes come from every shell and task.
 	 */
 	home?: { volume: MemoryVolume; agent: string; task?: string }
-	/** Optional, independent knowledge base for this task. */
+	/** Optional, independent knowledge base, beside `volume`. */
 	kb?: MemoryVolume
 	/** Serialize shared home writes across daemons on this device. */
 	withMemoryLock?: <T>(write: () => Promise<T>) => Promise<T>
@@ -31,13 +49,29 @@ export interface GhostDeps {
 	/** Built by the shell; credentials are the shell's. */
 	models: Models
 	shell: ShellRecord
+	/** Bash beside `volume`. */
 	bash?: Shell & { scope: 'volume' | 'device' }
+	/** Declared for every turn; each call gets its turn's origin. */
 	tools?: Tool[]
 	/** Volume paths excluded from built-in file tools. The host enforces its own shell policy. */
 	deny?: readonly string[]
 	/** The user's home directory on the host's device: a workspace under it reads from `~`. */
 	userHome?: string
 	settings?: GhostSettings
+}
+
+/** What the tools of a turn reach, as `GhostDeps.bind` opens it for the turn's origin. */
+export interface Binding {
+	/** The workspace, rooted at `/`. */
+	volume: Volume
+	/** Volume paths excluded from built-in file tools, as `GhostDeps.deny`. */
+	deny?: readonly string[]
+	/** Runs `bash` in the workspace, in the scope `GhostDeps.bind` names. */
+	bash?: Shell
+	/** The origin's KB; none for an origin without one. */
+	kb?: MemoryVolume
+	/** Frees what `open` took, such as the shell's processes and the workspace's index. */
+	release?(): Promise<void>
 }
 
 /**

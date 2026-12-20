@@ -13,10 +13,12 @@ import {
 	InboxDoc,
 	type InboxState,
 	LiveDoc,
+	type LiveState,
+	type SubmissionId,
+	type ToolExecutionApi,
 	type ToolRegistration,
 	ToolTask
 } from '@earendil-works/pi-durable'
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import {
 	createBashTool,
@@ -24,6 +26,7 @@ import {
 	createReadTool,
 	createWriteTool
 } from '@earendil-works/pi-durable/tools'
+import { type Bound, turnBindings } from './bindings.ts'
 import { tokenCount } from './budget.ts'
 import {
 	armConsolidation,
@@ -32,8 +35,7 @@ import {
 	consolidationTask
 } from './consolidation.ts'
 import { conversation, hasReset, settledRequests } from './conversation.ts'
-import { volumeEnv } from './env.ts'
-import { memoryTools } from './memory-tools.ts'
+import { type KbTool, memoryTools } from './memory-tools.ts'
 import { createMirror, writeShellRecord } from './mirror.ts'
 import { createNotes } from './notes.ts'
 import {
@@ -44,7 +46,7 @@ import {
 	silentRound,
 	staySilent
 } from './observe.ts'
-import { turnOrigin } from './origin.ts'
+import { runOrigin, turnOf } from './origin.ts'
 import { isId, layout } from './paths.ts'
 import {
 	currentGeneration,
@@ -62,6 +64,8 @@ import type {
 	GhostDeps,
 	GhostSettings,
 	GhostStatus,
+	MemoryVolume,
+	Origin,
 	StateDatabase,
 	Tool,
 	TranscriptEvent
@@ -100,6 +104,8 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 				throw new Error(`\`${name}\` is the ghost's own; no shell tool replaces it`)
 			named.add(name)
 		}
+		if (!deps.volume && !deps.bind) throw new Error('a ghost needs a volume or a way to bind one')
+		if (!deps.volume && !deps.home) throw new Error('a ghost without a home keeps it in its volume')
 		const boundary = deps.settings?.dayBoundary
 		if (
 			typeof boundary === 'number' &&
@@ -137,12 +143,12 @@ async function openOn(
 	const { generation, carried } = await currentGeneration(deps.state)
 	const { idsBefore = 0, from } = carried
 	await dropOtherGenerations(deps.state, generation).catch(() => {})
-	const env = volumeEnv(deps.volume, deps.deny, deps.bash)
+	const bindings = turnBindings(deps)
 	const model = deps.settings?.model
 	const timeZone = deps.settings?.timeZone ?? DEFAULT_TIMEZONE
 	const dayBoundary = deps.settings?.dayBoundary ?? DAY_BOUNDARY
 	const paths = layout(deps.home)
-	const volume = deps.home?.volume ?? deps.volume
+	const volume = (deps.home?.volume ?? deps.volume) as MemoryVolume
 	const notes = createNotes({
 		volume,
 		paths,
@@ -183,25 +189,34 @@ async function openOn(
 	const shellTools = deps.tools ?? []
 	const builtIn = <T extends { name: string }>(tools: T[]) =>
 		tools.filter((tool) => !shellTools.some(({ name }) => name === tool.name))
+	/** Run `fn` with where the running turn acts and what its tools reach there. */
+	const inTurn: InTurn = async (api, context, fn) => {
+		const { run, origin } = await api.commit((tx) => turnOf(tx, api.conversationId), context)
+		return bindings.use(run, origin, (bound) => fn(origin, bound))
+	}
+	const bashScope = deps.bind ? deps.bind.bash : deps.bash?.scope
 	const volumeTools = builtIn([
 		createReadTool(),
 		createWriteTool(),
 		createEditTool(),
-		...(deps.bash ? [bashTool(deps.bash.scope)] : [])
+		...(bashScope ? [bashTool(bashScope)] : [])
 	])
-	const ownTools = builtIn([
-		transcriptTool(volume, paths, timeZone),
-		...memoryTools(deps, paths, (text) => notes.append(text, 'remember'))
-	])
+	const kbTools = builtIn(memoryTools(deps, paths, (text) => notes.append(text, 'remember')))
+	const ownTools = builtIn([transcriptTool(volume, paths, timeZone)])
 	const machineTools = shellTools.map((t) => t.name)
-	if (deps.bash?.scope === 'device' && !machineTools.includes('bash')) machineTools.push('bash')
-	const capabilities = [...volumeTools, ...ownTools, ...shellTools].map((tool) => tool.name)
+	if (bashScope === 'device' && !machineTools.includes('bash')) machineTools.push('bash')
+	const capabilities = [...volumeTools, ...kbTools, ...ownTools, ...shellTools].map(
+		(tool) => tool.name
+	)
 	const tools = [
-		...volumeTools.map((tool) => inTurnCwd(tool, env.at)),
-		...[...ownTools, ...shellTools].map(toPiTool),
+		...volumeTools.map((tool) => inTurnEnv(tool, inTurn)),
+		...kbTools.map((tool) => toPiTool(tool, inTurn)),
+		...[...ownTools, ...shellTools].map((tool) => toPiTool(tool)),
 		staySilent,
 		// Its own reader, so a shell tool in place of `read` is no part of an observation.
-		readSource(env.read, async (tx, id) => (await turnOrigin(tx, id)).cwd)
+		readSource((api, context, excerpt) =>
+			withTargets(inTurn, api, context, (origin, { env }) => excerpt(env.read, origin.cwd))
+		)
 	]
 	// Providers serialize tools differently. Count just the declarations, including
 	// shell overrides, without tokenizing their implementations or any results.
@@ -215,10 +230,19 @@ async function openOn(
 	const prompt = ghostSections(
 		{
 			kb: !!deps.kb,
+			// The KB of the turn's origin, which pi names by its inputs.
+			async turnKb(inputs, context) {
+				const read = {
+					submission: (id: SubmissionId) => storage.submission(id, context),
+					entry: async (id: EntryId) => (await storage.entry(id, context))?.entry
+				}
+				const origin = await runOrigin(read, inputs)
+				return deps.bind && origin.workspace !== undefined ? !!origin.kb : !!deps.kb
+			},
 			volume,
 			paths,
 			shell: deps.shell,
-			builtIns: [...volumeTools, ...ownTools]
+			builtIns: [...volumeTools, ...kbTools, ...ownTools]
 				.map((tool) => tool.name)
 				.filter((name) => !machineTools.includes(name)),
 			machineTools,
@@ -370,6 +394,10 @@ async function openOn(
 	await prompt.preview()
 	stream.start(async (call) => {
 		if (call.kind !== 'value') return
+		// A turn's targets go once it ends, whether answered, failed or aborted.
+		const live = call.value.docs['pi.live'] as LiveState | undefined
+		const running = live?.run?.inputs[0]
+		bindings.end(running === undefined ? undefined : String(running))
 		const changes = await transcript.apply(call.value)
 		for (const event of changes) {
 			if (event.type === 'entry' || event.type === 'snapshot') void mirror.sync()
@@ -525,7 +553,7 @@ async function openOn(
 			await harness.close(context)
 			await mirror.stop()
 			await recording
-			await env.close()
+			await bindings.close()
 			if (saved)
 				await useGeneration(deps.state, generation + 1, saved.carried, saved.requests)
 					.then(() => dropOtherGenerations(deps.state, generation + 1))
@@ -559,28 +587,66 @@ function compactionPolicy(setting: GhostSettings['compaction']) {
 	return typeof setting === 'object' ? setting : {}
 }
 
-/** A pi tool given the Volume as its environment, at the cwd of the turn it serves. */
-function inTurnCwd<T extends ToolRegistration>(tool: T, env: (cwd: string) => ExecutionEnv): T {
-	return {
-		...tool,
-		async execute(args, api, context) {
-			const { cwd } = await api.commit((tx) => turnOrigin(tx, api.conversationId), context)
-			return tool.execute(args, { ...api, env: env(cwd) }, context)
-		}
+/** Runs a function with the running turn's origin and targets, as `openOn`'s `inTurn` does. */
+type InTurn = <T>(
+	api: Pick<ToolExecutionApi, 'commit' | 'conversationId'>,
+	context: Context,
+	fn: (origin: Origin, bound: Bound) => Promise<T>
+) => Promise<T>
+
+/**
+ * `fn` with the running turn's origin and targets, through `inTurn`; a target that cannot be
+ * opened, such as a workspace that is gone, is the call's error result.
+ */
+async function withTargets<T>(
+	inTurn: InTurn,
+	api: Parameters<InTurn>[0],
+	context: Context,
+	fn: (origin: Origin, bound: Bound) => Promise<T>
+): Promise<T | { output: { type: 'text'; text: string }[]; isError: true }> {
+	let opened = false
+	try {
+		return await inTurn(api, context, (origin, bound) => {
+			opened = true
+			return fn(origin, bound)
+		})
+	} catch (error) {
+		if (opened) throw error
+		const text = error instanceof Error ? error.message : String(error)
+		return { output: [{ type: 'text', text }], isError: true }
 	}
 }
 
-/** A ghost `Tool` as a pi tool. Not replay-safe: a call cut off by a restart reports so. */
-function toPiTool(tool: Tool) {
+/** A pi tool given its turn's workspace as its environment, at the turn's cwd. */
+function inTurnEnv<T extends ToolRegistration>(tool: T, inTurn: InTurn): T {
+	return {
+		...tool,
+		execute: (args, api, context) =>
+			withTargets(inTurn, api, context, (origin, { env }) =>
+				tool.execute(args, { ...api, env: env.at(origin.cwd) }, context)
+			)
+	}
+}
+
+/**
+ * A ghost `Tool` as a pi tool; with `inTurn`, given its turn's KB. Not replay-safe: a call cut
+ * off by a restart reports so.
+ */
+function toPiTool(tool: Tool | KbTool, inTurn?: InTurn) {
 	return defineTool({
 		name: tool.name,
 		description: tool.description,
 		parameters: tool.parameters,
 		async execute(params, api, context) {
 			const signal = context.abortSignal ?? new AbortController().signal
-			const origin = await api.commit((tx) => turnOrigin(tx, api.conversationId), context)
-			const result = await tool.execute(params, { signal, cwd: origin.cwd, origin })
-			return { output: [{ type: 'text', text: result.text }], isError: result.isError ?? false }
+			const run = async (origin: Origin, kb?: MemoryVolume) => {
+				const result = await tool.execute(params, { signal, cwd: origin.cwd, origin, kb })
+				const output = [{ type: 'text' as const, text: result.text }]
+				return { output, isError: result.isError ?? false }
+			}
+			if (inTurn) return withTargets(inTurn, api, context, (origin, { kb }) => run(origin, kb))
+			const { origin } = await api.commit((tx) => turnOf(tx, api.conversationId), context)
+			return run(origin)
 		}
 	})
 }
