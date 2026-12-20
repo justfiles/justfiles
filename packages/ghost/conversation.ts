@@ -111,7 +111,8 @@ export async function conversation(
 		if (busy && kind === OBSERVE) return
 		if (known !== undefined && known !== kind) throw named(id, kind)
 		// An input withdrawn from the queue leaves no origin to hold a retry to; it waits for nothing new.
-		if (known !== undefined && from && !sameBinding(from, origin)) throw moved(id, from)
+		if (known !== undefined && from !== undefined && !sameBinding(from, origin))
+			throw moved(id, from)
 		if (!known && kind === ASK && draft.whenBusy !== 'steer') {
 			const withdrawn = await afterSteersElsewhere(origin)
 			if (withdrawn) return { outcome: Promise.resolve<Outcome>({ id, ...withdrawn }) }

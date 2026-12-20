@@ -145,16 +145,21 @@ export async function steerElsewhere(
 	)?.id
 }
 
-/** Where the input `record` was submitted from, queued or placed. */
+/**
+ * Where the input `record` was submitted from, queued or placed: the Volume's root for one sent
+ * without an origin. Undefined when that is lost, as for an input withdrawn from the queue.
+ */
 export async function submittedOrigin(
 	tx: Tx,
 	conversationId: ConversationId,
 	record: SubmissionRecord
 ): Promise<Origin | undefined> {
 	if (record.type !== 'input') return undefined
-	if (record.entry !== undefined) return originOf((await tx.entry(record.entry))?.data)
+	if (record.entry !== undefined)
+		return originOf((await tx.entry(record.entry))?.data) ?? { cwd: '/' }
 	const queued = (await tx.doc(InboxDoc, conversationId)).items.find(
 		(item) => item.id === record.id
 	)
-	return queued?.mode === 'write' ? undefined : originOf(queued?.entry?.data)
+	if (queued === undefined || queued.mode === 'write') return undefined
+	return originOf(queued.entry?.data) ?? { cwd: '/' }
 }

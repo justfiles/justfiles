@@ -440,6 +440,26 @@ describe('origins', () => {
 		expect(snapshotOf(second).transcript.entries).toEqual([])
 	})
 
+	it('holds a retry of an ask sent without an origin to the root, also after a move', async () => {
+		const path = stateFile()
+		faux.setResponses([fauxAssistantMessage('Once.'), fauxAssistantMessage('noted')])
+		const first = await openBounded(await openNodeSqliteState(path), volume(memStore()), 0)
+		await first.ask('Build it.', { id: 'r' })
+		await expect(first.ask('Build it.', { id: 'r', origin: { cwd: '/other' } })).rejects.toThrow(
+			/a retry keeps its origin/
+		)
+		await first.newSession()
+		await first.close()
+
+		const second = await ghostOn(path)
+		await expect(second.ask('Build it.', { id: 'r', origin: { cwd: '/other' } })).rejects.toThrow(
+			/a retry keeps its origin/
+		)
+		expect(await second.ask('Build it.', { id: 'r', origin: { cwd: '/' } })).toMatchObject({
+			text: 'Once.'
+		})
+	})
+
 	it('refuses an invalid origin before admitting anything', async () => {
 		const ghost = await ghostOn(':memory:')
 		const invalid: Origin[] = [
