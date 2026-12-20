@@ -18,7 +18,7 @@ import { files } from './files.ts'
 import { lock } from './lock.ts'
 import { socketPath } from './paths.ts'
 import { createQuick } from './quick.ts'
-import type { Selection } from './selection.ts'
+import type { Conversation } from './selection.ts'
 import { readSettings, volumeRoot } from './settings.ts'
 import { loadCustomTools, withCustomTools } from './tools/custom.ts'
 import { emacsTool } from './tools/emacs.ts'
@@ -33,7 +33,7 @@ registerBunOAuthFlows()
  * whatever workspace and KB each request comes from. Returns at once when another daemon holds
  * the lock.
  */
-export async function main({ base, home, agent, runtime: dir }: Selection): Promise<void> {
+export async function main({ base, home, agent, runtime: dir }: Conversation): Promise<void> {
 	// The client that started the daemon chose a workspace and KB for its own requests. Each
 	// request carries its own, so neither may reach a process a later turn's tools start.
 	for (const name of ['GHOST_WORKSPACE', 'GHOST_KB', 'GHOST_KB_ID']) delete process.env[name]

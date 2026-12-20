@@ -9,7 +9,7 @@ import { withHtml } from './html.ts'
 import { main } from './main.ts'
 import { rulesFile, volumeCwd } from './paths.ts'
 import { OBSERVATION_LIMIT, type Origin, type Reply, THINKING_LEVELS } from './protocol.ts'
-import { requestOrigin, selection } from './selection.ts'
+import { conversation, requestOrigin, selection } from './selection.ts'
 
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
@@ -56,6 +56,11 @@ async function run(argv: string[]): Promise<number> {
 		allowPositionals: true,
 		options: OPTIONS
 	})
+	// The daemon serves every workspace and KB; a stale default of either must not stop it.
+	if (command === 'serve') {
+		await main(conversation(values))
+		return 0
+	}
 	const selected = selection(values)
 	const { runtime: dir, home, agent, root } = selected
 	// Keep serve on the same conversation when the client supplied flags.
@@ -258,9 +263,6 @@ async function run(argv: string[]): Promise<number> {
 			console.log(await agentName(files(home), agent))
 			return 0
 		}
-		case 'serve':
-			await main(selected)
-			return 0
 	}
 	console.error(USAGE)
 	return 2

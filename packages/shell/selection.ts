@@ -22,21 +22,34 @@ function directory(path: string) {
 }
 
 /**
- * Every CLI command, including watch and serve, makes the same selection. The home and agent
- * select the conversation: its daemon, lock, socket and database in `runtime`. The workspace
- * and KB say where a request acts, its origin, and select nothing. Device configuration stays
- * shared.
+ * The conversation every command of one home and agent addresses: its daemon, lock, socket and
+ * database in `runtime`. The daemon resolves only this, never a workspace or KB.
+ */
+export function conversation(
+	options: Pick<Options, 'agent'> = {},
+	env: NodeJS.ProcessEnv = process.env,
+	base = shellDir()
+) {
+	const home = canonical(expand(env.GHOST_HOME || '~/.ghost'))
+	const settings = readSettings(home)
+	const agent = options.agent ?? env.GHOST_AGENT ?? settings.agent ?? 'main'
+	if (!/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(agent)) throw new Error('Invalid agent id')
+	// Older versions hashed a third part, a daemon per workspace and KB: none of their databases opens.
+	const runtime = join(base, hash(home, agent))
+	return { base, home, agent, runtime, settings }
+}
+export type Conversation = Omit<ReturnType<typeof conversation>, 'settings'>
+
+/**
+ * Every client command makes the same selection: the conversation, and the workspace and KB a
+ * request from here acts in, its origin, which select nothing. Device configuration stays shared.
  */
 export function selection(
 	options: Options = {},
 	env: NodeJS.ProcessEnv = process.env,
 	base = shellDir()
 ) {
-	const dir = expand(env.GHOST_HOME || '~/.ghost')
-	const home = canonical(dir)
-	const settings = readSettings(home)
-	const agent = options.agent ?? env.GHOST_AGENT ?? settings.agent ?? 'main'
-	if (!/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(agent)) throw new Error('Invalid agent id')
+	const { settings, ...selected } = conversation(options, env, base)
 	const root = directory(options.workspace ?? env.GHOST_WORKSPACE ?? process.cwd())
 	const defaults = Object.entries(settings.workspaces ?? {}).find(
 		([path]) => canonical(expand(path)) === root
@@ -48,9 +61,7 @@ export function selection(
 			: undefined
 	const kb = key && key !== '-' ? directory(named ?? key) : undefined
 	const kbName = named ? key : options.kb === undefined && kb ? env.GHOST_KB_ID : undefined
-	// Older versions hashed a third part, a daemon per workspace and KB: none of their databases opens.
-	const runtime = join(base, hash(home, agent))
-	return { base, home, agent, root, kb, kbName, runtime }
+	return { ...selected, root, kb, kbName }
 }
 export type Selection = ReturnType<typeof selection>
 

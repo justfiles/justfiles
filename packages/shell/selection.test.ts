@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { files } from './files.ts'
-import { requestOrigin, selection } from './selection.ts'
+import { conversation, requestOrigin, selection } from './selection.ts'
 
 let dir: string
 beforeEach(async () => {
@@ -43,6 +43,14 @@ it('pins every command of one home and agent to one conversation, wherever it ac
 	).toBe(3)
 	expect(() => selection({ agent: '../oops' }, env)).toThrow()
 	expect(() => selection({ kb: join(dir, 'missing') }, env)).toThrow()
+	// The daemon resolves no workspace or KB, so a stale one cannot keep it from starting.
+	const stale = { ...env, GHOST_WORKSPACE: join(dir, 'gone'), GHOST_KB: join(dir, 'missing') }
+	expect(() => selection({}, stale)).toThrow()
+	expect(conversation({}, stale)).toMatchObject({
+		home: dir,
+		agent: 'ada',
+		runtime: active.runtime
+	})
 })
 
 it('keeps KB access inside its root without indexing the tree', async () => {
