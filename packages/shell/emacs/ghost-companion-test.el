@@ -29,6 +29,18 @@
 (defvar ghost-companion-test--builds nil
   "The buffers of the builds the test started.")
 
+(defvar ghost-companion-test--in nil
+  "How an entry's header names the test's project, after \" in \".")
+
+(defun ghost-companion-test--key (&optional dir)
+  "The key of the origin of DIR, the test's project by default."
+  (ghost-companion--key
+   (ghost-companion--origin (or dir (alist-get 'root (ghost-companion--selection))))))
+
+(defun ghost-companion-test--position (&optional dir)
+  "The last sequence number delivered, or never to send, at DIR's origin."
+  (ghost-companion--sent ghost-companion--session (ghost-companion-test--key dir)))
+
 (defconst ghost-companion-test--silent
   "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"silent\"}")
 
@@ -53,6 +65,7 @@ GHOST_TEST_STDERR, and exits with GHOST_TEST_EXIT.  `watch' sleeps."
               "echo \"$*\" >> \"$dir/observe.calls\"\n"
               "pwd -P > \"$dir/observe.cwd\"\n"
               "env | grep '^GHOST_AGENT=' > \"$dir/observe.env\"\n"
+              "printf '%s %s\\n' \"$GHOST_WORKSPACE\" \"$GHOST_KB\" > \"$dir/observe.origin\"\n"
               "cat > \"$dir/observe.in\"\n"
               "if [ -n \"$GHOST_TEST_WAIT\" ]; then\n"
               "  while [ ! -e \"$GHOST_TEST_WAIT\" ]; do sleep 0.05; done\n"
@@ -89,6 +102,7 @@ directory.  Its clock is fake: `ghost-companion-test--at' moves it."
           (ghost-companion-test--input -1000)
           (ghost-companion-test--timers nil)
           (ghost-companion-test--builds nil)
+          (ghost-companion-test--in (abbreviate-file-name (directory-file-name root)))
           (run-at-time (symbol-function 'run-at-time))
           (cancel-timer (symbol-function 'cancel-timer))
           (source (find-file-noselect (expand-file-name "count.c" root))))
@@ -100,14 +114,19 @@ directory.  Its clock is fake: `ghost-companion-test--at' moves it."
                        (when format
                          (push (apply #'format-message format args)
                                ghost-companion-test--messages))))
-                    ((symbol-function 'project-current) #'ignore)
+                    ((symbol-function 'project-current)
+                     (lambda (&rest _)
+                       (when (file-in-directory-p default-directory root)
+                         (cons 'transient root))))
                     ((symbol-function 'process-lines)
                      (lambda (_program command)
                        (if (equal command "name")
                            '("ghost")
                          (should (equal command "context"))
                          (list (json-encode
-                              `((runtime . ,(concat "/run/" (getenv "GHOST_AGENT")))
+                              ;; One conversation for each home and agent.
+                              `((runtime . ,(concat "/run/" (md5 (getenv "GHOST_HOME"))
+                                                    "/" (getenv "GHOST_AGENT")))
                                 (agent . ,(getenv "GHOST_AGENT"))
                                 (root . ,(getenv "GHOST_WORKSPACE"))
                                 (home . ,(getenv "GHOST_HOME"))))))))
@@ -259,8 +278,8 @@ for it."
 (defun ghost-companion-test--change (time file diff &optional unsaved)
   "The `change' entry written at TIME for FILE, at the root, with DIFF.
 UNSAVED when it says the buffer had changes not yet saved."
-  (format "[%s] change /\n%s%s:\n\n```diff\n%s```\n"
-          (ghost-companion-test--ts time) file
+  (format "[%s] change / in %s\n%s%s:\n\n```diff\n%s```\n"
+          (ghost-companion-test--ts time) ghost-companion-test--in file
           (if unsaved " (includes changes not yet saved)" "")
           diff))
 
@@ -325,34 +344,18 @@ UNSAVED when it says the buffer had changes not yet saved."
     (should-not ghost-companion-mode)
     (should-not ghost-companion--session)))
 
-(ert-deftest ghost-companion-test-looks-only-at-files-of-the-project ()
+(ert-deftest ghost-companion-test-looks-only-at-local-files-of-the-conversation ()
   (ghost-companion-test--with
-    (let ((outside (make-temp-file "ghost-outside" nil ".c")))
+    (with-temp-buffer
+      (should-error (ghost-companion-look) :type 'user-error))
+    (with-current-buffer (ghost--buffer)
+      (should-error (ghost-companion-look) :type 'user-error))
+    ;; A remote file is skipped, and the companion stays.
+    (with-temp-buffer
+      (setq buffer-file-name "/ssh:example:/src/lib.c")
       (unwind-protect
-          (progn
-            (with-temp-buffer
-              (should-error (ghost-companion-look) :type 'user-error))
-            (with-current-buffer (find-file-noselect outside)
-              (unwind-protect
-                  (should-error (ghost-companion-look) :type 'user-error)
-                (kill-buffer)))
-            (with-current-buffer (ghost--buffer)
-              (should-error (ghost-companion-look) :type 'user-error))
-            ;; A file of a project nested in it belongs to another workspace.
-            (let ((nested (expand-file-name "vendor/" root)))
-              (make-directory nested)
-              (cl-letf (((symbol-function 'project-current)
-                         (lambda (&rest _)
-                           (when (file-in-directory-p default-directory nested)
-                             (cons 'transient nested)))))
-                (with-current-buffer (find-file-noselect (expand-file-name "lib.c" nested))
-                  (unwind-protect
-                      (progn
-                        (should-error (ghost-companion-look) :type 'user-error)
-                        ;; And again: finding where it belongs selected nothing.
-                        (should-error (ghost-companion-look) :type 'user-error))
-                    (kill-buffer))))))
-        (delete-file outside)))
+          (should-error (ghost-companion-look) :type 'user-error)
+        (setq buffer-file-name nil)))
     ;; An agent set for this buffer since: `ghost-ask' would go elsewhere.
     (with-current-buffer source
       (setq-local ghost-agent "bob")
@@ -382,8 +385,8 @@ UNSAVED when it says the buffer had changes not yet saved."
                                 "+  n++;\n line 30\n line 31\n line 32\n")
                         t)
                        "\n"
-                       (format "[%s] look /\n"
-                               (ghost-companion-test--ts ghost-companion-test--now))
+                       (format "[%s] look / in %s\n"
+                               (ghost-companion-test--ts ghost-companion-test--now) ghost-companion-test--in)
                        "The user invited a look in Emacs.  "
                        "From Emacs: /count.c, line 30 (unsaved changes)\n\n"
                        "The excerpt is the buffer's text, with changes not yet saved.\n\n"
@@ -445,7 +448,7 @@ UNSAVED when it says the buffer had changes not yet saved."
                    "```\n\n[Omitted: the rest of the region, after line 254.]\n" batch))
           ;; As is the diff of what was typed, which comes before the look.
           (should (string-match-p
-                   "\n\\[Omitted: [0-9]+ more characters\\.\\]\n```\n\n\\[[0-9:]+\\] look /\n"
+                   "\n\\[Omitted: [0-9]+ more characters\\.\\]\n```\n\n\\[[0-9:]+\\] look / in [^\n]*\n"
                    batch))
           (should (< (length batch)
                      (+ ghost-companion--limit ghost-companion--diff-limit 800))))))))
@@ -663,7 +666,7 @@ UNSAVED when it says the buffer had changes not yet saved."
     (should (string-prefix-p "●" (ghost--companion-indicator)))
     (cl-letf (((symbol-function 'ghost--visible-p) (lambda () t))
               ((symbol-function 'ghost--ensure-watch) (lambda () (error "No watch"))))
-      (should-error (ghost--activate (cons '(agent . "bob") ghost--selection))))
+      (should-error (ghost--activate (cons '(runtime . "/run/bob") ghost--selection))))
     (should-not ghost-companion-mode)
     (should (string-empty-p (ghost--companion-indicator)))
     (with-current-buffer source
@@ -688,8 +691,8 @@ UNSAVED when it says the buffer had changes not yet saved."
       (should-not ghost-companion--process)
       (let ((batch (ghost-companion-test--deliver 5 :reply ghost-companion-test--silent)))
         (should (equal batch
-                       (concat (format "[%s] command /\n$ make\ncc count.c\n\n"
-                                       (ghost-companion-test--ts 0))
+                       (concat (format "[%s] command / in %s\n$ make\ncc count.c\n\n"
+                                       (ghost-companion-test--ts 0) ghost-companion-test--in)
                                ;; What was typed is written as the batch is made.
                                (ghost-companion-test--change
                                 5 "/count.c" (ghost-companion-test--line1 "" "ab") t)))))
@@ -711,8 +714,8 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-test--at 14.5)
       (should-not ghost-companion--process)
       (let ((batch (ghost-companion-test--deliver 15 :reply ghost-companion-test--silent)))
-        (should (string-prefix-p (format "[%s] command /\n$ make two\n"
-                                         (ghost-companion-test--ts 7))
+        (should (string-prefix-p (format "[%s] command / in %s\n$ make two\n"
+                                         (ghost-companion-test--ts 7) ghost-companion-test--in)
                                  batch)))
       ;; Last look at 15 s is older than 10 s by 30 s: asking entry at 30 s
       ;; and typing until 32 s goes at 35 s.
@@ -722,8 +725,8 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-test--at 34.5)
       (should-not ghost-companion--process)
       (let ((batch (ghost-companion-test--deliver 35 :reply ghost-companion-test--silent)))
-        (should (string-prefix-p (format "[%s] command /\n$ make three\n"
-                                         (ghost-companion-test--ts 30))
+        (should (string-prefix-p (format "[%s] command / in %s\n$ make three\n"
+                                         (ghost-companion-test--ts 30) ghost-companion-test--in)
                                  batch)))
       ;; The log's own quiet clock: asking entry at 50 s, non-asking entry
       ;; at 52 s, no Emacs input -> goes at 55 s with both entries.
@@ -810,8 +813,8 @@ UNSAVED when it says the buffer had changes not yet saved."
                          (concat (ghost-companion-test--change
                                   4 "/count.c" (ghost-companion-test--line1 "one " "one two ") t)
                                  "\n"
-                                 (format "[%s] command /\nsecond\n\n"
-                                         (ghost-companion-test--ts 4))
+                                 (format "[%s] command / in %s\nsecond\n\n"
+                                         (ghost-companion-test--ts 4) ghost-companion-test--in)
                                  (ghost-companion-test--change
                                   20 "/count.c"
                                   (ghost-companion-test--line1 "one two " "one two three ") t)))))))))
@@ -825,7 +828,7 @@ UNSAVED when it says the buffer had changes not yet saved."
       (should (string-search "first" (ghost-companion-test--deliver
                                       3 :reply ghost-companion-test--busy :exit "3")))
       (should-not ghost-companion-test--messages)
-      (should (= (ghost-session-position ghost-companion--session) 0))
+      (should (= (ghost-companion-test--position) 0))
       (ghost-companion-test--at 8)
       (ghost-companion-log 'command root "second" t)
       ;; Waits for the 10 s interval from the 3 s send (13 s).
@@ -845,11 +848,11 @@ UNSAVED when it says the buffer had changes not yet saved."
                        (concat (ghost-companion-test--change
                                 0 "/count.c" (ghost-companion-test--line1 "" "one ") t)
                                "\n"
-                               (format "[%s] command /\nfirst\n\n"
-                                       (ghost-companion-test--ts 0))
-                               (format "[%s] command /\nsecond\n"
-                                       (ghost-companion-test--ts 8))))))
-      (should (= (ghost-session-position ghost-companion--session) 3))
+                               (format "[%s] command / in %s\nfirst\n\n"
+                                       (ghost-companion-test--ts 0) ghost-companion-test--in)
+                               (format "[%s] command / in %s\nsecond\n"
+                                       (ghost-companion-test--ts 8) ghost-companion-test--in)))))
+      (should (= (ghost-companion-test--position) 3))
       (should (= (length (split-string (ghost-companion-test--file bin "observe.calls") "\n" t))
                  2)))))
 
@@ -899,7 +902,7 @@ UNSAVED when it says the buffer had changes not yet saved."
                      '("ghost: the look failed: lost the connection to the daemon")))
       (should-not ghost-companion--again)
       (should-not ghost-companion-test--timers)
-      (should (= (ghost-session-position ghost-companion--session) 2))
+      (should (= (ghost-companion-test--position) 2))
       (should (= (length (funcall calls)) 5))
       (should (equal (nth 3 (funcall calls)) (nth 4 (funcall calls))))
       ;; The next asking entry carries the failed one along with it.
@@ -920,15 +923,20 @@ UNSAVED when it says the buffer had changes not yet saved."
 	  (outside (make-temp-file "ghost-outside" nil ".c")))
       (unwind-protect
           (with-current-buffer source
-            ;; A file outside the project is not followed, nor is one that
-            ;; `ghost-ask' answers in another conversation.
-            (dolist (file (list outside (expand-file-name "sub/lib.c" root)))
-              (with-current-buffer (find-file-noselect file)
-                (unwind-protect
-                    (progn (insert "int x;\n")
-			   (should-not (ghost-companion--entry)))
-                  (set-buffer-modified-p nil)
-                  (kill-buffer))))
+            ;; A remote file is not followed, nor is one that `ghost-ask'
+            ;; answers in another conversation, as of an agent of its own.
+            (with-temp-buffer
+              (setq buffer-file-name "/ssh:example:/src/lib.c")
+              (insert "int x;\n")
+              (should-not (ghost-companion--entry))
+              (setq buffer-file-name nil))
+            (with-current-buffer (find-file-noselect (expand-file-name "sub/lib.c" root))
+              (setq-local ghost-agent "bob")
+              (unwind-protect
+                  (progn (insert "int x;\n")
+                         (should-not (ghost-companion--entry)))
+                (set-buffer-modified-p nil)
+                (kill-buffer)))
             ;; Nothing is written as you type.
             (ghost-companion-test--type 0 "one ")
             (with-current-buffer other (insert "int main(void) {}\n"))
@@ -943,8 +951,8 @@ UNSAVED when it says the buffer had changes not yet saved."
                                    (ghost-companion-test--change
                                     0 "/wc.c" "@@ -0,0 +1 @@\n+int main(void) {}\n" t)
                                    "\n"
-                                   (format "[%s] command /\n$ make\n"
-                                           (ghost-companion-test--ts 0)))))
+                                   (format "[%s] command / in %s\n$ make\n"
+                                           (ghost-companion-test--ts 0) ghost-companion-test--in))))
             (should-not (gethash (buffer-file-name opened)
                                  (ghost-session-files ghost-companion--session)))
             ;; What was written is the baseline; a save changes nothing.
@@ -958,8 +966,8 @@ UNSAVED when it says the buffer had changes not yet saved."
                                       20 "/count.c"
                                       (ghost-companion-test--line1 "one " "one two ") t)
                                      "\n"
-                                     (format "[%s] command /\n$ make two\n"
-                                             (ghost-companion-test--ts 20)))))
+                                     (format "[%s] command / in %s\n$ make two\n"
+                                             (ghost-companion-test--ts 20) ghost-companion-test--in))))
               ;; Turned away or failed, the entries go again as written.
               (should (equal (ghost-companion-test--deliver
                               33 :reply "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"failed\",\"failure\":{\"kind\":\"quota\",\"message\":\"out\"}}"
@@ -981,16 +989,16 @@ UNSAVED when it says the buffer had changes not yet saved."
                                       100 "/count.c"
                                       "@@ -58,3 +58,4 @@\n line 58\n line 59\n line 60\n+end\n" t)
                                      "\n"
-                                     (format "[%s] command /\n$ make three\n"
-                                             (ghost-companion-test--ts 100))))))
+                                     (format "[%s] command / in %s\n$ make three\n"
+                                             (ghost-companion-test--ts 100) ghost-companion-test--in)))))
             ;; An edit taken back writes nothing.
             (ghost-companion-test--type 120 "three ")
             (ghost-companion-test--at 121)
             (delete-char -6)
             (ghost-companion-log 'command root "$ make clean" t)
             (should (equal (ghost-companion-test--batch 124)
-                           (format "[%s] command /\n$ make clean\n"
-                                   (ghost-companion-test--ts 121)))))
+                           (format "[%s] command / in %s\n$ make clean\n"
+                                   (ghost-companion-test--ts 121) ghost-companion-test--in))))
         (with-current-buffer other (set-buffer-modified-p nil))
         (kill-buffer other)
         (kill-buffer opened)
@@ -1007,7 +1015,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         (ghost-companion-log 'command root "$ make" t))
       (let ((batch (ghost-companion-test--batch 3)))
         (should (string-prefix-p
-                 (concat (format "[%s] change /\n" (ghost-companion-test--ts 0))
+                 (concat (format "[%s] change / in %s\n" (ghost-companion-test--ts 0) ghost-companion-test--in)
                          "/count.c (includes changes not yet saved).  No diff, as `diff' "
                          "did not run: the text around the latest change.\n\n"
                          "From /count.c, lines 10-50:\n\n```c\nline 10\n")
@@ -1026,7 +1034,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         (ghost-companion-log 'command root "$ make" t)
 	(let ((batch (ghost-companion-test--batch 103)))
           (should (string-prefix-p
-                   (concat (format "[%s] change /\n" (ghost-companion-test--ts 100))
+                   (concat (format "[%s] change / in %s\n" (ghost-companion-test--ts 100) ghost-companion-test--in)
                            "/count.c (includes changes not yet saved).  No diff, as no "
                            "copy of its text is kept: the text around the latest "
                            "change.\n\nFrom /count.c, lines 10-50:\n\n```c\nline 10\n")
@@ -1072,11 +1080,11 @@ UNSAVED when it says the buffer had changes not yet saved."
               ;; other leads into a project nested in it: nothing is told
               ;; of it.
               (should (equal (ghost-companion-test--batch 3)
-                             (concat (format "[%s] change /src\n" (ghost-companion-test--ts 0))
+                             (concat (format "[%s] change /src in %s\n" (ghost-companion-test--ts 0) ghost-companion-test--in)
                                      "/src/lib.c (includes changes not yet saved):\n\n"
                                      "```diff\n@@ -1 +1,2 @@\n+int x;\n int y;\n```\n\n"
-                                     (format "[%s] command /\n$ make\n"
-                                             (ghost-companion-test--ts 0))))))
+                                     (format "[%s] command / in %s\n$ make\n"
+                                             (ghost-companion-test--ts 0) ghost-companion-test--in)))))
           (dolist (buffer (list inside apart))
             (when buffer
               (with-current-buffer buffer (set-buffer-modified-p nil))
@@ -1142,15 +1150,15 @@ UNSAVED when it says the buffer had changes not yet saved."
                                      (ghost-companion-test--change
                                       2 "/wc.c" "@@ -0,0 +1 @@\n+int n;\n")
                                      "\n"
-                                     (format "[%s] command /\n$ make\n"
-                                             (ghost-companion-test--ts 2)))))
+                                     (format "[%s] command / in %s\n$ make\n"
+                                             (ghost-companion-test--ts 2) ghost-companion-test--in))))
               (should-not (string-search "secret" batch)))
             ;; Written, they have nothing more to say.
             (ghost-companion-test--at 20)
             (ghost-companion-log 'command root "$ make again" t)
 	    (should (equal (ghost-companion-test--batch 23)
-                           (format "[%s] command /\n$ make again\n"
-                                   (ghost-companion-test--ts 20))))
+                           (format "[%s] command / in %s\n$ make again\n"
+                                   (ghost-companion-test--ts 20) ghost-companion-test--in)))
             ;; A buffer `ghost-ask' now answers elsewhere is no longer
             ;; followed.  That is seen while it has no change to tell, so
             ;; what is typed there, saved and closed is not read back.
@@ -1158,9 +1166,8 @@ UNSAVED when it says the buffer had changes not yet saved."
               (setq-local ghost-agent "bob")
               (ghost-companion-test--at 40)
               (ghost-companion-log 'note root "elsewhere")
-              (should (eq (gethash (buffer-file-name)
-                                   (ghost-session-files ghost-companion--session))
-                          'other))
+              (should-not (gethash (buffer-file-name)
+                                   (ghost-session-files ghost-companion--session)))
               (ghost-companion-test--type 41 "int m;\n")
               (save-buffer 0)
               (kill-buffer))
@@ -1207,8 +1214,8 @@ UNSAVED when it says the buffer had changes not yet saved."
             (make-symbolic-link outside file)
             (ghost-companion-log 'command root "$ make" t)
 	    (should (equal (ghost-companion-test--batch 3)
-                           (format "[%s] command /\n$ make\n"
-                                   (ghost-companion-test--ts 0)))))
+                           (format "[%s] command / in %s\n$ make\n"
+                                   (ghost-companion-test--ts 0) ghost-companion-test--in))))
         (delete-file outside)))))
 
 (ert-deftest ghost-companion-test-reads-back-a-closed-file-too-long-for-a-copy ()
@@ -1223,7 +1230,7 @@ UNSAVED when it says the buffer had changes not yet saved."
       ;; Told once as it was saved, not repeated after.
       (ghost-companion-log 'command root "$ make" t)
       (should (string-prefix-p
-               (concat (format "[%s] change /\n" (ghost-companion-test--ts 0))
+               (concat (format "[%s] change / in %s\n" (ghost-companion-test--ts 0) ghost-companion-test--in)
                        (format excerpt ""))
 	       (ghost-companion-test--batch 3)))
       (with-current-buffer source
@@ -1366,7 +1373,7 @@ UNSAVED when it says the buffer had changes not yet saved."
     (let ((ghost-companion--batch-limit 120))
       (should (string-suffix-p " more than one observation holds.]\n"
 			       (ghost-companion-test--batch 3))))
-    (should (= (ghost-session-position ghost-companion--session) 1))))
+    (should (= (ghost-companion-test--position) 1))))
 
 (ert-deftest ghost-companion-test-reads-no-file-that-leads-out-of-the-project ()
   (ghost-companion-test--with
@@ -1384,9 +1391,12 @@ UNSAVED when it says the buffer had changes not yet saved."
             (ghost-companion-test--at 20)
             (ghost-companion-log 'command root "$ make" t)
 	    (should (equal (ghost-companion-test--batch 23)
-                           (format "[%s] command /\n$ make\n"
-                                   (ghost-companion-test--ts 20))))
-	    (should (eq (gethash file (ghost-session-files ghost-companion--session)) 'other))
+                           (format "[%s] command / in %s\n$ make\n"
+                                   (ghost-companion-test--ts 20) ghost-companion-test--in)))
+	    ;; Its baseline is gone, to start again at the next edit, where it leads.
+	    (should-not (gethash file (ghost-session-files ghost-companion--session)))
+	    (should-not (cl-some (lambda (entry) (string-search "secret" (ghost-log-entry-text entry)))
+				 (ghost-session-log ghost-companion--session)))
             (kill-buffer))
         (delete-file outside)))))
 
@@ -1462,7 +1472,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         (delete-region (point-min) (point))
         (ghost-companion-log 'command root "$ make" t)
         (should (equal (ghost-companion-test--batch 3)
-                       (format "[%s] command /\n$ make\n" (ghost-companion-test--ts 0))))
+                       (format "[%s] command / in %s\n$ make\n" (ghost-companion-test--ts 0) ghost-companion-test--in)))
         ;; Closed without another save, the file is as it was saved.
         (set-buffer-modified-p nil)
         (kill-buffer))
@@ -1500,18 +1510,24 @@ UNSAVED when it says the buffer had changes not yet saved."
           (outside (make-temp-file "ghost-outside" t)))
       (make-directory sub)
       (unwind-protect
-          (cl-letf (((symbol-function 'project-current)
-                     (lambda (&rest _) (cons 'transient root))))
+          (progn
             (ghost-companion-log 'command root "$ make" t)
             (ghost-companion-log 'command sub "$ ls" t)
             ;; A link in its place: what is reported there is from outside.
             (delete-directory sub)
             (make-symbolic-link outside sub)
             (ghost-companion-log 'command sub "$ cat secret" t)
+            ;; What `sub' held before is not sent from where it leads now.
 	    (should (equal (ghost-companion-test--batch 3)
-                           (format "[%s] command /\n$ make\n"
-                                   (ghost-companion-test--ts 0))))
-            (ghost-companion-log 'command sub "$ cat secret" t)
+                           (format "[%s] command / in %s\n$ make\n"
+                                   (ghost-companion-test--ts 0) ghost-companion-test--in)))
+            ;; What happened there since is of its own origin, never this one.
+            (let ((batch (ghost-companion-test--batch 13)))
+              (should (string-search (format "$ cat secret") batch))
+              (should (string-search (concat " in " (abbreviate-file-name (file-truename outside)))
+                                     batch))
+              (should-not (string-search "$ ls" batch))
+              (should-not (string-search "$ make" batch)))
 	    (should-not ghost-companion-test--timers))
         (delete-directory outside t)))))
 
@@ -1534,9 +1550,9 @@ UNSAVED when it says the buffer had changes not yet saved."
         (setq since t)
         (ghost-companion-log 'command root "$ make" t)
 	(should (equal (ghost-companion-test--batch 3)
-                       (format "[%s] command /\n$ make\n"
-                               (ghost-companion-test--ts 0))))
-	(should (eq (gethash file (ghost-session-files ghost-companion--session)) 'other))))))
+                       (format "[%s] command / in %s\n$ make\n"
+                               (ghost-companion-test--ts 0) ghost-companion-test--in)))
+	(should-not (gethash file (ghost-session-files ghost-companion--session)))))))
 
 (ert-deftest ghost-companion-test-tells-a-link-as-the-file-it-leads-to ()
   (ghost-companion-test--with
@@ -1553,7 +1569,7 @@ UNSAVED when it says the buffer had changes not yet saved."
       ;; Told as where it leads.
       (ghost-companion-log 'command root "$ make" t)
       (should (string-prefix-p
-               (concat (format "[%s] change /\n" (ghost-companion-test--ts 0))
+               (concat (format "[%s] change / in %s\n" (ghost-companion-test--ts 0) ghost-companion-test--in)
                        "/long.c.  No diff, as no copy of its text is kept: "
                        "the text around the latest change.\n\nFrom /long.c, line 1:")
                (ghost-companion-test--batch 3))))))
@@ -1564,8 +1580,7 @@ UNSAVED when it says the buffer had changes not yet saved."
           (outside (make-temp-file "ghost-outside" t)))
       (make-directory sub)
       (unwind-protect
-          (cl-letf (((symbol-function 'project-current)
-                     (lambda (&rest _) (cons 'transient root))))
+          (progn
             ;; An edit and an asking entry in `sub'; `sub' then leaves the project.
             (with-current-buffer source
               (ghost-companion-test--type 0 "one "))
@@ -1635,11 +1650,11 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-test--type 0 "one ")
       (ghost-companion-log 'command root "before" t)
       (ghost--event '((type . "snapshot") (transcript (session . "0/0") (entries . []))))
-      (should (= (ghost-session-position ghost-companion--session) 0))
+      (should (= (ghost-companion-test--position) 0))
       (should ghost-companion-test--timers)
       (let ((buf-before (with-current-buffer "*ghost-activity*" (buffer-string))))
         (ghost--event '((type . "snapshot") (transcript (session . "1/0") (entries . []))))
-        (should (= (ghost-session-position ghost-companion--session) 2))
+        (should (= (ghost-companion-test--position) 2))
         (should-not ghost-companion-test--timers)
         (should (= (hash-table-count (ghost-session-files ghost-companion--session)) 0))
         (should (equal (with-current-buffer "*ghost-activity*" (buffer-string)) buf-before))))))
@@ -1656,13 +1671,13 @@ UNSAVED when it says the buffer had changes not yet saved."
         (ghost-companion-log 'command root "before" t)
         ;; A reset from before the summon, in the first snapshot, changes nothing.
         (ghost--event (funcall reset 7))
-	(should (= (ghost-session-position ghost-companion--session) 0))
+	(should (= (ghost-companion-test--position) 0))
         (should (= (length ghost-companion-test--timers) 1))
         ;; One since moves position to the end and drops baselines, while
         ;; keeping the entries in `*ghost-activity*'.
         (let ((buf-before (with-current-buffer "*ghost-activity*" (buffer-string))))
           (ghost--event (funcall reset 9))
-          (should (= (ghost-session-position ghost-companion--session) 2))
+          (should (= (ghost-companion-test--position) 2))
           (should-not ghost-companion-test--timers)
           (should ghost-companion-mode)
           (should (equal (with-current-buffer "*ghost-activity*" (buffer-string)) buf-before)))
@@ -1670,15 +1685,15 @@ UNSAVED when it says the buffer had changes not yet saved."
         (ghost-companion-test--type 1 "two ")
         (ghost-companion-log 'command root "after" t)
         (ghost--event (funcall reset 9))
-	(should (= (ghost-session-position ghost-companion--session) 2))
+	(should (= (ghost-companion-test--position) 2))
 	;; The baseline is the text before the first edit since the reset.
 	(let ((batch (ghost-companion-test--batch 4)))
           (should (equal batch
                          (concat (ghost-companion-test--change
                                   1 "/count.c" (ghost-companion-test--line1 "one " "one two ") t)
                                  "\n"
-                                 (format "[%s] command /\nafter\n"
-                                         (ghost-companion-test--ts 1))))))
+                                 (format "[%s] command / in %s\nafter\n"
+                                         (ghost-companion-test--ts 1) ghost-companion-test--in)))))
         ;; `*ghost-activity*' still shows both pre-reset and post-reset entries.
         (let ((buf (with-current-buffer "*ghost-activity*" (buffer-string))))
           (should (string-search "before" buf))
@@ -1705,7 +1720,7 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-test--type 0 "one ")
       (ghost-companion-log 'command root "before" t)
       (ghost--event (ghost-test--snapshot (ghost-test--entry :id 1 :kind "reset")))
-      (should (= (ghost-session-position ghost-companion--session) 2))
+      (should (= (ghost-companion-test--position) 2))
       (should-not ghost-companion-test--timers)
       (should (= (hash-table-count (ghost-session-files ghost-companion--session)) 0)))))
 
@@ -1722,26 +1737,26 @@ UNSAVED when it says the buffer had changes not yet saved."
                  (concat (ghost-companion-test--change
                           0 "/count.c" (ghost-companion-test--line1 "" "one ") t)
                          "\n"
-                         (format "[%s] command /\n$ ls\n\n"
-                                 (ghost-companion-test--ts 0))
-                         (format "[%s] look /\n"
-                                 (ghost-companion-test--ts 0))
+                         (format "[%s] command / in %s\n$ ls\n\n"
+                                 (ghost-companion-test--ts 0) ghost-companion-test--in)
+                         (format "[%s] look / in %s\n"
+                                 (ghost-companion-test--ts 0) ghost-companion-test--in)
                          "The user invited a look in Emacs.  From Emacs: /count.c, line 1 (unsaved changes)\n\n")
                  batch))
         (should (string-suffix-p "line 21\n```\n" batch)))
       (should (equal ghost-companion-test--messages '("ghost: looked, nothing to say")))
-      (should (= (ghost-session-position ghost-companion--session) 3))
+      (should (= (ghost-companion-test--position) 3))
       ;; Seen, so the next look has the excerpt alone.
       (ghost-companion-test--wait
        (ghost-companion-test--look :reply ghost-companion-test--silent))
-      (should (string-prefix-p (format "[%s] look /\n" (ghost-companion-test--ts 0))
+      (should (string-prefix-p (format "[%s] look / in %s\n" (ghost-companion-test--ts 0) ghost-companion-test--in)
                                (ghost-companion-test--file bin "observe.in")))
       (should (string-suffix-p "line 21\n```\n" (ghost-companion-test--file bin "observe.in")))
       ;; A look the ghost turns away keeps the unsent entries for the next batch.
       (ghost-companion-log 'command root "$ make")
       (ghost-companion-test--wait
        (ghost-companion-test--look :reply ghost-companion-test--busy :exit "3"))
-      (should (= (ghost-session-position ghost-companion--session) 4))
+      (should (= (ghost-companion-test--position) 4))
       (should (string-search "$ make"
                              (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent))))))
 
@@ -1771,8 +1786,8 @@ UNSAVED when it says the buffer had changes not yet saved."
                      (concat (ghost-companion-test--change
                               100 "/count.c" (ghost-companion-test--line1 "" "one "))
                              "\n"
-                             (format "[%s] command /\n$ echo built\nfinished\nbuilt\n"
-                                     (ghost-companion-test--ts 100))))))))
+                             (format "[%s] command / in %s\n$ echo built\nfinished\nbuilt\n"
+                                     (ghost-companion-test--ts 100) ghost-companion-test--in)))))))
 
 (ert-deftest ghost-companion-test-tells-a-build-with-outcome-and-diff ()
   (ghost-companion-test--with
@@ -1785,8 +1800,8 @@ UNSAVED when it says the buffer had changes not yet saved."
                      (concat (ghost-companion-test--change
                               50 "/count.c" (ghost-companion-test--line1 "" "one "))
                              "\n"
-                             (format "[%s] command /\n$ echo built; echo more >&2; exit 3\n"
-                                     (ghost-companion-test--ts 50))
+                             (format "[%s] command / in %s\n$ echo built; echo more >&2; exit 3\n"
+                                     (ghost-companion-test--ts 50) ghost-companion-test--in)
                              "exited abnormally with code 3\nbuilt\nmore\n")))
       (should (equal (ghost-companion-test--file bin "observe.cwd")
                      (concat (directory-file-name root) "\n")))
@@ -1795,33 +1810,34 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-test--at 100)
       (ghost-companion-test--build "true")
       (should (equal (ghost-companion-test--batch 103)
-                     (format "[%s] command /\n$ true\nfinished, without output\n"
-                             (ghost-companion-test--ts 100)))))))
+                     (format "[%s] command / in %s\n$ true\nfinished, without output\n"
+                             (ghost-companion-test--ts 100) ghost-companion-test--in))))))
 
-(ert-deftest ghost-companion-test-tells-builds-of-the-project-from-other-jobs ()
+(ert-deftest ghost-companion-test-tells-builds-wherever-they-run-from-other-jobs ()
   (ghost-companion-test--with
     (make-directory (expand-file-name "sub" root))
     (with-current-buffer source
-      ;; Neither of these has the CLI asked whose conversation it is of.
+      ;; A search, a job of a mode made from `compilation-mode', has not
+      ;; the CLI asked whose conversation it is of, nor a remote build.
       (let ((asked 0)
             (resolve (symbol-function 'ghost--resolve)))
         (cl-letf (((symbol-function 'ghost--resolve)
                    (lambda () (cl-incf asked) (funcall resolve))))
-          ;; A search is a job of a mode made from `compilation-mode'.
           (ghost-companion-test--build "echo count.c:1:line 1" 'grep-mode)
-          ;; A build elsewhere, also one that enters the project.
-          (let ((default-directory temporary-file-directory))
-            (ghost-companion-test--build
-             (format "cd %s && echo there" (shell-quote-argument root)))))
+          (with-temp-buffer
+            (setq default-directory "/ssh:example:/src/")
+            (compilation-mode)
+            (run-hook-with-args 'compilation-start-hook nil)
+            (should-not ghost-companion--job)))
         (should (= asked 0)))
-      (with-temp-buffer
-        (setq default-directory "/ssh:example:/src/")
-        (compilation-mode)
-        (run-hook-with-args 'compilation-start-hook nil)
-        (should-not ghost-companion--job))
       (should-not (ghost-session-log ghost-companion--session))
-      ;; One in a project nested here is of another conversation; one in
-      ;; a directory of the project is told where it ran.
+      ;; A build elsewhere is of where Emacs started it, also one that
+      ;; enters the project.
+      (let ((default-directory temporary-file-directory))
+        (ghost-companion-test--build
+         (format "cd %s && echo there" (shell-quote-argument root))))
+      ;; One in a project nested here is told at that project; one in a
+      ;; directory of the project is told where it ran.
       (make-directory (expand-file-name "src" root))
       (cl-letf (((symbol-function 'project-current)
                  (lambda (&rest _)
@@ -1831,7 +1847,6 @@ UNSAVED when it says the buffer had changes not yet saved."
                            root)))))
         (let ((default-directory (expand-file-name "sub/" root)))
           (ghost-companion-test--build "echo nested"))
-	(should-not (ghost-session-log ghost-companion--session))
         (let ((default-directory (expand-file-name "src/" root)))
           (ghost-companion-test--build "echo here")))
       ;; One that starts or ends where `ghost-ask' reaches another
@@ -1847,8 +1862,8 @@ UNSAVED when it says the buffer had changes not yet saved."
           (ghost-companion-test--end late)
           (ghost-companion-test--end early))
         (delete-file (expand-file-name "go" bin)))
-      ;; Nor is one told whose buffer of origin is of another place by
-      ;; its end.
+      ;; One whose buffer of origin is of another place by its end is
+      ;; still told where it started.
       (let* ((go (expand-file-name "go" bin))
              (from (generate-new-buffer " *ghost-companion-test from*"))
              (moved (with-current-buffer from
@@ -1875,7 +1890,7 @@ UNSAVED when it says the buffer had changes not yet saved."
                              (lambda (_mode) (buffer-name build))))
                         (ghost-companion-test--end (get-buffer-process (funcall start)))))))
         (funcall again (lambda () (with-current-buffer build (recompile))))
-	(should (= (length (ghost-session-log ghost-companion--session)) 1))
+	(should (= (length (ghost-session-log ghost-companion--session)) 4))
         ;; It is of the conversation of that agent: with that one
         ;; summoned it is told, run again from its own buffer too.
         (let ((ghost-companion--session
@@ -1892,11 +1907,11 @@ UNSAVED when it says the buffer had changes not yet saved."
 	  (should (= (length (ghost-session-log ghost-companion--session)) 1)))
         (funcall again (lambda () (compile "echo apart")))
         (funcall again (lambda () (with-current-buffer build (recompile))))
-	(should (= (length (ghost-session-log ghost-companion--session)) 1))
+	(should (= (length (ghost-session-log ghost-companion--session)) 4))
         ;; Another command given in the buffer of the build is no build
         ;; run again: it is of the conversation of that buffer.
         (funcall again (lambda () (with-current-buffer build (compile "echo fresh"))))
-	(should (= (length (ghost-session-log ghost-companion--session)) 2))
+	(should (= (length (ghost-session-log ghost-companion--session)) 5))
         (kill-local-variable 'ghost-agent)
         ;; Nor is one told that is started where another home is set.
         (let ((home (file-name-as-directory (make-temp-file "ghost-home" t))))
@@ -1905,7 +1920,7 @@ UNSAVED when it says the buffer had changes not yet saved."
                      (ghost-companion-test--build "echo away"))
             (kill-local-variable 'ghost-home)
             (delete-directory home t)))
-	(should (= (length (ghost-session-log ghost-companion--session)) 2))
+	(should (= (length (ghost-session-log ghost-companion--session)) 5))
         (funcall again (lambda () (compile "echo back")))
         (funcall again (lambda () (with-current-buffer build (recompile)))))
       ;; Nor is one started in Comint, where what is typed is in the
@@ -1913,15 +1928,21 @@ UNSAVED when it says the buffer had changes not yet saved."
       (ghost-companion-test--build "echo typed" t)
       (should (equal (mapcar (lambda (entry)
 			       (list (ghost-log-entry-kind entry)
+				     (alist-get 'root (ghost-log-entry-origin entry))
 				     (ghost-log-entry-dir entry)
-				     (ghost-log-entry-text entry)
+				     (car (last (split-string (ghost-log-entry-text entry) "\n" t)))
 				     (ghost-log-entry-look entry)))
 			     (ghost-session-log ghost-companion--session))
-                     `((command ,(directory-file-name (expand-file-name "src/" root))
-				"$ echo here\nfinished\nhere\n" t)
-                       (command ,(directory-file-name root) "$ echo fresh\nfinished\nfresh\n" t)
-                       (command ,(directory-file-name root) "$ echo back\nfinished\nback\n" t)
-                       (command ,(directory-file-name root) "$ echo back\nfinished\nback\n" t))))
+                     (let ((temp (file-name-as-directory (file-truename temporary-file-directory)))
+                           (sub (expand-file-name "sub/" root)))
+                       `((command ,temp ,(directory-file-name (expand-file-name temporary-file-directory))
+                                  "there" t)
+                         (command ,sub ,(directory-file-name sub) "nested" t)
+                         (command ,root ,(directory-file-name (expand-file-name "src/" root)) "here" t)
+                         (command ,root ,(directory-file-name root) "moved" t)
+                         (command ,root ,(directory-file-name root) "fresh" t)
+                         (command ,root ,(directory-file-name root) "back" t)
+                         (command ,root ,(directory-file-name root) "back" t)))))
       ;; One that started before the summon is not told, nor one that
       ;; ends after the dismissal.
       (let ((early (ghost-companion-test--start
@@ -1962,8 +1983,8 @@ UNSAVED when it says the buffer had changes not yet saved."
                        (concat (ghost-companion-test--change
                                 0 "/count.c" (ghost-companion-test--line1 "" "one "))
                                "\n"
-                               (format "[%s] command /\n$ %s\nfinished\nbuilt\n\n"
-                                       (ghost-companion-test--ts 1)
+                               (format "[%s] command / in %s\n$ %s\nfinished\nbuilt\n\n"
+                                       (ghost-companion-test--ts 1) ghost-companion-test--in
                                        (ghost-companion-test--gated go "built"))
                                (ghost-companion-test--change
                                 4 "/count.c"
@@ -1973,8 +1994,8 @@ UNSAVED when it says the buffer had changes not yet saved."
         (delete-char -1)
         (ghost-companion-test--build "echo again")
 	(should (equal (ghost-companion-test--batch 23)
-                       (format "[%s] command /\n$ echo again\nfinished\nagain\n"
-                               (ghost-companion-test--ts 20))))))))
+                       (format "[%s] command / in %s\n$ echo again\nfinished\nagain\n"
+                               (ghost-companion-test--ts 20) ghost-companion-test--in)))))))
 
 (ert-deftest ghost-companion-test-reads-builds-that-overlap-in-order ()
   (ghost-companion-test--with
@@ -2001,11 +2022,11 @@ UNSAVED when it says the buffer had changes not yet saved."
                                (ghost-companion-test--change
                                 1 "/count.c" (ghost-companion-test--line1 "one " "one two "))
                                "\n"
-                               (format "[%s] command /\n$ %s\nfinished\nsecond\n\n"
-                                       (ghost-companion-test--ts 1)
+                               (format "[%s] command / in %s\n$ %s\nfinished\nsecond\n\n"
+                                       (ghost-companion-test--ts 1) ghost-companion-test--in
                                        (ghost-companion-test--gated quick "second"))
-                               (format "[%s] command /\n$ %s\nfinished\nfirst\n"
-                                       (ghost-companion-test--ts 1)
+                               (format "[%s] command / in %s\n$ %s\nfinished\nfirst\n"
+                                       (ghost-companion-test--ts 1) ghost-companion-test--in
                                        (ghost-companion-test--gated slow "first")))))))))
 
 (defun ghost-companion-test--result (command output &optional code)
@@ -2013,6 +2034,7 @@ UNSAVED when it says the buffer had changes not yet saved."
     (with-temp-buffer
       (insert output)
       (ghost-companion--report-build
+       (ghost-companion--origin default-directory)
        default-directory command outcome (point-min)))))
 
 (ert-deftest ghost-companion-test-cuts-build-command-and-output-in-the-middle ()
@@ -2026,14 +2048,14 @@ UNSAVED when it says the buffer had changes not yet saved."
 	(ghost-companion-test--result (concat long "a") "" 1)
 	(ghost-companion-test--result "echo" "\n")
 	(let ((batch (ghost-companion-test--batch 3))
-	      (entry (concat (format "[%s] command /\n$ exit 1 #"
-				     (ghost-companion-test--ts 0))
+	      (entry (concat (format "[%s] command / in %s\n$ exit 1 #"
+				     (ghost-companion-test--ts 0) ghost-companion-test--in)
 			     (make-string 992 ?x) "\n[Omitted: 209 more characters.]\n"
 			     "exited abnormally with code 1, without output\n")))
 	  (should (equal batch
 			 (concat entry "\n" entry "\n"
-				 (format "[%s] command /\n$ echo\nfinished\n\n"
-					 (ghost-companion-test--ts 0)))))))
+				 (format "[%s] command / in %s\n$ echo\nfinished\n\n"
+					 (ghost-companion-test--ts 0) ghost-companion-test--in))))))
       ;; Output over 4,000 characters is cut in the middle (head and tail kept)
       ;; without copying a huge compilation buffer whole.
       (ghost-companion-test--at 20)
@@ -2051,13 +2073,13 @@ UNSAVED when it says the buffer had changes not yet saved."
           (ghost-companion-test--result "seq 1 200000; exit 2" output 2))
         (let ((batch (ghost-companion-test--batch 23)))
           (should (string-prefix-p
-                   (format "[%s] command /\n$ seq 1 200000; exit 2\nexited abnormally with code 2\n1\n2\n"
-                           (ghost-companion-test--ts 20))
+                   (format "[%s] command / in %s\n$ seq 1 200000; exit 2\nexited abnormally with code 2\n1\n2\n"
+                           (ghost-companion-test--ts 20) ghost-companion-test--in)
                    batch))
           (should (string-suffix-p "\n199999\n200000\n" batch))
           (should (string-match "\\[Omitted: \\([0-9]+\\) characters\\.\\]\n" batch))
-          (let* ((header (format "[%s] command /\n$ seq 1 200000; exit 2\nexited abnormally with code 2\n"
-                                 (ghost-companion-test--ts 20)))
+          (let* ((header (format "[%s] command / in %s\n$ seq 1 200000; exit 2\nexited abnormally with code 2\n"
+                                 (ghost-companion-test--ts 20) ghost-companion-test--in))
                  (head (substring batch (length header) (match-beginning 0)))
                  (omitted (string-to-number (match-string 1 batch)))
                  (tail (substring batch (match-end 0))))
@@ -2144,17 +2166,17 @@ UNSAVED when it says the buffer had changes not yet saved."
                  ;; and its answer.
                  (rest (concat (funcall change 2 "lines++" "lines++;")
                                "\n"
-                               (format "[%s] command /\n$ cc -o count count.c && ./count one.txt\nfinished\n0\n\n"
-                                       (ghost-companion-test--ts 2))
-                               (format "[%s] command /\n$ cc -o count count.c && ./count two.txt\nfinished\n2\n"
-                                       (ghost-companion-test--ts 4)))))
+                               (format "[%s] command / in %s\n$ cc -o count count.c && ./count one.txt\nfinished\n0\n\n"
+                                       (ghost-companion-test--ts 2) ghost-companion-test--in)
+                               (format "[%s] command / in %s\n$ cc -o count count.c && ./count two.txt\nfinished\n2\n"
+                                       (ghost-companion-test--ts 4) ghost-companion-test--in))))
             (should (string-suffix-p rest batch))
             ;; Before them the typo, then the build that failed on it, as
             ;; written, without ANSI colours.
             (should (string-match-p
                      (concat "\\`" (regexp-quote (funcall change 0 ";" "lines++"))
                              "\n\\[" (regexp-quote (ghost-companion-test--ts 0))
-                             "\\] command /\n"
+                             "\\] command / in [^\n]*\n"
                              "\\$ cc -o count count\\.c && \\./count one\\.txt\n"
                              "exited abnormally with code 1\n"
                              "[^z-a]*count\\.c:1[12]:[^z-a]*error[^z-a]*\n\n\\'")
@@ -2177,15 +2199,15 @@ UNSAVED when it says the buffer had changes not yet saved."
         (ghost-companion-test--at 20)
         (funcall run "two.txt")
         (should (equal (ghost-companion-test--deliver 23 :reply ghost-companion-test--silent)
-                       (format "[%s] command /\n$ cc -o count count.c && ./count two.txt\nfinished\n2\n"
-                               (ghost-companion-test--ts 20))))
+                       (format "[%s] command / in %s\n$ cc -o count count.c && ./count two.txt\nfinished\n2\n"
+                               (ghost-companion-test--ts 20) ghost-companion-test--in)))
         (should (= (length (split-string (ghost-companion-test--file bin "observe.calls")
                                          "\n" t))
                    2))))))
 
 ;;;; Activity log
 
-(ert-deftest ghost-companion-test-log-scopes-entries-to-the-summoned-project ()
+(ert-deftest ghost-companion-test-log-places-entries-by-their-source ()
   (ghost-companion-test--with
     (let* ((sub (expand-file-name "sub/" root))
            (nested (expand-file-name "vendor/" root))
@@ -2200,13 +2222,15 @@ UNSAVED when it says the buffer had changes not yet saved."
             (ghost-companion-mode -1)
             (should-not (ghost-companion-log 'command root "$ echo off" t))
             (should-not (get-buffer "*ghost-activity*"))
-            ;; Summon again: entries in root and subdirs are kept; outside,
-            ;; remote, escaping symlink and nested project are dropped.
+            ;; Summon again: entries go to the workspace of their directory,
+            ;; whichever it is; remote ones are dropped.
             (with-current-buffer source (ghost-companion-mode 1))
             (cl-letf (((symbol-function 'project-current)
                        (lambda (&rest _)
-                         (cons 'transient
-                               (if (file-in-directory-p default-directory nested) nested root)))))
+                         (cond ((file-in-directory-p default-directory nested)
+                                (cons 'transient nested))
+                               ((file-in-directory-p default-directory root)
+                                (cons 'transient root))))))
               (ghost-companion-test--at 10)
               (should-not (ghost-companion-log 'command root "$ echo one" t))
               (ghost-companion-test--at 15)
@@ -2214,17 +2238,19 @@ UNSAVED when it says the buffer had changes not yet saved."
                 (should-not (ghost-companion-log 'note "sub" "relative note")))
               ;; Repeating the same text writes a new entry, never changing old ones.
               (should-not (ghost-companion-log 'command root "$ echo one" t))
-              ;; Dropped entries.
+              ;; Of other workspaces: a loose directory, where a link leads,
+              ;; and a project nested here.
               (should-not (ghost-companion-log 'command outside "outside" t))
               (should-not (ghost-companion-log 'command link "symlink escape" t))
               (should-not (ghost-companion-log 'command nested "nested project" t))
+              ;; Dropped entries.
               (should-not (ghost-companion-log 'command "/ssh:host:/src/" "remote" t))
               (should-not (ghost-companion-log nil root "no kind"))
               (should-not (ghost-companion-log 'command root "   "))
               (should-not (ghost-companion-log 'command nil "no dir")))
             (let ((entries (ghost-session-log ghost-companion--session)))
-              (should (= (length entries) 3))
-              (pcase-let ((`(,e1 ,e2 ,e3) entries))
+              (should (= (length entries) 6))
+              (pcase-let ((`(,e1 ,e2 ,e3 ,e4 ,e5 ,e6) entries))
                 (should (= (ghost-log-entry-seq e1) 1))
                 (should (= (ghost-log-entry-time e1) 10))
                 (should (eq (ghost-log-entry-kind e1) 'command))
@@ -2240,7 +2266,18 @@ UNSAVED when it says the buffer had changes not yet saved."
                 (should (equal (ghost-log-entry-text e2) "relative note"))
                 (should-not (ghost-log-entry-look e2))
                 (should (= (ghost-log-entry-seq e3) 3))
-                (should (equal (ghost-log-entry-text e3) "$ echo one"))))
+                (should (equal (ghost-log-entry-text e3) "$ echo one"))
+                (should (equal (mapcar (lambda (entry)
+                                         (alist-get 'root (ghost-log-entry-origin entry)))
+                                       entries)
+                               (list root root root outside outside nested)))
+                (should (equal (mapcar #'ghost-log-entry-place (list e4 e5 e6))
+                               '("/" "/" "/")))
+                ;; The log names the workspace of each.
+                (should (string-search
+                         (format "] command / in %s\n"
+                                 (abbreviate-file-name (directory-file-name nested)))
+                         (with-current-buffer "*ghost-activity*" (buffer-string))))))
             ;; Dismissal drops the log and clears `*ghost-activity*'; a new summon starts clean.
             (ghost-companion-mode -1)
             (should-not ghost-companion--session)
@@ -2251,7 +2288,7 @@ UNSAVED when it says the buffer had changes not yet saved."
             (with-current-buffer source (ghost-companion-mode 1))
             (should-not (ghost-session-log ghost-companion--session))
             (should (= (ghost-session-seq ghost-companion--session) 0))
-            (should (= (ghost-session-position ghost-companion--session) 0))
+            (should (= (ghost-companion-test--position) 0))
             (should (equal (with-current-buffer "*ghost-activity*" (buffer-string)) "")))
         (delete-directory outside t)))))
 
@@ -2291,11 +2328,12 @@ UNSAVED when it says the buffer had changes not yet saved."
 
 (ert-deftest ghost-companion-test-log-bounds-list-and-buffer ()
   (ghost-companion-test--with
-    (let ((ghost-companion--log-limit 200))
+    ;; Room for as many entries as with a header that names no workspace.
+    (let ((ghost-companion--log-limit (+ 200 (* 2 (+ 4 (length ghost-companion-test--in))))))
       ;; First entry is sent, then later entries push both sent and unsent
       ;; oldest entries past the bound.
       (ghost-companion-log 'command root (make-string 50 ?a))
-      (setf (ghost-session-position ghost-companion--session) 1)
+      (puthash (ghost-companion-test--key) 1 (ghost-session-positions ghost-companion--session))
       (ghost-companion-log 'command root (make-string 50 ?b))
       (ghost-companion-log 'command root (make-string 50 ?c))
       (ghost-companion-log 'command root (make-string 50 ?d))
@@ -2323,7 +2361,7 @@ UNSAVED when it says the buffer had changes not yet saved."
           (should (string-prefix-p "[Omitted: 1 earlier entry.]\n\n" batch))
           (should (string-search (make-string 50 ?c) batch))
           (should (string-search (make-string 50 ?d) batch))
-          (should (= (ghost-session-position ghost-companion--session) 5)))))))
+          (should (= (ghost-companion-test--position) 5)))))))
 
 (ert-deftest ghost-companion-test-activity-buffer-survives-being-killed ()
   (ghost-companion-test--with
@@ -2341,10 +2379,10 @@ UNSAVED when it says the buffer had changes not yet saved."
                        (should (eq buffer-undo-list t))
                        (buffer-substring-no-properties (point-min) (point-max)))))
         (should (equal before
-                       (concat (format "[%s] command /\n$ make\n\n"
-                                       (format-time-string "%H:%M:%S" 42))
-                               (format "[%s] note /src\ncheck bounds\n"
-                                       (format-time-string "%H:%M:%S" 99)))))
+                       (concat (format "[%s] command / in %s\n$ make\n\n"
+                                       (format-time-string "%H:%M:%S" 42) ghost-companion-test--in)
+                               (format "[%s] note /src in %s\ncheck bounds\n"
+                                       (format-time-string "%H:%M:%S" 99) ghost-companion-test--in))))
         ;; Killing `*ghost-activity*' loses nothing: remade from the list.
         (kill-buffer buf)
         (should-not (get-buffer "*ghost-activity*"))
@@ -2359,8 +2397,8 @@ UNSAVED when it says the buffer had changes not yet saved."
         (ghost-companion-test--at 120)
         (ghost-companion-log 'command root "$ ./count")
         (let ((three (concat before "\n"
-                             (format "[%s] command /\n$ ./count\n"
-                                     (format-time-string "%H:%M:%S" 120)))))
+                             (format "[%s] command / in %s\n$ ./count\n"
+                                     (format-time-string "%H:%M:%S" 120) ghost-companion-test--in))))
           (with-current-buffer "*ghost-activity*"
             (should (derived-mode-p 'ghost-activity-mode))
             (should buffer-read-only)
@@ -2459,7 +2497,7 @@ UNSAVED when it says the buffer had changes not yet saved."
           (ghost-companion-test--wait proc)
           ;; Sent text matches what `*ghost-activity*' showed for entries 1..2.
           (should (equal (ghost-companion-test--file bin "observe.in") shown)))
-        (should (= (ghost-session-position ghost-companion--session) 2))
+        (should (= (ghost-companion-test--position) 2))
         (delete-file gate))
       ;; 2. Silent advances position, sending only entries after seq 2.
       (ghost-companion-test--at 20)
@@ -2468,13 +2506,13 @@ UNSAVED when it says the buffer had changes not yet saved."
       (let ((batch (ghost-companion-test--file bin "observe.in")))
         (should-not (string-search "$ cc count.c" batch))
         (should (string-search "$ ./a.out" batch)))
-      (should (= (ghost-session-position ghost-companion--session) 4))
+      (should (= (ghost-companion-test--position) 4))
       ;; 3. Busy leaves position unchanged.
       (ghost-companion-test--at 30)
       (ghost-companion-log 'command root "$ make busy")
       (ghost-companion-test--wait
        (ghost-companion-test--look :reply ghost-companion-test--busy :exit "3"))
-      (should (= (ghost-session-position ghost-companion--session) 4))
+      (should (= (ghost-companion-test--position) 4))
       ;; 4. Failure leaves position unchanged; earlier unsent entries go again.
       (ghost-companion-test--at 35)
       (ghost-companion-test--wait
@@ -2482,21 +2520,21 @@ UNSAVED when it says the buffer had changes not yet saved."
         :reply "{\"type\":\"observed\",\"id\":\"o\",\"status\":\"failed\",\"failure\":{\"kind\":\"model\",\"message\":\"boom\"}}"
         :exit "1"))
       (should (string-search "$ make busy" (ghost-companion-test--file bin "observe.in")))
-      (should (= (ghost-session-position ghost-companion--session) 4))
+      (should (= (ghost-companion-test--position) 4))
       ;; 5. Exit 2 (CLI refused) leaves position unchanged.
       (ghost-companion-test--at 50)
       (ghost-companion-test--wait
        (ghost-companion-test--look
         :reply "{\"type\":\"error\",\"message\":\"bad batch\"}"
         :exit "2"))
-      (should (= (ghost-session-position ghost-companion--session) 4))
+      (should (= (ghost-companion-test--position) 4))
       ;; 6. Unknown outcome retries once under the same ID; succeeding moves position
       ;;    only to the retried batch, not past entries logged while waiting.
       (delete-file (expand-file-name "observe.calls" bin))
       (ghost-companion-test--at 60)
       (ghost-companion-test--wait
        (ghost-companion-test--look :exit "1" :stderr "ghost: no daemon"))
-      (should (= (ghost-session-position ghost-companion--session) 4))
+      (should (= (ghost-companion-test--position) 4))
       (should ghost-companion--again)
       (let ((upto (ghost-session-seq ghost-companion--session)))
         (ghost-companion-test--at 62)
@@ -2507,9 +2545,9 @@ UNSAVED when it says the buffer had changes not yet saved."
         (let ((calls (split-string (ghost-companion-test--file bin "observe.calls") "\n" t)))
           (should (= (length calls) 2))
           (should (equal (car calls) (cadr calls))))
-        (should (= (ghost-session-position ghost-companion--session) upto)))
+        (should (= (ghost-companion-test--position) upto)))
       ;; 7. Unknown outcome whose retry also fails leaves position unchanged.
-      (let ((before-pos (ghost-session-position ghost-companion--session)))
+      (let ((before-pos (ghost-companion-test--position)))
         (delete-file (expand-file-name "observe.calls" bin))
         (ghost-companion-test--at 80)
         (ghost-companion-test--wait
@@ -2520,7 +2558,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         (let ((calls (split-string (ghost-companion-test--file bin "observe.calls") "\n" t)))
           (should (= (length calls) 2))
           (should (equal (car calls) (cadr calls))))
-        (should (= (ghost-session-position ghost-companion--session) before-pos)))
+        (should (= (ghost-companion-test--position) before-pos)))
       ;; 8. Session reset moves position to the end while keeping buffer entries,
       ;;    and clears the old session's log references so unfinished builds don't pin it.
       (let ((buf-before (with-current-buffer "*ghost-activity*"
@@ -2533,7 +2571,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         (should-not (ghost-session-log old-session))
         (should-not (ghost-session-log-tail old-session))
         (should (= (ghost-session-log-size old-session) 0))
-        (should (= (ghost-session-position ghost-companion--session) seq-before))
+        (should (= (ghost-companion-test--position) seq-before))
         (should (equal (with-current-buffer "*ghost-activity*"
                          (buffer-substring-no-properties (point-min) (point-max)))
                        buf-before))
@@ -2557,7 +2595,7 @@ UNSAVED when it says the buffer had changes not yet saved."
       ;; Busy on overflow keeps position at 0.
       (ghost-companion-test--wait
        (ghost-companion-test--look :reply ghost-companion-test--busy :exit "3"))
-      (should (= (ghost-session-position ghost-companion--session) 0))
+      (should (= (ghost-companion-test--position) 0))
       ;; Silent sends newest entries that fit under the omission line and
       ;; advances position past every entry, including those omitted.
       (ghost-companion-test--wait
@@ -2573,7 +2611,7 @@ UNSAVED when it says the buffer had changes not yet saved."
           (should (string-search (format "entry-%02d " (1+ omitted)) batch))
           (should (string-search "entry-21 " batch))
           (should (string-search "The user invited a look in Emacs." batch))))
-      (should (= (ghost-session-position ghost-companion--session) 23))
+      (should (= (ghost-companion-test--position) 23))
       ;; The next look starts fresh after the advanced position.
       (ghost-companion-test--wait
        (ghost-companion-test--look :reply ghost-companion-test--silent))
@@ -2581,29 +2619,21 @@ UNSAVED when it says the buffer had changes not yet saved."
         (should-not (string-search "[Omitted:" next))
         (should-not (string-search "entry-21 " next))
         (should (string-search "The user invited a look in Emacs." next)))
-      (should (= (ghost-session-position ghost-companion--session) 24)))))
+      (should (= (ghost-companion-test--position) 24)))))
 
-(ert-deftest ghost-companion-test-look-aborts-when-file-is-in-a-nested-project ()
+(ert-deftest ghost-companion-test-looks-in-a-nested-project-with-its-own-origin ()
   (ghost-companion-test--with
     (let ((nested (expand-file-name "vendor/" root)))
       (make-directory nested)
       (ghost-companion-log 'command root "$ echo pending")
       (cl-letf (((symbol-function 'project-current)
                  (lambda (&rest _)
-                   (cons 'transient
-                         (if (file-in-directory-p default-directory nested) nested root)))))
-        (let ((nested-buf (find-file-noselect (expand-file-name "lib.c" nested))))
-          (unwind-protect
-              (with-current-buffer nested-buf
-                (insert "int x;\n")
-                ;; Even if default-directory was changed to root so `ghost--resolve'
-                ;; reaches the summoned conversation, the file belongs to the nested project.
-                (setq default-directory root)
-                (should-error (ghost-companion-look) :type 'user-error))
-            (with-current-buffer nested-buf (set-buffer-modified-p nil))
-            (kill-buffer nested-buf)))
-        ;; A file symlink in the outer root pointing to a file in the nested project
-        ;; is also rejected, even when Emacs visits it under the symlink's name.
+                   (cond ((file-in-directory-p default-directory nested)
+                          (cons 'transient nested))
+                         ((file-in-directory-p default-directory root)
+                          (cons 'transient root))))))
+        ;; A file symlink in the outer root that leads into the nested
+        ;; project is of the nested project, even under the link's name.
         (let* ((target (expand-file-name "lib.c" nested))
                (link (expand-file-name "link.c" root))
                (find-file-visit-truename nil))
@@ -2612,13 +2642,25 @@ UNSAVED when it says the buffer had changes not yet saved."
           (let ((link-buf (find-file-noselect link)))
             (unwind-protect
                 (with-current-buffer link-buf
-                  (should-error (ghost-companion-look) :type 'user-error))
-              (kill-buffer link-buf)))))
-      ;; Nothing was appended or flushed; earlier entry stays unsent.
-      (should-not ghost-companion--process)
-      (should-not (file-exists-p (expand-file-name "observe.in" bin)))
-      (should (= (ghost-session-seq ghost-companion--session) 1))
-      (should (= (ghost-session-position ghost-companion--session) 0)))))
+                  ;; Even from the outer root's directory.
+                  (setq default-directory root)
+                  (ghost-companion-test--wait
+                   (ghost-companion-test--look :reply ghost-companion-test--silent)))
+              (kill-buffer link-buf)))
+          (let ((batch (ghost-companion-test--file bin "observe.in")))
+            (should (string-search "int secret = 1;" batch))
+            (should (string-search (format "] look / in %s\n"
+                                           (abbreviate-file-name (directory-file-name nested)))
+                                   batch))
+            ;; What waits in the outer root is not sent with it.
+            (should-not (string-search "$ echo pending" batch)))
+          (should (equal (ghost-companion-test--file bin "observe.origin")
+                         (format "%s -\n" nested)))
+          (should (member (concat "--file=" (file-truename target))
+                          (split-string (ghost-companion-test--file bin "observe.args") "\n"))))
+        ;; The outer root's entry still waits there.
+        (should (= (ghost-companion-test--position) 0))
+        (should (= (ghost-companion-test--position nested) 2))))))
 
 (ert-deftest ghost-companion-test-log-rechecks-scope-before-sending ()
   (ghost-companion-test--with
@@ -2631,33 +2673,32 @@ UNSAVED when it says the buffer had changes not yet saved."
       (unwind-protect
           (cl-letf (((symbol-function 'project-current)
                      (lambda (&rest _)
-                       (cons 'transient
-                             (if (and became-nested
-                                      (file-in-directory-p default-directory nested))
-                                 nested
-                               root)))))
+                       (cond ((and became-nested (file-in-directory-p default-directory nested))
+                              (cons 'transient nested))
+                             ((file-in-directory-p default-directory root)
+                              (cons 'transient root))))))
             (ghost-companion-log 'command root "$ make keep")
             (ghost-companion-log 'command root "$ make keep-2")
             (ghost-companion-log 'command root "$ make keep-3")
             (ghost-companion-log 'command sub "$ cat secret-link")
             (ghost-companion-log 'command sub "$ cat secret-link-2")
             (ghost-companion-log 'command nested "$ cat secret-nested")
-            ;; After logging, `sub' becomes a symlink outside the project and
+            ;; After logging, `sub' becomes a symlink out of the project and
             ;; `nested' becomes a nested project.
             (delete-directory sub)
             (make-symbolic-link outside sub)
             (setq became-nested t)
-            ;; Batch recheck calls `ghost-companion--within-p' once per distinct directory.
+            ;; The batch places each distinct directory once more.
             (let ((checks 0)
-                  (orig (symbol-function 'ghost-companion--within-p)))
+                  (orig (symbol-function 'ghost-companion--origin)))
               (with-current-buffer source
-                (cl-letf (((symbol-function 'ghost-companion--within-p)
+                (cl-letf (((symbol-function 'ghost-companion--origin)
                            (lambda (dir)
                              (cl-incf checks)
                              (funcall orig dir))))
                   (ghost-companion-test--wait
                    (ghost-companion-test--look :reply ghost-companion-test--silent))))
-              ;; 1 check for appending the look entry + 3 distinct dirs (root, sub, nested).
+              ;; 1 for the file of the look + 3 distinct dirs (root, sub, nested).
               (should (= checks 4)))
             (let ((batch (ghost-companion-test--file bin "observe.in")))
               (should (string-search "$ make keep" batch))
@@ -2666,7 +2707,7 @@ UNSAVED when it says the buffer had changes not yet saved."
               (should-not (string-search "$ cat secret-nested" batch))
               (should-not (string-search "[Omitted:" batch)))
             ;; Position advances past all entries including the excluded ones.
-            (should (= (ghost-session-position ghost-companion--session) 7)))
+            (should (= (ghost-companion-test--position) 7)))
         (delete-directory outside t)))))
 
 (ert-deftest ghost-companion-test-counts-a-change-entry-lost-to-overflow ()
@@ -2686,12 +2727,12 @@ UNSAVED when it says the buffer had changes not yet saved."
         (should (string-match "\\`\\[Omitted: \\([0-9]+\\) earlier entries\\.\\]\n\n" batch))
         (let ((omitted (string-to-number (match-string 1 batch))))
           (should (> omitted 1))
-          (should (string-prefix-p (format "[%s] note /\npad-%02d "
-                                           (ghost-companion-test--ts 0) omitted)
+          (should (string-prefix-p (format "[%s] note / in %s\npad-%02d "
+                                           (ghost-companion-test--ts 0) ghost-companion-test--in omitted)
                                    (substring batch (match-end 0)))))
         (should-not (string-search "count.c" batch))
         (should (string-suffix-p "$ make\n" batch)))
-      (should (= (ghost-session-position ghost-companion--session) 22))
+      (should (= (ghost-companion-test--position) 22))
       ;; It is not written again: the next diff is against it.
       (ghost-companion-test--type 20 "two ")
       (ghost-companion-log 'command root "$ make two" t)
@@ -2699,28 +2740,29 @@ UNSAVED when it says the buffer had changes not yet saved."
                      (concat (ghost-companion-test--change
                               20 "/count.c" (ghost-companion-test--line1 "one " "one two ") t)
                              "\n"
-                             (format "[%s] command /\n$ make two\n"
-                                     (ghost-companion-test--ts 20))))))))
+                             (format "[%s] command / in %s\n$ make two\n"
+                                     (ghost-companion-test--ts 20) ghost-companion-test--in)))))))
 
 (ert-deftest ghost-companion-test-tracks-asking-seq-incrementally-across-trims ()
   (ghost-companion-test--with
-    (let ((ghost-companion--log-limit 200))
+    ;; Room for as many entries as with a header that names no workspace.
+    (let ((ghost-companion--log-limit (+ 200 (* 2 (+ 4 (length ghost-companion-test--in))))))
       ;; Evicting the only asking entry clears `last-ask' and cancels the timer.
       (ghost-companion-log 'command root (make-string 60 ?a) t)
-      (should (= (ghost-session-last-ask ghost-companion--session) 1))
+      (should (= (gethash (ghost-companion-test--key) (ghost-session-asks ghost-companion--session) 0) 1))
       (should ghost-companion-test--timers)
       (ghost-companion-log 'note root (make-string 80 ?b))
       (ghost-companion-log 'note root (make-string 80 ?c))
-      (should (= (ghost-session-last-ask ghost-companion--session) 0))
+      (should (= (gethash (ghost-companion-test--key) (ghost-session-asks ghost-companion--session) 0) 0))
       (should-not ghost-companion-test--timers)
       (ghost-companion-test--at 50)
       (should-not ghost-companion--process)
       ;; Evicting an older asking entry while a newer asking entry remains keeps `last-ask'.
       (ghost-companion-log 'command root (make-string 60 ?d) t)
       (ghost-companion-log 'command root (make-string 60 ?e) t)
-      (should (= (ghost-session-last-ask ghost-companion--session) 5))
+      (should (= (gethash (ghost-companion-test--key) (ghost-session-asks ghost-companion--session) 0) 5))
       (ghost-companion-log 'note root (make-string 80 ?f))
-      (should (= (ghost-session-last-ask ghost-companion--session) 5))
+      (should (= (gethash (ghost-companion-test--key) (ghost-session-asks ghost-companion--session) 0) 5))
       (should ghost-companion-test--timers)
       (should (string-search (make-string 60 ?e) (ghost-companion-test--batch 53))))))
 
@@ -2773,8 +2815,8 @@ UNSAVED when it says the buffer had changes not yet saved."
           (should-not (string-search "31m" batch))
           (should-not (string-search "0m" batch))
           (should (string-match "\\[Omitted: \\([0-9]+\\) characters\\.\\]\n" batch))
-          (let* ((header (format "[%s] command /\n$ cc many\nexited abnormally with code 1\n"
-                                 (ghost-companion-test--ts 20)))
+          (let* ((header (format "[%s] command / in %s\n$ cc many\nexited abnormally with code 1\n"
+                                 (ghost-companion-test--ts 20) ghost-companion-test--in))
                  (head (substring batch (length header) (match-beginning 0)))
                  (omitted (string-to-number (match-string 1 batch)))
                  (tail (substring batch (match-end 0))))
@@ -3013,33 +3055,52 @@ UNSAVED when it says the buffer had changes not yet saved."
       (unwind-protect
           (cl-letf (((symbol-function 'project-current)
                      (lambda (&rest _)
-                       (cons 'transient
-                             (if (file-in-directory-p default-directory nested)
-                                 nested
-                               root)))))
-            ;; Outside project and nested project are not followed.
-            (ghost-companion-follow 'out outside (lambda () (cl-incf calls) "secret"))
-            (ghost-companion-follow 'nest nested (lambda () (cl-incf calls) "secret"))
+                       (cond ((file-in-directory-p default-directory nested)
+                              (cons 'transient nested))
+                             ((file-in-directory-p default-directory root)
+                              (cons 'transient root))))))
+            ;; A remote text is not followed; one outside the project, or in a
+            ;; project nested in it, is, at its own origin.
+            (ghost-companion-follow 'remote "/ssh:host:/src/" (lambda () (cl-incf calls) "secret"))
             (should (= calls 0))
-            ;; A followed dir that later leaves the project is dropped without reading.
+            (ghost-companion-follow 'out outside (lambda () (cl-incf calls) "o1"))
+            (ghost-companion-follow 'nest nested (lambda () (cl-incf calls) "n1"))
+            (should (= calls 2))
+            (should (equal (mapcar (lambda (key)
+                                     (alist-get 'root (ghost-companion--follow-origin
+                                                       (gethash key (ghost-session-followed
+                                                                     ghost-companion--session)))))
+                                   '(out nest))
+                           (list (file-name-as-directory (file-truename outside))
+                                 (file-name-as-directory nested))))
+            ;; A followed dir that later leads elsewhere is dropped without reading.
             (ghost-companion-follow 'sub sub (lambda () (cl-incf calls) sub-screen))
-            (should (= calls 1))
+            (should (= calls 3))
             (delete-directory sub)
             (make-symbolic-link outside sub)
             (setq sub-screen "s1\nsecret")
             (ghost-companion-log 'note root "after symlink")
-            (should (= calls 1))
+            ;; The other two were read again, and said nothing new.
+            (should (= calls 5))
             (should-not (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
                                     (ghost-session-log ghost-companion--session)))
-            ;; Re-following a key with a directory outside the project stops following it.
+            ;; Re-following a key at another origin starts its baseline there:
+            ;; never an old screen as new activity elsewhere.
             (let ((moved-calls 0)
                   (moved-text "m1"))
               (ghost-companion-follow 'moved root (lambda () (cl-incf moved-calls) moved-text))
               (should (= moved-calls 1))
+              (setq moved-text "m1\nm2")
               (ghost-companion-follow 'moved outside (lambda () (cl-incf moved-calls) moved-text))
-              (setq moved-text "m1\nsecret")
+              (should (= moved-calls 2))
+              (setq moved-text "m1\nm2\nm3")
               (ghost-companion-log 'note root "after move outside")
-              (should (= moved-calls 1)))
+              (should (equal (mapcar (lambda (e)
+                                       (cons (ghost-log-entry-text e)
+                                             (alist-get 'root (ghost-log-entry-origin e))))
+                                     (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                                 (ghost-session-log ghost-companion--session)))
+                             `(("m3" . ,(file-name-as-directory (file-truename outside)))))))
             ;; Session reset forgets every followed text.
             (let ((reset-calls 0)
                   (text "r1"))
@@ -3087,7 +3148,8 @@ UNSAVED when it says the buffer had changes not yet saved."
               (ghost-companion-test--wait
                (ghost-companion-test--look :reply ghost-companion-test--silent)))
             (let ((batch (ghost-companion-test--file bin "observe.in")))
-              (should (string-search "output /\ncount: 42\ndone\n" batch))
+              (should (string-search (format "output / in %s\ncount: 42\ndone\n" ghost-companion-test--in)
+                                     batch))
               (should-not (string-search "ready" batch)))
             (kill-buffer buf)
             (ghost-companion-log 'note root "after kill")
