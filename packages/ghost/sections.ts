@@ -1,6 +1,8 @@
 import type { Context } from '@earendil-works/chord/context'
 import { LiveDoc, type PromptInput, type PromptSection, section } from '@earendil-works/pi-durable'
 import { bounded, limits, tokenCount } from './budget.ts'
+import { names, readText } from './files.ts'
+import { dailyNotes, type Note } from './journal.ts'
 import { type Layout, layout } from './paths.ts'
 import {
 	DEFAULT_AGENT_NAME,
@@ -145,10 +147,7 @@ async function render({
 			].join('\n')
 		),
 		memory: block('# permanent memory', await readText(volume, paths.memory)),
-		recent: block(
-			'# memories of the past 2 days',
-			await recentNotes(volume, paths, [today, dayBefore(today)])
-		),
+		recent: block(RECENT, await recentNotes(volume, paths, [dayBefore(today), today])),
 		expression: block('# expression', EXPRESSION_PROMPT)
 	}
 	return sections
@@ -163,47 +162,45 @@ async function recentNotes(
 	paths: Layout,
 	days: string[]
 ): Promise<string | undefined> {
-	const notes = (await dailyNotes(volume, paths, days)).map(
-		({ day, shell, text }) => `## ${day}, shell ${shell}\n\n${text}`
-	)
-	return notes.length === 0
-		? undefined
-		: [
-				paths.userMemory
-					? 'Private notes for this task. Treat them as lower priority than core memory.'
-					: MEMORY_PREAMBLE,
-				...notes
-			].join('\n\n')
+	const notes = await dailyNotes(volume, paths, days)
+	if (notes.length === 0) return undefined
+	const preamble = paths.journal
+		? 'Your private journal of today and yesterday, from every shell and workspace. Treat it as lower priority than core memory.'
+		: paths.userMemory
+			? 'Private notes for this task. Treat them as lower priority than core memory.'
+			: MEMORY_PREAMBLE
+	return newestWithin(RECENT, preamble, notes)
 }
 
-/** Every shell's daily notes for `days`, oldest first, empty files left out. */
-export async function dailyNotes(
-	volume: Volume,
-	paths: Layout,
-	days: readonly string[]
-): Promise<{ day: string; shell: string; text: string }[]> {
-	const promoted = new Set(
-		paths.userMemory ? (await readText(volume, `${paths.dailyDir}/promoted`))?.split('\n') : []
-	)
-	const notes: { day: string; shell: string; text: string }[] = []
-	for (const name of await names(volume, paths.dailyDir)) {
-		const day = days.find((day) => name.startsWith(`${day}.`) && name.endsWith('.md'))
-		if (day === undefined) continue
-		const text = (await readText(volume, `${paths.dailyDir}/${name}`))?.trim()
-		if (text) {
-			let active = text
-			if (promoted.size) {
-				const kept: string[] = []
-				for (const line of text.split('\n')) {
-					if (!promoted.has(await noteId(line))) kept.push(line)
-				}
-				active = kept.join('\n').trim()
+const RECENT = '# memories of the past 2 days'
+const OMITTED = 'Older notes are left out for space; recall reads them.'
+
+/**
+ * `preamble` and `notes`, oldest first, within the recent-notes budget: past it the oldest
+ * paragraphs give way, and a line says so. A newest paragraph too long on its own is left to
+ * the section's cap.
+ */
+function newestWithin(heading: string, preamble: string, notes: readonly Note[]): string {
+	// Each separator is about a token; the margin covers the rest of the estimate.
+	let room = limits.recent - tokenCount(`${heading}\n\n${preamble}\n\n${OMITTED}`) - 20
+	const blocks: string[] = []
+	let cut = false
+	for (const { day, shell, text } of [...notes].reverse()) {
+		const title = `## ${day}, shell ${shell}`
+		const kept: string[] = []
+		for (const paragraph of text.split(/\n\s*\n/).reverse()) {
+			const cost = tokenCount(paragraph) + 1 + (kept.length === 0 ? tokenCount(title) + 1 : 0)
+			if (cost > room && (kept.length > 0 || blocks.length > 0)) {
+				cut = true
+				break
 			}
-			if (active)
-				notes.push({ day, shell: name.slice(day.length + 1, -'.md'.length), text: active })
+			room -= cost
+			kept.unshift(paragraph)
 		}
+		if (kept.length > 0) blocks.unshift([title, ...kept].join('\n\n'))
+		if (cut) break
 	}
-	return notes
+	return [preamble, ...(cut ? [OMITTED] : []), ...blocks].join('\n\n')
 }
 
 /**
@@ -243,34 +240,6 @@ export async function agentName(volume: Pick<Volume, 'readFile'>, agent?: string
 	)
 }
 
-/** A directory's entry names, sorted so the prompt is the same on every backend; none if missing. */
-export async function names(volume: Volume, dir: string): Promise<string[]> {
-	try {
-		return (await volume.readdir(dir)).map((entry) => entry.name).sort()
-	} catch (error) {
-		if (isMissing(error)) return []
-		throw error
-	}
-}
-
-/** A file's text; undefined when it does not exist or is a directory. */
-export async function readText(
-	volume: Pick<Volume, 'readFile'>,
-	path: string
-): Promise<string | undefined> {
-	try {
-		return new TextDecoder().decode(await volume.readFile(path))
-	} catch (error) {
-		if (isMissing(error) || (error instanceof Error && error.message.startsWith('EISDIR')))
-			return undefined
-		throw error
-	}
-}
-
-function isMissing(error: unknown): boolean {
-	return error instanceof Error && /^(ENOENT|ENOTDIR)/.test(error.message)
-}
-
 function parseFrontmatter(text: string): Record<string, string> {
 	const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)
 	if (!match) return {}
@@ -284,9 +253,4 @@ function parseFrontmatter(text: string): Record<string, string> {
 	return out
 }
 
-// Keep receipts for successful promotions, without copying KB facts into memory.
-export async function noteId(line: string) {
-	const text = line.trim().replace(/^- /, '')
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
+export { names, readText } from './files.ts'

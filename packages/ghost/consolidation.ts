@@ -8,9 +8,10 @@ import {
 	type TaskRuntime
 } from '@earendil-works/pi-durable'
 import { fits, limits } from './budget.ts'
+import { readText } from './files.ts'
+import { dailyNotes } from './journal.ts'
 import type { Layout } from './paths.ts'
 import { MEMORY_CONSOLIDATION_PROMPT, PRIVATE_CONSOLIDATION_PROMPT } from './prompts.ts'
-import { dailyNotes, readText } from './sections.ts'
 import { dayBefore, dayInTz } from './timezone.ts'
 import { text } from './transcript.ts'
 import type { GhostDeps, GhostStatus, MemoryVolume as Volume } from './types.ts'
@@ -18,7 +19,7 @@ import type { GhostDeps, GhostStatus, MemoryVolume as Volume } from './types.ts'
 /** The task's kind in the state database. */
 const KIND = 'ghost.consolidation'
 /** At most this many days of notes go into one consolidation; older ones stay on disk only. */
-const MAX_DAYS = 7
+export const MAX_DAYS = 7
 
 /**
  * `from` is the first day whose notes are not in core.md yet. A `write` holds the rewrite of

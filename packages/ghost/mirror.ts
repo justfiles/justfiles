@@ -187,12 +187,10 @@ export async function writeShellRecord(
 	shell: ShellRecord,
 	capabilities: readonly string[]
 ): Promise<void> {
-	await volume.mkdir(paths.shellsDir, { recursive: true })
+	const file = paths.shellFile(shell.id)
+	await volume.mkdir(file.slice(0, file.lastIndexOf('/')), { recursive: true })
 	const record = { ...shell, capabilities, lastSeen: new Date().toISOString() }
-	await volume.writeFile(
-		paths.shellFile(shell.id),
-		encode(`${JSON.stringify(record, null, '\t')}\n`)
-	)
+	await volume.writeFile(file, encode(`${JSON.stringify(record, null, '\t')}\n`))
 }
 
 const encode = (text: string) => new TextEncoder().encode(text)

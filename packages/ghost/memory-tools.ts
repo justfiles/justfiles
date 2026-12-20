@@ -1,7 +1,9 @@
 import { bounded, fits, limits } from './budget.ts'
-import { compactMemory } from './consolidation.ts'
+import { compactMemory, MAX_DAYS } from './consolidation.ts'
+import { names, readText } from './files.ts'
+import { journalEntry, noteId, sourceId, sources } from './journal.ts'
 import type { Layout } from './paths.ts'
-import { names, noteId, readText } from './sections.ts'
+import { DEFAULT_TIMEZONE, dayBefore, dayInTz } from './timezone.ts'
 import type { GhostDeps, Tool } from './types.ts'
 
 const bytes = (text: string) => new TextEncoder().encode(text)
@@ -46,7 +48,7 @@ export function memoryTools(
 
 	register<{ text: string }>(
 		'remember',
-		'Keep a self-contained private observation in this task’s daily notes.',
+		`Keep a self-contained private observation in ${paths.journal ? 'your journal' : 'this task’s daily notes'}.`,
 		schema({ text: string }, 'text'),
 		async ({ text }) => {
 			await append(`- ${note(text)}`)
@@ -83,7 +85,9 @@ export function memoryTools(
 
 	register<{ scope: string; path?: string }>(
 		'recall',
-		'Read a skill by its catalogue path, list or read this task’s daily notes, or browse the KB. Omit path to list the root.',
+		paths.journal
+			? 'Read a skill by its catalogue path, list or read your journal (/<shell>/YYYY-MM-DD.md), or browse the KB. Omit path to list the root.'
+			: 'Read a skill by its catalogue path, list or read this task’s daily notes, or browse the KB. Omit path to list the root.',
 		schema(
 			{ scope: { type: 'string', enum: ['skill', 'daily', ...(kb ? ['kb'] : [])] }, path: string },
 			'scope'
@@ -94,6 +98,8 @@ export function memoryTools(
 			if (scope === 'skill' && !paths.skills.some((dir) => file.startsWith(`${dir}/`)))
 				throw new Error('Use a listed skill path')
 			if (!['skill', 'daily', 'kb'].includes(scope)) throw new Error('Unknown scope')
+			if (scope === 'daily' && paths.journal)
+				return bounded(await journalEntry(home, paths, file), 4000, scope).text
 			const target = scope === 'kb' && kb ? kb : home
 			const key = scope === 'daily' ? paths.dailyDir + (file === '/' ? '' : file) : file
 			const text = await readText(target, key)
@@ -128,16 +134,38 @@ export function memoryTools(
 							.join('\n')
 						if (next !== core) await home.writeFile(paths.memory, bytes(next))
 					}
-					await home.mkdir(paths.dailyDir, { recursive: true })
-					const receipts = `${paths.dailyDir}/promoted`
 					const id = await noteId(match)
-					if (!(await readText(home, receipts))?.split('\n').includes(id))
-						await home.appendFile(receipts, bytes(`${id}\n`))
+					const receipts = paths.receipts(deps.shell.id)
+					const held = (await readText(home, receipts))?.split('\n') ?? []
+					const fresh = paths.journal
+						? (await promotedFrom(match)).map((source) => `${id} ${source}`)
+						: [id]
+					const lines = fresh.filter((line) => !held.includes(line))
+					if (lines.length > 0) {
+						await home.mkdir(receipts.slice(0, receipts.lastIndexOf('/')), { recursive: true })
+						await home.appendFile(receipts, bytes(`${lines.join('\n')}\n`))
+					}
 					return 'Recorded in the KB.'
 				})
 			}
 		)
 	return tools
+
+	/**
+	 * The files of notes holding `match` as a line, as receipts name them: of today and of every
+	 * finished day consolidation can still take.
+	 */
+	async function promotedFrom(match: string): Promise<string[]> {
+		const days = [dayInTz(new Date(), deps.settings?.timeZone ?? DEFAULT_TIMEZONE)]
+		while (days.length <= MAX_DAYS) days.unshift(dayBefore(days[0] as string))
+		const found: string[] = []
+		for (const { path } of await sources(home, paths, days)) {
+			const text = (await readText(home, path)) ?? ''
+			if (text.split('\n').some((line) => line.trim().replace(/^- /, '') === match))
+				found.push(sourceId(paths, path))
+		}
+		return found
+	}
 }
 
 function absolute(path: string) {
