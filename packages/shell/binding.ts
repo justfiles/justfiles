@@ -8,16 +8,15 @@ import { volumeCwd } from './paths.ts'
 import { deviceShell } from './tools/bash.ts'
 
 /**
- * Why a request from `origin` may not be served: its workspace or KB is the credential storage
- * in `privateRoot`, or in it. Undefined when neither is. Every tool, an Emacs or custom one too,
- * acts from the origin, so this holds for the whole request.
+ * The refusal of `roots` when one of them is the credential storage in `privateRoot` or inside
+ * it, else undefined. Every tool of a request, Emacs and custom ones too, acts from its roots.
  */
-export function credentialRoot(
+export function refuseCredentials(
 	privateRoot: string,
-	{ workspace, kb }: { workspace: string; kb?: { path: string } | null }
+	...roots: (string | undefined)[]
 ): string | undefined {
-	for (const path of [workspace, kb?.path])
-		if (path && (path === privateRoot || path.startsWith(`${privateRoot}/`)))
+	for (const root of roots)
+		if (root && (root === privateRoot || root.startsWith(`${privateRoot}/`)))
 			return 'Cannot use credential storage as a root'
 }
 
@@ -35,7 +34,7 @@ export function deviceBinding(privateRoot: string): NonNullable<GhostDeps['bind'
 			const real = await realpath(root).catch(() => undefined)
 			if (real !== root || !(await stat(root)).isDirectory())
 				throw new Error(`The workspace ${root} is not there.`)
-			const refusal = credentialRoot(privateRoot, { workspace: root, kb })
+			const refusal = refuseCredentials(privateRoot, root, kb?.path)
 			if (refusal !== undefined) throw new Error(refusal)
 			const denied = volumeCwd(privateRoot, root)
 			const store = fsStore(root, {

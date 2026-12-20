@@ -48,7 +48,7 @@ export function selection(
 			: undefined
 	const kb = key && key !== '-' ? directory(named ?? key) : undefined
 	const kbName = named ? key : options.kb === undefined && kb ? env.GHOST_KB_ID : undefined
-	// A daemon of the older layout, one per workspace and KB, hashed a third part; never this.
+	// Older versions hashed a third part, a daemon per workspace and KB: none of their databases opens.
 	const runtime = join(base, hash(home, agent))
 	return { base, home, agent, root, kb, kbName, runtime }
 }

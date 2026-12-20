@@ -11,7 +11,7 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
 import { openGhost, type ShellRecord } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
-import { credentialRoot, deviceBinding } from './binding.ts'
+import { deviceBinding, refuseCredentials } from './binding.ts'
 import { volumeCredentials } from './credentials.ts'
 import { type Login, serve } from './daemon.ts'
 import { files } from './files.ts'
@@ -59,8 +59,8 @@ export async function main({ base, home, agent, runtime: dir }: Selection): Prom
 			: join(base, 'private')
 		await mkdir(storage, { recursive: true, mode: 0o700 })
 		const privateRoot = await realpath(storage)
-		if (home === privateRoot || home.startsWith(`${privateRoot}/`))
-			throw new Error('Cannot use credential storage as a root')
+		const refusal = refuseCredentials(privateRoot, home)
+		if (refusal !== undefined) throw new Error(refusal)
 		const homeFiles = files(home, privateRoot)
 		await homeFiles.mkdir(`/agents/${agent}`, { recursive: true })
 		const models = createModels({
@@ -82,7 +82,7 @@ export async function main({ base, home, agent, runtime: dir }: Selection): Prom
 		const ghost = await openGhost({
 			// Each turn opens the workspace and KB its input names, and frees them when it ends.
 			bind: deviceBinding(privateRoot),
-			// No task: notes go to this shell's journal, transcripts to its session files.
+			// Without a task, notes from every workspace go to this shell's journal.
 			home: { volume: homeFiles, agent },
 			withMemoryLock: exclusive(join(base, 'memory.lock')),
 			userHome: homedir(),
@@ -115,8 +115,7 @@ export async function main({ base, home, agent, runtime: dir }: Selection): Prom
 				signal: stop.signal,
 				login,
 				quick: createQuick(models, provider, modelId, effort),
-				// Each request names its own workspace and KB; none may be the credential storage.
-				refuse: (origin) => credentialRoot(privateRoot, origin)
+				refuse: ({ workspace, kb }) => refuseCredentials(privateRoot, workspace, kb?.path)
 			})
 		} finally {
 			for (const signal of signals) process.off(signal, shutdown)
