@@ -2,7 +2,6 @@ import {
 	type ConversationId,
 	InboxDoc,
 	LiveDoc,
-	type SubmissionId,
 	type SubmissionRecord,
 	type Tx
 } from '@earendil-works/pi-durable'
@@ -131,18 +130,18 @@ export async function steerRefusal(
 }
 
 /**
- * A steer still queued from somewhere other than `origin`. Pi places a steer still queued when
- * a run ends together with the next follow-up, in one turn: one from `origin` waits for it.
+ * Make each steer still queued from somewhere other than `origin` an ordinary follow-up. Pi
+ * places a steer still queued when a run ends together with the next follow-up, in one turn;
+ * as a follow-up it takes a turn of its own, ahead of the one from `origin`.
  */
-export async function steerElsewhere(
+export async function demoteSteersElsewhere(
 	tx: Tx,
 	conversationId: ConversationId,
 	origin: Origin | undefined
-): Promise<SubmissionId | undefined> {
-	const { items } = await tx.doc(InboxDoc, conversationId)
-	return items.find(
-		(item) => item.mode === 'steer' && !sameBinding(originOf(item.entry?.data), origin)
-	)?.id
+): Promise<void> {
+	for (const item of (await tx.doc(InboxDoc, conversationId)).items)
+		if (item.mode === 'steer' && !sameBinding(originOf(item.entry?.data), origin))
+			item.mode = 'followUp'
 }
 
 /**

@@ -62,11 +62,11 @@ function lastInput(messages: readonly Message[]): string {
 		: content.map((block) => (block.type === 'text' ? block.text : '')).join('')
 }
 
-/** Settles once the ghost says an input is waiting behind the one it answers. */
-function queued(ghost: Ghost): Promise<void> {
+/** Settles once the ghost says `count` inputs are waiting behind the one it answers. */
+function queued(ghost: Ghost, count = 1): Promise<void> {
 	return new Promise((resolve) => {
 		const stop = ghost.watch((event) => {
-			if (event.type === 'status' && event.status.queued > 0) {
+			if (event.type === 'status' && event.status.queued >= count) {
 				stop()
 				resolve()
 			}
@@ -173,13 +173,20 @@ describe('origins', () => {
 		const ghost = await ghostOn(':memory:', [tool])
 		const { wait: thinking, resolve: think } = gate()
 		const { wait: steered, resolve: steer } = gate()
+		const { wait: joining, resolve: join } = gate()
+		const { wait: going, resolve: go } = gate()
 		faux.setResponses([
 			async () => {
 				think()
 				await steered
 				return fauxAssistantMessage(fauxToolCall('where', {}), { stopReason: 'toolUse' })
 			},
-			fauxAssistantMessage(fauxToolCall('where', {}), { stopReason: 'toolUse' }),
+			// The steer is in the turn by its second request.
+			async () => {
+				join()
+				await going
+				return fauxAssistantMessage(fauxToolCall('where', {}), { stopReason: 'toolUse' })
+			},
 			fauxAssistantMessage('Justfiles done.'),
 			fauxAssistantMessage(fauxToolCall('where', {}), { stopReason: 'toolUse' }),
 			fauxAssistantMessage('Ken done.')
@@ -205,8 +212,11 @@ describe('origins', () => {
 			origin: { ...justfiles, file: '/packages/ghost/ghost.test.ts' }
 		})
 		await queued(ghost)
-		const later = ghost.ask('Now Ken.', { id: 'b', origin: ken })
 		steer()
+		await joining
+		const later = ghost.ask('Now Ken.', { id: 'b', origin: ken })
+		await queued(ghost)
+		go()
 
 		expect(await first).toMatchObject({ status: 'done', text: 'Justfiles done.' })
 		expect(await joined).toMatchObject({ status: 'done', text: 'Justfiles done.' })
@@ -287,7 +297,7 @@ describe('origins', () => {
 		])
 	})
 
-	it('withdraws a follow-up waiting on a steer from elsewhere when an abort withdraws the steer', async () => {
+	it('withdraws a steer left over and the follow-ups from elsewhere behind it on abort', async () => {
 		const ghost = await ghostOn(':memory:')
 		const { wait: writing, resolve: write } = gate()
 		faux.setResponses([
@@ -302,18 +312,22 @@ describe('origins', () => {
 		await writing
 		const late = ghost.ask('Also this.', { id: 's', whenBusy: 'steer', origin: justfiles })
 		await queued(ghost)
-		const later = ghost.ask('Now Ken.', { id: 'b', origin: ken })
-		// Nothing tells that it waits: give its admission time to reach the wait.
-		await new Promise((resolve) => setTimeout(resolve, 100))
+		const later = [
+			ghost.ask('Now Ken.', { id: 'b', origin: ken }),
+			ghost.ask('And again.', { id: 'c', origin: ken })
+		]
+		await queued(ghost, 3)
 		await ghost.abort()
 
 		const aborted = { status: 'failed', failure: { kind: 'aborted' } }
-		expect(await late).toMatchObject(aborted)
-		expect(await later).toMatchObject({ id: 'b', ...aborted })
+		for (const withdrawn of [late, ...later]) expect(await withdrawn).toMatchObject(aborted)
 		await first
-		expect(
-			snapshotOf(ghost).transcript.entries.map((e) => e.kind === 'user' && e.text)
-		).not.toContain('Now Ken.')
+		// Kept like any input's: a retry gets the outcome, and starts nothing.
+		expect(await ghost.ask('Now Ken.', { id: 'b', origin: ken })).toMatchObject(aborted)
+		const asked = snapshotOf(ghost).transcript.entries.flatMap((e) =>
+			e.kind === 'user' ? [e.text] : []
+		)
+		expect(asked).toEqual(['Build it.'])
 	})
 
 	it('keeps a retry where it was first sent, refusing it from elsewhere', async () => {

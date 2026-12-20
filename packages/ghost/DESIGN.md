@@ -296,9 +296,9 @@ A custom tool with the same name replaces a built-in.
    environment against that origin, including after queueing, retry or
    recovery. Never mutate a shared working directory to switch turns.
    A steer cannot rebind a running turn. Refuse an incompatible steer
-   and let the user send a follow-up. A follow-up from elsewhere waits
-   to be admitted while a steer is still queued, so the two never share
-   a turn. If a required location disappears,
+   and let the user send a follow-up. A steer still queued when a
+   follow-up from elsewhere arrives becomes a follow-up itself, so the
+   two never share a turn. If a required location disappears,
    report it and never substitute the current buffer's directory.
 4. Keep one Emacs watch and transcript as locations change. Show the
    agent and current location. Open a source link relative to the entry
