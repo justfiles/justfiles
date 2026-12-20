@@ -343,6 +343,22 @@ One comes as a watch connects, and after a reset or a compaction.")
     (setenv "GHOST_WORKSPACE" (or (alist-get 'root selection) (expand-file-name ghost-root)))
     process-environment))
 
+(defun ghost--context-key ()
+  "Cache key for `ghost context' in the effective subprocess environment."
+  (let* ((home (getenv "GHOST_HOME"))
+	 (attrs (file-attributes (expand-file-name "settings.json" home))))
+    ;; Reading the settings can change their access time.
+    (list (getenv "GHOST_WORKSPACE") home (getenv "GHOST_AGENT") (getenv "GHOST_KB")
+	  (getenv "GHOST_SHELL_DIR") (file-attribute-modification-time attrs)
+	  (file-attribute-status-change-time attrs))))
+
+(defun ghost--context ()
+  "Read the selection for the current subprocess environment."
+  (let ((selection (ghost--parse (car (process-lines ghost-program "context")))))
+    (unless (alist-get 'runtime selection)
+      (user-error "Upgrade the ghost CLI for workspace support"))
+    selection))
+
 (defun ghost--resolve-with-key ()
   "Ask the CLI for canonical paths when the selection or settings change."
   (if ghost--draft-selection
@@ -350,15 +366,10 @@ One comes as a watch connects, and after a reset or a compaction.")
     (let* ((ghost-root (file-truename (ghost--workspace)))
 	   (default-directory (file-name-as-directory ghost-root))
 	   (process-environment (ghost--environment))
-	   (settings (expand-file-name "settings.json" ghost-home))
-	   (key (list ghost-root ghost-home (getenv "GHOST_AGENT") (getenv "GHOST_KB")
-		      (getenv "GHOST_SHELL_DIR") (file-attributes settings))))
-      (if (and ghost--selection (equal key ghost--selection-key))
-	  (cons key ghost--selection)
-	(let ((selection (ghost--parse (car (process-lines ghost-program "context")))))
-	  (unless (alist-get 'runtime selection)
-	    (user-error "Upgrade the ghost CLI for workspace support"))
-	  (cons key selection))))))
+	   (key (ghost--context-key)))
+      (cons key (if (and ghost--selection (equal key ghost--selection-key))
+		    ghost--selection
+		  (ghost--context))))))
 
 (defun ghost--resolve ()
   (cdr (ghost--resolve-with-key)))

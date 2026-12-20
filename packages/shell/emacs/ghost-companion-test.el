@@ -2150,7 +2150,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         ;; One observation, after the quiet period.
         (let ((batch (ghost-companion-test--deliver 7 :reply ghost-companion-test--remark)))
           (should (equal (ghost-companion-test--file bin "observe.calls")
-                         (format "observe --json --id %s\n"
+                         (format "observe --json --from=Build --id %s\n"
                                  (cadr (split-string (ghost-companion-test--file bin "observe.calls")
                                                      "--id \\|\n")))))
           (let* ((change (lambda (time old new)
@@ -3237,6 +3237,61 @@ project, and `main' visits Justfiles' main.c, saved with one line."
 (defun ghost-companion-test--in-dir (dir)
   "How an entry's header names the workspace DIR."
   (concat " in " (abbreviate-file-name (directory-file-name dir)) "\n"))
+
+(ert-deftest ghost-companion-test-origin-build-uses-the-invoking-buffers-kb ()
+  (ghost-companion-test--across
+    (with-current-buffer main
+      (setq-local ghost-kb "work")
+      (ghost-companion-test--type 0 "edit ")
+      (ghost-companion-test--build "echo built"))
+    (let ((batch (ghost-companion-test--deliver 3 :reply ghost-companion-test--silent)))
+      (should (equal (ghost-companion-test--origin) (list jf "/kbs/work")))
+      (should (string-search "+edit int main" batch))
+      (should (string-search "echo built" batch)))))
+
+(ert-deftest ghost-companion-test-origin-respects-environment-detachment ()
+  (ghost-companion-test--across
+    (with-current-buffer main
+      (setenv "GHOST_KB" "work")
+      (should (equal (alist-get 'kb (ghost-companion--origin jf)) "/kbs/work"))
+      (setenv "GHOST_KB" "-")
+      (should-not (alist-get 'kb (ghost--resolve)))
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :reply ghost-companion-test--silent))
+      (should (equal (ghost-companion-test--origin) (list jf "-"))))))
+
+(ert-deftest ghost-companion-test-origin-recovers-after-context-fails-on-first-edit ()
+  (ghost-companion-test--across
+    (with-current-buffer main
+      (cl-letf (((symbol-function 'process-lines) (lambda (&rest _) (error "CLI unavailable"))))
+	(ghost-companion-test--type 0 "first "))
+      ;; Both the workspace lookup and the file baseline must be retried.
+      (should (ghost-companion--origin jf))
+      (ghost-companion-test--type 1 "second ")
+      (ghost-companion-test--build "echo recovered"))
+    (let ((batch (ghost-companion-test--deliver 4 :reply ghost-companion-test--silent)))
+      (should (string-search "+first second int main" batch))
+      (should (string-search "echo recovered" batch)))))
+
+(ert-deftest ghost-companion-test-origin-labels-automatic-builds ()
+  (ghost-companion-test--with
+    (with-current-buffer source (ghost-companion-test--build "echo built"))
+    (ghost-companion-test--deliver 3 :reply ghost-companion-test--silent)
+    (should (member "--from=Build" (split-string (ghost-companion-test--file bin "observe.args") "\n")))))
+
+(ert-deftest ghost-companion-test-origin-keeps-a-busy-looks-file-after-switch ()
+  (ghost-companion-test--across
+    (with-current-buffer main
+      ;; A manual look takes the pending build along, even after busy.
+      (ghost-companion-test--build "echo pending")
+      (ghost-companion-test--wait
+       (ghost-companion-test--look :reply ghost-companion-test--busy :exit "3")))
+    (with-current-buffer source
+      (ghost-companion-test--deliver 10 :reply ghost-companion-test--silent))
+    (let ((args (split-string (ghost-companion-test--file bin "observe.args") "\n")))
+      (should (member "--from=Emacs" args))
+      (should (member (concat "--file=" jf "main.c") args))
+      (should (equal (ghost-companion-test--origin) (list jf "-"))))))
 
 (ert-deftest ghost-companion-test-follows-ken-to-justfiles-and-back-on-one-summon ()
   (ghost-companion-test--across

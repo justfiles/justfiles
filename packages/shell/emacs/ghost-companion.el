@@ -191,8 +191,9 @@ origin, TIME when it was written (seconds since the epoch), KIND a
 symbol such as `change', `command' or `look', DIR its directory, ORIGIN
 the selection of its source, PLACE how the ghost names DIR in ORIGIN's
 workspace, TEXT what the ghost reads of it, and LOOK non-nil when it
-asks for a look."
-  seq nth time kind dir origin place text look)
+asks for a look.  FROM and FILE name the source of a requested look,
+even when a busy ghost takes it later."
+  seq nth time kind dir origin place text look from file)
 
 (defvar ghost-companion--session nil)
 
@@ -464,13 +465,14 @@ The cuts prefer line boundaries unless that drops most of either half."
                 (if (= omitted 1) "character" "characters")
                 (substring-no-properties text tail-start))))))
 
-(defun ghost-companion--append (kind dir text &optional look changes no-schedule origin)
+(cl-defun ghost-companion--append (kind dir text &key look changes no-schedule origin from file)
   "Append an already-bounded entry of KIND at DIR with TEXT to the activity log.
 ORIGIN is the selection of its source, captured where it happened; by
 default that of DIR now.  An entry without one, as from a remote source
 or another conversation, is dropped.  With CHANGES, the changed files
 get their entries first.  Schedules an automatic look unless NO-SCHEDULE
-is non-nil.  Return the appended entry, or nil when dropped."
+is non-nil.  LOOK asks for a look with optional source label FROM and
+absolute FILE.  Return the appended entry, or nil when dropped."
   (when-let* ((session ghost-companion--session)
               (expanded (and (stringp dir) (expand-file-name dir)))
               (origin (or origin (ghost-companion--origin expanded))))
@@ -492,7 +494,7 @@ is non-nil.  Return the appended entry, or nil when dropped."
                      :origin origin
                      :place place
                      :text (substring-no-properties text)
-                     :look (and look t)))
+                     :look (and look t) :from from :file file))
              (len (length (ghost-companion--format-entry entry)))
              (cell (list entry))
              (trimmed nil))
@@ -548,7 +550,7 @@ summoned.  Returns nil."
     (ghost-companion--append
      kind dir
      (ghost-companion--cut-middle text ghost-companion--entry-limit)
-     look t))
+     :look look :changes t))
   nil)
 
 (defun ghost-companion-follow (key dir read)
@@ -638,35 +640,24 @@ conversation."
     (ghost-companion--resolve session root)))
 
 (defun ghost-companion--resolve (session root)
-  "What `ghost context' says at ROOT for the home and agent of SESSION, or nil.
-Asked once for as long as `ghost-kb' and the settings file are as they
-were; nil when it fails, or names another conversation or root."
+  "Resolve ROOT for SESSION's home and agent, with the source buffer's KB.
+Cache only successful resolutions.  A failed lookup may work next time."
   (let* ((selection (ghost-session-selection session))
-         (settings (expand-file-name "settings.json" (alist-get 'home selection)))
-         (key (list root ghost-kb
-                    (file-attribute-modification-time (file-attributes settings))))
-         (cache (ghost-session-origins session))
-         (hit (gethash key cache 'miss)))
-    (if (not (eq hit 'miss))
-        hit
-      (puthash
-       key
-       (condition-case nil
-           (let* ((default-directory root)
-                  (process-environment
-                   (let ((ghost-home (alist-get 'home selection))
-                         (ghost-agent (alist-get 'agent selection))
-                         (ghost-root root))
-                     (ghost--environment)))
-                  (_ (when-let* ((base (alist-get 'base selection)))
-                       (setenv "GHOST_SHELL_DIR" base)))
-                  (origin (ghost--parse (car (process-lines ghost-program "context")))))
-             (and (equal (ghost--conversation origin) (ghost--conversation selection))
-                  (stringp (alist-get 'root origin))
-                  (equal (file-name-as-directory (alist-get 'root origin)) root)
-                  origin))
-         (error nil))
-       cache))))
+	 (default-directory root)
+	 (ghost-home (alist-get 'home selection))
+	 (ghost-agent (alist-get 'agent selection))
+	 (ghost-root root)
+	 (process-environment (ghost--environment))
+	 (cache (ghost-session-origins session)))
+    (when-let* ((base (alist-get 'base selection)))
+      (setenv "GHOST_SHELL_DIR" base))
+    (let ((key (ghost--context-key)))
+      (or (gethash key cache)
+	  (when-let* ((origin (ignore-errors (ghost--context)))
+		      ((equal (ghost--conversation origin) (ghost--conversation selection)))
+		      ((stringp (alist-get 'root origin)))
+		      ((equal (file-name-as-directory (alist-get 'root origin)) root)))
+	    (puthash key origin cache))))))
 
 (defun ghost-companion--unmoved (entries origin)
   "ENTRIES whose directory is still of ORIGIN's workspace; the others moved.
@@ -756,26 +747,22 @@ workspace or KB does not."
 
 (defun ghost-companion--entry ()
   "The entry of the file this buffer visits, or nil when it is not followed.
-The first call makes it, with the text of the buffer as its baseline and
-the origin of the file now as its own:
-`ghost-companion--before-change' calls this before the first change."
+The first successful lookup captures the baseline before the edit.
+Leave no entry on failure so the next edit can try again."
   (when-let* ((file buffer-file-name)
 	      (files (ghost-session-files ghost-companion--session)))
-    (let ((entry (or (gethash file files)
-                     (puthash file
-                              (if-let* (((ghost-companion--local-file-p))
-                                        (origin (ghost-companion--origin file))
-                                        ((ignore-errors (ghost-companion--here-p))))
-                                  (let ((text (and (ghost-companion--room-p (buffer-size) nil)
-                                                   (ghost-companion--text))))
-                                    (ghost-companion--file-create
-                                     :text text
-                                     :digest (unless text (ghost-companion--digest))
-                                     :buffer (current-buffer)
-                                     :origin origin))
-                                'other)
-                              files))))
-      (and (ghost-companion--file-p entry) entry))))
+    (or (gethash file files)
+	(when-let* (((ghost-companion--local-file-p))
+		    (origin (ghost-companion--origin file))
+		    ((ignore-errors (ghost-companion--here-p))))
+	  (let ((text (and (ghost-companion--room-p (buffer-size) nil)
+			   (ghost-companion--text))))
+	    (puthash file (ghost-companion--file-create
+			   :text text
+			   :digest (unless text (ghost-companion--digest))
+			   :buffer (current-buffer)
+			   :origin origin)
+		     files))))))
 
 (defun ghost-companion--room-p (size entry)
   "Non-nil when there is room for a baseline of SIZE characters for ENTRY.
@@ -784,7 +771,7 @@ One file and all the copies together have their bounds."
        (let ((kept size))
          (maphash (lambda (_file other)
                     ;; The copy to replace does not count.
-                    (when (and (ghost-companion--file-p other) (not (eq other entry)))
+                    (unless (eq other entry)
                       (cl-incf kept (length (ghost-companion--file-text other)))))
 		  (ghost-session-files ghost-companion--session))
          (<= kept ghost-companion--baselines-limit))))
@@ -849,17 +836,14 @@ Each in the workspace of the file's baseline, with the KB chosen now; a
 file that leads elsewhere now loses its baseline."
   (when-let* ((files (ghost-session-files session)))
     (let (followed)
-      (maphash (lambda (file entry)
-                 (when (ghost-companion--file-p entry)
-                   (push (cons file entry) followed)))
-               files)
+      (maphash (lambda (file entry) (push (cons file entry) followed)) files)
       (pcase-dolist (`(,file . ,entry)
                      (sort followed (lambda (a b) (string< (car a) (car b)))))
         (when (eq session ghost-companion--session)
           (if-let* ((origin (ghost-companion--followed file entry)))
               (setf (ghost-companion--file-origin entry) origin)
             (remhash file files))
-          (when (ghost-companion--file-p (gethash file files))
+          (when (gethash file files)
             ;; Closed or written elsewhere, maybe with edits the log showed
             ;; and nobody saved, or written by another program since:
             ;; compare what was saved.
@@ -874,8 +858,8 @@ file that leads elsewhere now loses its baseline."
                                   (ghost-companion--visit
                                    file (lambda () (ghost-companion--change file entry))))))
                 (ghost-companion--append
-                 'change (file-name-directory (file-truename file)) text nil nil t
-                 origin)))))))))
+                 'change (file-name-directory (file-truename file)) text
+		 :no-schedule t :origin origin)))))))))
 
 (defun ghost-companion--split-lines (text)
   "Lines of TEXT as a vector, ignoring one final newline."
@@ -1003,7 +987,7 @@ written and the baseline starts again from what was read."
                      (ghost-companion--append
                       'output dir
                       (ghost-companion--cut-middle added ghost-companion--entry-limit)
-                      nil nil t (ghost-companion--follow-origin item)))))))))))))
+                      :no-schedule t :origin (ghost-companion--follow-origin item)))))))))))))
 
 (defun ghost-companion--visit (file fn)
   "Call FN where the text of FILE is: its buffer, else a copy of the file.
@@ -1220,14 +1204,15 @@ summoned home and agent will do."
       (let* ((excerpt (let ((ghost-root (alist-get 'root origin)))
                         (ghost-companion--excerpt)))
              (file (file-truename (buffer-file-name)))
-             (file-dir (file-name-directory file))
-             (dir (ghost--local-dir file-dir)))
+             (file-dir (file-name-directory file)))
         (deactivate-mark)
         (unless ghost-companion--session
           (user-error "The ghost companion was dismissed; nothing was sent"))
-        (unless (ghost-companion--append 'look file-dir excerpt t t t origin)
-          (user-error "Ghost cannot say where %s belongs" file))
-        (ghost-companion--flush origin dir file)))))
+        (let ((entry (ghost-companion--append
+		      'look file-dir excerpt :look t :changes t :no-schedule t
+		      :origin origin :from "Emacs" :file file)))
+	  (unless entry (user-error "Ghost cannot say where %s belongs" file))
+	  (ghost-companion--flush entry))))))
 
 (defun ghost-companion--excerpt ()
   "Where the look was invited, and the region or the lines around point."
@@ -1275,44 +1260,48 @@ farthest from point."
                 (format "\n[Omitted: what lies beyond these %d characters around point.]\n"
                         limit))))))
 
-(defun ghost-companion--flush (&optional look dir file)
+(defun ghost-companion--flush (&optional look)
   "Send the unsent log entries of one origin as one batch.
-With LOOK, a manual look's origin, send those of LOOK from DIR, about
-FILE.  Otherwise the changed files get their entries first, and the
-origin is that of the oldest entry that asks for a look; an origin whose
-asking entries all moved since is passed over until a new one asks, as
-is one whose batch cannot start.  Without a batch in flight then, the
-others wait for their time."
+With LOOK, send from that manual entry immediately.  Otherwise log
+changes first and start with the oldest pending request.  Skip an
+origin whose requests have all moved or whose batch cannot start
+until a new entry asks for a look there."
   (unless ghost-companion--session
     (user-error "The ghost companion was dismissed; nothing was sent"))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
   (setq ghost-companion--timer nil)
   (if look
-      (ghost-companion--batch ghost-companion--session look dir file t)
+      (ghost-companion--batch ghost-companion--session (ghost-log-entry-origin look) look)
     (ghost-companion--write-changes)
     (let ((session ghost-companion--session) (done nil) ask)
       (while (and (not done) (eq session ghost-companion--session)
                   (setq ask (ghost-companion--oldest-ask session)))
         (setq done (ghost-companion--batch
-                    session (ghost-log-entry-origin ask) nil nil nil)))))
+                    session (ghost-log-entry-origin ask))))))
   (when ghost-companion--session (ghost-companion--schedule)))
 
-(defun ghost-companion--batch (session origin dir file look)
-  "Send SESSION's unsent entries at ORIGIN from DIR, about FILE; non-nil if sent.
-A manual LOOK goes whatever its entries.  An automatic batch goes from
-the directory of its oldest entry still of ORIGIN that asks for a look;
-without one, its asks are taken as failed."
+(defun ghost-companion--trigger (entries after)
+  "Find the trigger among ENTRIES past position AFTER at their origin.
+A manual look turned away as busy still takes precedence over the
+builds it was sending.  Otherwise use the oldest pending request."
+  (let (oldest manual)
+    (dolist (entry entries)
+      (when (and (> (ghost-log-entry-nth entry) after) (ghost-log-entry-look entry))
+	(unless oldest (setq oldest entry))
+	(when (ghost-log-entry-file entry) (setq manual entry))))
+    (or manual oldest)))
+
+(defun ghost-companion--batch (session origin &optional look)
+  "Send SESSION's unsent entries at ORIGIN; non-nil if sent.
+LOOK is the manual entry being sent now.  A scheduled batch uses the
+trigger still at ORIGIN; without one, its requests are taken as failed."
   (when-let* ((found (ghost-companion--unsent session origin)))
     (pcase-let* ((`(,unsent ,upto ,dropped) found)
-                 (key (ghost-companion--key origin))
-                 (after (ghost-companion--settled session key))
-                 (ask (and (not look)
-                           (seq-find (lambda (entry)
-                                       (and (> (ghost-log-entry-nth entry) after)
-                                            (ghost-log-entry-look entry)))
-                                     unsent))))
+		 (key (ghost-companion--key origin))
+		 (after (ghost-companion--settled session key))
+		 (ask (or look (ghost-companion--trigger unsent after))))
       (cond
-       ((and (not look) (not ask))
+       ((not ask)
         (puthash key (max (gethash key (ghost-session-failed session) 0) upto)
                  (ghost-session-failed session))
         nil)
@@ -1322,11 +1311,9 @@ without one, its asks are taken as failed."
                :text (ghost-companion--fit
                       (ghost-companion--log-batch unsent dropped
                                                   ghost-companion--batch-limit))
-               :dir (or dir
-                        (and ask (ghost--local-dir
-                                  (file-name-as-directory (ghost-log-entry-dir ask))))
-                        (alist-get 'root origin))
-               :file file
+	       :dir (ghost--local-dir (file-name-as-directory (ghost-log-entry-dir ask)))
+	       :from (ghost-log-entry-from ask)
+	       :file (ghost-log-entry-file ask)
                :origin origin
                :session session
                :look (and look t)
@@ -1376,8 +1363,8 @@ Return the process, or nil when the CLI could not run."
                    (make-process
                     :name "ghost-observe"
                     :command `(,ghost-program "observe" "--json"
-                                              ;; A look is invited in Emacs, about its file.
-                                              ,@(and (plist-get batch :look) '("--from=Emacs"))
+					      ,@(when-let* ((from (plist-get batch :from)))
+						  (list (concat "--from=" from)))
                                               ,@(and (plist-get batch :file)
                                                      (list (concat "--file=" (plist-get batch :file))))
                                               "--id" ,(plist-get batch :id))

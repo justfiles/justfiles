@@ -77,7 +77,10 @@ build in."
     (let ((dir (expand-file-name default-directory)))
       (when-let* (((eq major-mode 'compilation-mode))
 		  (session ghost-companion--session)
-		  (origin (ghost-companion--origin dir)))
+		  ;; Resolve the build directory with the caller's KB, including
+		  ;; buffer-local overrides that the compilation buffer lacks.
+		  (origin (with-current-buffer (or (car ghost-companion--from) (current-buffer))
+			    (ghost-companion--origin dir))))
 	(pcase-let ((`(,conversation ,origin . ,from) (ghost-companion--whose origin)))
 	  (when (and conversation
 		     (equal conversation (ghost--conversation (ghost-companion--selection))))
@@ -119,7 +122,7 @@ At ORIGIN, where it started in DIR.  The changes it read were written as
 it started: those made since follow it in the log."
   (ghost-companion--append 'command dir
 			   (ghost-companion--result command outcome start)
-			   t nil nil origin))
+			   :look t :origin origin :from "Build"))
 
 (defun ghost-companion--build-output (start end limit)
   "Output between START and END without ANSI colours, cut in the middle to LIMIT.
