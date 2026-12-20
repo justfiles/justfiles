@@ -1,11 +1,11 @@
 import type { EntryRecord } from '@earendil-works/pi-durable'
 import { type Volume, volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMirror, parseLines } from './mirror.ts'
 import { layout } from './paths.ts'
 import { openNodeSqliteState } from './state/node-sqlite.ts'
-import { dec, put, sessionsOf, stateFile } from './test-support.ts'
+import { dec, enc, put, sessionsOf, stateFile } from './test-support.ts'
 import { ASK, step } from './transcript.ts'
 import type { StateDatabase } from './types.ts'
 
@@ -192,38 +192,70 @@ describe('session mirror', () => {
 		})
 	})
 
-	it('finishes a half-written line and skips what the file already holds', async () => {
-		const { world, state, talk } = await setup()
-		talk.ask('One.', '2026-12-20T12:00:00Z')
-		talk.answer('Two.', '2026-12-20T12:00:01Z')
-		// The binding cannot be saved after the lines are written, as if the process died.
-		let failing = false
-		const flaky: StateDatabase = {
-			...state,
-			exec: (sql) => state.exec(sql),
-			get: (sql, ...params) => state.get(sql, ...params),
-			run: (sql, ...params) => {
-				if (failing) throw new Error('disk I/O error')
-				return state.run(sql, ...params)
-			}
-		}
-		const dying = talk.mirror(flaky)
-		talk.ask('Three.', '2026-12-20T12:00:02Z')
-		await dying.sync()
-		failing = true
-		talk.answer('Four.', '2026-12-20T12:00:03Z')
-		expect(await dying.sync()).toBe(false)
-		await world.appendFile(
-			`${DIR}/2026-12-20T120000.jsonl`,
-			new TextEncoder().encode('{"at":"2026-12-20T12:00:04.000Z","id":5,"ki')
-		)
+	it('restores the lines a crash took from the file, after a half-written one', async () => {
+		const { world, talk } = await setup()
+		const path = `${DIR}/2026-12-20T120000.jsonl`
+		for (const [i, word] of ['One.', 'Two.', 'Three.', 'Four.'].entries())
+			(i % 2 ? talk.answer : talk.ask)(word, `2026-12-20T12:00:0${i}Z`)
+		await talk.mirror().sync()
+		// The machine went down: the last two lines never reached the disk, but for a fragment.
+		const lines = dec(await world.readFile(path)).split('\n')
+		await world.writeFile(path, enc(`${lines.slice(0, 2).join('\n')}\n${lines[2]?.slice(0, 30)}`))
 		talk.ask('Five.', '2026-12-20T12:00:04Z')
 
 		await talk.mirror().sync()
 
-		const text = dec(await world.readFile(`${DIR}/2026-12-20T120000.jsonl`))
-		expect(text).toContain('"id":5,"ki\n')
+		const text = dec(await world.readFile(path))
+		expect(text.split('\n')[2]).toBe(lines[2]?.slice(0, 30))
 		expect(parseLines(text).map(({ id }) => id)).toEqual([1, 2, 3, 4, 5])
+	})
+
+	it('reads the file again after a failed write, so a retry neither loses nor repeats it', async () => {
+		const { world, talk } = await setup()
+		const path = `${DIR}/2026-12-20T120000.jsonl`
+		talk.ask('One.', '2026-12-20T12:00:00Z')
+		const mirror = talk.mirror()
+		await mirror.sync()
+		const append = world.appendFile.bind(world)
+		const writes = vi.spyOn(world, 'appendFile')
+		const ids = async () => parseLines(dec(await world.readFile(path))).map(({ id }) => id)
+		// Half a line, then an error.
+		writes.mockImplementationOnce(async (file, data) => {
+			await append(file, data.slice(0, 20))
+			throw new Error('EIO: i/o error')
+		})
+		talk.answer('Two.', '2026-12-20T12:00:01Z')
+		expect(await mirror.sync()).toBe(false)
+		expect(await mirror.sync()).toBe(true)
+		expect(await ids()).toEqual([1, 2])
+		// A whole line, then an error.
+		writes.mockImplementationOnce(async (file, data) => {
+			await append(file, data)
+			throw new Error('EIO: i/o error')
+		})
+		talk.ask('Three.', '2026-12-20T12:00:02Z')
+		expect(await mirror.sync()).toBe(false)
+		expect(await mirror.sync()).toBe(true)
+
+		expect(await ids()).toEqual([1, 2, 3])
+	})
+
+	it('resumes the file bound for a handoff when the process died before writing it', async () => {
+		const { world, talk } = await setup()
+		talk.ask('Before.', '2026-12-20T08:00:00Z')
+		await talk.mirror().sync()
+		talk.reset('Carry on.', '2026-12-20T09:00:00Z')
+		talk.ask('After.', '2026-12-20T09:00:10Z')
+		const writes = vi.spyOn(world, 'appendFile').mockRejectedValueOnce(new Error('killed'))
+		expect(await talk.mirror().sync()).toBe(false)
+		writes.mockRestore()
+
+		await talk.mirror().sync()
+
+		expect(await said(world)).toEqual({
+			'2026-12-20T080000.jsonl': ['Before.'],
+			'2026-12-20T090000.jsonl': ['reset: Carry on.', 'After.']
+		})
 	})
 
 	it('never claims a file whose creation it did not see through', async () => {

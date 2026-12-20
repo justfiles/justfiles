@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openRotating } from './ghost.ts'
 import { openGhost, type Tool } from './index.ts'
 import { parseLines } from './mirror.ts'
+import { layout } from './paths.ts'
 import { openNodeSqliteState } from './state/node-sqlite.ts'
 import {
 	calls,
@@ -21,6 +22,7 @@ import {
 	tables,
 	toolResults
 } from './test-support.ts'
+import { transcriptTool } from './transcript-tool.ts'
 
 describe('transcript mirror, shell record and transcript tool', () => {
 	const NOW = new Date('2026-10-19T12:00:00Z')
@@ -447,6 +449,28 @@ describe('transcript mirror, shell record and transcript tool', () => {
 			})
 			const ids = Object.values(files).flatMap((lines) => lines.map((line) => line.id))
 			expect(ids).toEqual([...new Set(ids)].sort((a, b) => a - b))
+		})
+
+		it('searches a session that runs past midnight from the day given', async () => {
+			const home = volume(memStore())
+			const lines = [
+				{ at: '2026-12-20T23:59:00.000Z', id: 1, kind: 'user', text: 'Late fern.' },
+				{ at: '2026-12-21T00:01:00.000Z', id: 2, kind: 'user', text: 'Early fern.' }
+			]
+			await put(
+				home,
+				'/agents/main/shells/laptop/2026-12-20T235900.jsonl',
+				lines.map((line) => `${JSON.stringify(line)}\n`).join('')
+			)
+			const tool = transcriptTool(home, layout({ agent: 'main', task: 'work' }), 'UTC')
+			const signal = new AbortController().signal
+
+			const found = await tool.execute(
+				{ action: 'search', query: 'fern', since: '2026-12-21' },
+				{ signal, cwd: '/' }
+			)
+
+			expect(found.text).toBe('Times in UTC.\nlaptop 2026-12-20T235900 #2 00:01 user: Early fern.')
 		})
 
 		it("finds and shows another shell's session", async () => {

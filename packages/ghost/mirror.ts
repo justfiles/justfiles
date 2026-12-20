@@ -97,6 +97,8 @@ export function createMirror(deps: MirrorDeps) {
 					await pass()
 					return true
 				} catch {
+					// A failed write may have left part of a line, or all of it: read the files again.
+					loaded = false
 					return false
 				}
 			})
@@ -160,14 +162,18 @@ function dailyFiles({ volume, paths, shellId, timeZone }: MirrorDeps): Files {
 
 /**
  * A file per session, named by when its first entry was said. The state database binds the
- * session to its file and records how far it is written, so a restart, a changed clock or a
- * newer file from elsewhere never moves it to another. The file says how far it got past that.
- * A reset closes the file; the next session reserves its own with its first entry, a handoff
- * when it has one.
+ * session to its file, so a restart, a changed clock or a newer file from elsewhere never moves
+ * it to another. While a file is bound, the row keeps the entry it follows and the file says how
+ * far it got: the two stores can come back from a crash at different points, and only the file
+ * knows which lines reached it. Between sessions the row keeps how far the export got. A reset
+ * closes the file; the next session reserves its own with its first entry, a handoff when it
+ * has one.
  */
 function sessionFiles({ volume, paths, shellId, timeZone }: MirrorDeps, db: StateDatabase): Files {
 	const dir = paths.shellSessions(shellId)
 	let file: string | undefined
+	// The entry the bound file follows.
+	let start: number | undefined
 	let saved: { file?: string; mark?: number } | undefined
 	return {
 		async load() {
@@ -187,17 +193,18 @@ function sessionFiles({ volume, paths, shellId, timeZone }: MirrorDeps, db: Stat
 			const mark = row.mark ?? undefined
 			saved = { file, mark }
 			if (file === undefined) return { mark }
+			start = mark
 			const path = `${dir}/${file}`
 			const text = (await readText(volume, path)) ?? ''
-			const written = parseLines(text).at(-1)?.id
 			return {
-				mark: Math.max(mark ?? 0, written ?? 0) || undefined,
+				mark: parseLines(text).at(-1)?.id ?? start,
 				torn: text !== '' && !text.endsWith('\n') ? path : undefined
 			}
 		},
 		keeps: (entry) => entry.kind !== 'reset' || !!entry.handoff,
 		async reset(mark) {
-			if (file === undefined) return
+			// A file bound right before a reset opens with its handoff: this is that reset again.
+			if (file === undefined || mark === start) return
 			file = undefined
 			await save(undefined, mark)
 		},
@@ -211,10 +218,13 @@ function sessionFiles({ volume, paths, shellId, timeZone }: MirrorDeps, db: Stat
 					throw error
 				}
 				file = name
+				start = mark
 			}
 			return `${dir}/${file}`
 		},
-		reached: (mark) => save(file, mark)
+		async reached(mark) {
+			if (file === undefined) await save(undefined, mark)
+		}
 	}
 
 	async function save(next: string | undefined, mark: number | undefined) {

@@ -1,7 +1,7 @@
 import { type MirroredEntry, parseLines } from './mirror.ts'
 import type { Layout } from './paths.ts'
 import { names, readText } from './sections.ts'
-import { formatInTimezone } from './timezone.ts'
+import { dayInTz, formatInTimezone } from './timezone.ts'
 import type { Tool, MemoryVolume as Volume } from './types.ts'
 
 /** Of the matches, the newest this many are shown. */
@@ -62,10 +62,12 @@ Each tool call is one line, its name and the start of its input; what a tool ret
 		const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
 		const matches: { shell: string; name: string; n: number; entry: MirroredEntry }[] = []
 		for (const { shell: id, name, path } of await files(shell)) {
-			if (since !== undefined && name.slice(0, 10) < since) continue
+			// A day's file holds no entry from before it; a session can run on past midnight.
+			if (since !== undefined && DAY.test(name) && name < since) continue
 			const entries = parseLines((await readText(volume, path)) ?? '')
 			entries.forEach((entry, i) => {
 				const haystack = said(entry).toLowerCase()
+				if (since !== undefined && dayInTz(new Date(entry.at), timeZone) < since) return
 				if (terms.every((term) => haystack.includes(term)))
 					matches.push({ shell: id, name, n: i + 1, entry })
 			})
