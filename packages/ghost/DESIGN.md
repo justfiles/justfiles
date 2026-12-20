@@ -8,8 +8,9 @@ facts. Neither selects a conversation.
 
 **Today** the [shell](../shell/selection.ts) still selects a daemon and
 database by home, agent, workspace and KB. It also partitions notes and
-transcripts by workspace and KB. The sections below describe the change
-to make. Enable [companion mode](COMPANION.md#what-the-user-controls)
+transcripts by workspace and KB. A home given without a task already
+writes the shell journal below; the shell keeps passing one until the
+shared daemon lands. The sections below describe the change to make. Enable [companion mode](COMPANION.md#what-the-user-controls)
 once to follow activity across Emacs. A workspace change needs no
 second summon and causes no inference on its own.
 Embedders supplying a single `Volume` keep the existing `/.ghost` layout

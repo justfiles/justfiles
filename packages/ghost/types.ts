@@ -13,8 +13,12 @@ export type MemoryVolume = Pick<
 export interface GhostDeps {
 	/** Workspace files. Also holds legacy /.ghost when home is omitted. */
 	volume: Volume
-	/** Fixed for the life of this conversation and its state database. */
-	home?: { volume: MemoryVolume; agent: string; task: string }
+	/**
+	 * Fixed for the life of this conversation and its state database. With a `task`, daily notes
+	 * and transcripts stay that task's. Without one, notes go to the agent's journal for this
+	 * shell, beside the shell record, and recent notes come from every shell and task.
+	 */
+	home?: { volume: MemoryVolume; agent: string; task?: string }
 	/** Optional, independent knowledge base for this task. */
 	kb?: MemoryVolume
 	/** Serialize shared home writes across daemons on this device. */

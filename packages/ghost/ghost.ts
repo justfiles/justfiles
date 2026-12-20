@@ -46,7 +46,7 @@ import {
 	silentRound,
 	staySilent
 } from './observe.ts'
-import { layout } from './paths.ts'
+import { isId, layout } from './paths.ts'
 import {
 	currentGeneration,
 	dropOtherGenerations,
@@ -107,6 +107,9 @@ export async function openRotating(deps: GhostDeps, maxBytes: number): Promise<G
 			!(Number.isInteger(boundary) && boundary >= 0 && boundary < 24)
 		)
 			throw new Error(`dayBoundary is an hour from 0 to 23, or false, not ${boundary}`)
+		// A journal names its directory after the shell.
+		if (deps.home && deps.home.task === undefined && !isId(deps.shell.id))
+			throw new Error(`shell id \`${deps.shell.id}\` cannot name a journal directory`)
 		return await conversation(deps, (emit) => openOn(deps, maxBytes, emit))
 	} catch (error) {
 		await deps.state.close()
@@ -189,7 +192,7 @@ async function openOn(
 	])
 	const ownTools = builtIn([
 		transcriptTool(volume, paths, timeZone),
-		...memoryTools(deps, paths, notes.append)
+		...memoryTools(deps, paths, (text) => notes.append(text, 'remember'))
 	])
 	const machineTools = shellTools.map((t) => t.name)
 	if (deps.bash?.scope === 'device' && !machineTools.includes('bash')) machineTools.push('bash')
@@ -256,7 +259,7 @@ async function openOn(
 									await notes.take(messages, context.abortSignal),
 									context
 								))
-							await notes.append(note)
+							await notes.append(note, 'compaction')
 						} catch {
 							// A lost note must not fail the compaction, and with it the turn waiting on it.
 						}
@@ -466,7 +469,7 @@ async function openOn(
 			const [previous] = (await root.entries(query, 1, undefined, context)).items
 			if (previous) {
 				const { messages } = await root.context(context, { at: previous.id })
-				await notes.append(await notes.take(messages, context.abortSignal))
+				await notes.append(await notes.take(messages, context.abortSignal), 'reset')
 			}
 			await markNoted(reset, context)
 		}

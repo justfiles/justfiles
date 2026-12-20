@@ -69,7 +69,7 @@ Your identity, user profile, shared user memory and your private core are suppli
 Use remember for private notes, observations and uncertainty. Keep task details in this conversation.
 Use rememberUser only for explicit or well-established preferences or facts about the user
 that apply across all agents and projects. Never store KB links in memory.
-Use recall for a listed skill, older notes or a KB page, and transcript for this task's history.
+${paths.journal ? 'Use recall for a listed skill, older journal days or a KB page, and transcript for past conversations.' : "Use recall for a listed skill, older notes or a KB page, and transcript for this task's history."}
 ${kb ? 'Consult the KB on demand with recall. Record supported facts and attributed decisions with recordFact, including evidence. Keep opinions private.' : 'No KB attached. Keep observations private and report any requested KB write as unavailable.'}
 Do not claim a write succeeded until the tool confirms it.${daily ? ' A new session starts each day.' : ''}`
 	return `Everything you work on is files on one Volume you share with the user and their
