@@ -7,10 +7,13 @@ A knowledge base (KB) tells it where to look up and record established
 facts. Neither selects a conversation.
 
 **Today** the [shell](../shell/selection.ts) still selects a daemon and
-database by home, agent, workspace and KB. It also partitions notes and
-transcripts by workspace and KB. A home given without a task already
-writes the shell journal below; the shell keeps passing one until the
-shared daemon lands. The sections below describe the change to make. Enable [companion mode](COMPANION.md#what-the-user-controls)
+database by home, agent, workspace and KB. It also partitions notes by
+workspace and KB. A home given without a task already writes the shell
+journal below; the shell keeps passing one until the shared daemon lands.
+Transcripts already follow the layout below, a file per session in the
+shell's directory; the transcript tool reads those and the older
+task-scoped day files. The sections below describe the change to make.
+Enable [companion mode](COMPANION.md#what-the-user-controls)
 once to follow activity across Emacs. A workspace change needs no
 second summon and causes no inference on its own.
 Embedders supplying a single `Volume` keep the existing `/.ghost` layout
@@ -208,11 +211,16 @@ and credentials local, outside the portable home.
   time zone. Use a time and a short place name where helpful. Multiple
   sessions can contribute to a day. A session can span midnight.
 - **Transcript.** One `YYYY-MM-DDTHHmmss.jsonl` per session, named by its
-  local start time. Reserve the name exclusively. On collision only, try
-  `-1`, `-2` and so on before the extension. Persist the chosen name and
-  export progress with that session. Resume the same file after restart,
-  even after a clock change. Never infer the active session or export
-  position from the largest filename in the directory.
+  local start time: when its first entry was said, a handoff or the first
+  ask. A session with no entries leaves no file. Reserve the name
+  exclusively. On collision only, try `-1`, `-2` and so on before the
+  extension. Persist the chosen name and export progress with that
+  session, in a state table that outlives cleanup. Resume the same file
+  after restart, even after a clock change. Never infer the active session
+  or export position from the largest filename in the directory. A name
+  created but never bound, after a crash, stays empty and unclaimed. On
+  first open, a conversation mirrored by day carries on after its last
+  mirrored entry.
 - **Contents.** Keep the [mirror](mirror.ts) a readable, searchable record.
   Preserve timestamps, visible messages, compact tool call descriptions and
   useful origin labels. Keep raw observations, silent completions, tool

@@ -146,6 +146,27 @@ export async function put(world: Volume, path: string, text: string) {
 
 export const today = () => new Date().toISOString().slice(0, 10)
 
+/** The session transcripts of `shell` in a home, by file name, each as its text. */
+export async function sessionsOf(
+	home: Volume,
+	agent = 'main',
+	shell = 'test'
+): Promise<Record<string, string>> {
+	const dir = `/agents/${agent}/shells/${shell}`
+	if (!(await home.exists(dir))) return {}
+	const files: Record<string, string> = {}
+	for (const { name } of await home.readdir(dir))
+		if (name.endsWith('.jsonl')) files[name] = dec(await home.readFile(`${dir}/${name}`))
+	return files
+}
+
+/** The one session transcript of `shell` in a home, as its text. */
+export async function sessionOf(home: Volume, agent = 'main', shell = 'test'): Promise<string> {
+	const texts = Object.values(await sessionsOf(home, agent, shell))
+	expect(texts).toHaveLength(1)
+	return texts[0] as string
+}
+
 export async function dailyOf(world: Volume, day: string) {
 	return dec(await world.readFile(`/.ghost/daily/${day}.test.md`))
 }

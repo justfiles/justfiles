@@ -1,9 +1,15 @@
 import type { EntryRecord } from '@earendil-works/pi-durable'
 import type { Layout } from './paths.ts'
+import { TRANSCRIPT_BINDING } from './rotation.ts'
 import { names, readText } from './sections.ts'
-import { dayInTz } from './timezone.ts'
+import { dayInTz, formatInTimezone } from './timezone.ts'
 import { step } from './transcript.ts'
-import type { ShellRecord, TranscriptEntry, MemoryVolume as Volume } from './types.ts'
+import type {
+	ShellRecord,
+	StateDatabase,
+	TranscriptEntry,
+	MemoryVolume as Volume
+} from './types.ts'
 
 /**
  * One line of a mirrored transcript: an entry and when it was said, as an ISO time. The
@@ -35,28 +41,38 @@ interface MirrorDeps {
 	scan(after: number | undefined): AsyncIterable<EntryRecord>
 	/** Whether the entries after `id` answer an observation; false for none. */
 	observingAfter(id: number | undefined): Promise<boolean>
+	/**
+	 * Where each session's file is bound to it. With it, a session has a file of its own under
+	 * the shell's directory; without it, as in a single Volume, the shell has a file per day.
+	 */
+	state?: StateDatabase
+}
+
+/** The files a mirror writes to, and what it has written so far. */
+interface Files {
+	/** The id of the newest entry written, and the file in use when it ends mid-line. */
+	load(): Promise<{ mark?: number; torn?: string }>
+	/** Whether the file keeps `entry`, which people see. */
+	keeps(entry: Exclude<TranscriptEntry, { kind: 'tool' }>): boolean
+	/** A reset follows `mark`, the last entry handled. */
+	reset(mark: number | undefined): Promise<void>
+	/** The file for an entry said `at`, following `mark`. */
+	path(at: Date, mark: number | undefined): Promise<string>
+	/** Every entry through `mark` is handled. */
+	reached(mark: number | undefined): Promise<void>
 }
 
 /**
- * This shell's conversation on the Volume, a JSONL file per day, each entry appended once and
- * in order. An entry goes to the day it was said, or to the newest file's day when that is
- * later (an entry without a time, a changed time zone), so the newest file always holds the
- * newest entry. That is read back at open, and a reopened ghost carries on from it. `sync` runs one pass at a time; calls during a pass
- * share the one queued after it. Of an observation it keeps only a remark, as the transcript does.
+ * This shell's conversation on the Volume, each entry appended once and in order. `sync`
+ * runs one pass at a time; calls during a pass share the one queued after it. Of an
+ * observation it keeps only a remark, as the transcript does.
  */
-export function createMirror({
-	volume,
-	paths,
-	shellId,
-	timeZone,
-	scan,
-	observingAfter
-}: MirrorDeps) {
-	const dir = paths.shellTranscripts(shellId)
+export function createMirror(deps: MirrorDeps) {
+	const { volume, scan, observingAfter } = deps
+	const files = deps.state ? sessionFiles(deps, deps.state) : dailyFiles(deps)
 	// Read from the files by the first pass; passes run one at a time.
 	let loaded = false
 	let mark: number | undefined
-	let day: string | undefined
 	let torn: string | undefined
 	// Whether the entries after the mark answer an observation, whose work it leaves out.
 	let observing = false
@@ -90,21 +106,20 @@ export function createMirror({
 
 	async function pass(): Promise<void> {
 		if (!loaded) {
-			;({ mark, day, torn } = await newest())
+			;({ mark, torn } = await files.load())
 			observing = await observingAfter(mark)
 			loaded = true
 		}
 		for await (const record of scan(mark)) {
+			if (record.kind === 'pi.reset') await files.reset(mark)
 			// Stepping a record twice, after a failed pass, gives the same state.
 			const shown = step(record, observing)
 			observing = shown.observing
 			const entry = shown.entry
-			if (entry !== undefined && entry.kind !== 'tool') {
+			if (entry !== undefined && entry.kind !== 'tool' && files.keeps(entry)) {
 				const at = new Date(entry.at ?? Date.now())
-				const said = dayInTz(at, timeZone)
-				if (day === undefined || said > day) day = said
-				const path = paths.transcript(shellId, day)
-				await volume.mkdir(dir, { recursive: true })
+				const path = await files.path(at, mark)
+				await volume.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true })
 				// A line a dying process left half written ends before this one starts.
 				const separator = torn === path ? '\n' : ''
 				await volume.appendFile(
@@ -115,27 +130,139 @@ export function createMirror({
 			}
 			mark = record.id
 		}
-	}
-
-	/**
-	 * The id of the newest mirrored entry, from the newest file that holds one; the newest
-	 * file's day; and that file when it ends mid-line.
-	 */
-	async function newest() {
-		const days = (await names(volume, dir)).filter((name) => name.endsWith('.jsonl'))
-		const last = days.at(-1)
-		let mark: number | undefined
-		let torn: string | undefined
-		for (const day of [...days].reverse()) {
-			const path = `${dir}/${day}`
-			const text = (await readText(volume, path)) ?? ''
-			if (day === last && text !== '' && !text.endsWith('\n')) torn = path
-			mark = parseLines(text).at(-1)?.id
-			if (mark !== undefined) break
-		}
-		return { mark, day: last?.slice(0, -'.jsonl'.length), torn }
+		await files.reached(mark)
 	}
 }
+
+/**
+ * A file per day, as a single Volume keeps it. An entry goes to the day it was said, or to
+ * the newest file's day when that is later (an entry without a time, a changed time zone), so
+ * the newest file always holds the newest entry, and a reopened mirror carries on from it.
+ */
+function dailyFiles({ volume, paths, shellId, timeZone }: MirrorDeps): Files {
+	let day: string | undefined
+	return {
+		async load() {
+			const newest = await newestDay(volume, paths.shellTranscripts(shellId))
+			day = newest.day
+			return newest
+		},
+		keeps: () => true,
+		reset: async () => {},
+		async path(at) {
+			const said = dayInTz(at, timeZone)
+			if (day === undefined || said > day) day = said
+			return paths.transcript(shellId, day)
+		},
+		reached: async () => {}
+	}
+}
+
+/**
+ * A file per session, named by when its first entry was said. The state database binds the
+ * session to its file and records how far it is written, so a restart, a changed clock or a
+ * newer file from elsewhere never moves it to another. The file says how far it got past that.
+ * A reset closes the file; the next session reserves its own with its first entry, a handoff
+ * when it has one.
+ */
+function sessionFiles({ volume, paths, shellId, timeZone }: MirrorDeps, db: StateDatabase): Files {
+	const dir = paths.shellSessions(shellId)
+	let file: string | undefined
+	let saved: { file?: string; mark?: number } | undefined
+	return {
+		async load() {
+			await db.exec(
+				`CREATE TABLE IF NOT EXISTS ${TRANSCRIPT_BINDING} (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), file TEXT, mark INTEGER)`
+			)
+			const row = await db.get<{ file: string | null; mark: number | null }>(
+				`SELECT file, mark FROM ${TRANSCRIPT_BINDING}`
+			)
+			if (row === undefined) {
+				// The first open since this conversation was mirrored by day: carry on after it.
+				const { mark } = await newestDay(volume, paths.shellTranscripts(shellId))
+				await save(undefined, mark)
+				return { mark }
+			}
+			file = row.file ?? undefined
+			const mark = row.mark ?? undefined
+			saved = { file, mark }
+			if (file === undefined) return { mark }
+			const path = `${dir}/${file}`
+			const text = (await readText(volume, path)) ?? ''
+			const written = parseLines(text).at(-1)?.id
+			return {
+				mark: Math.max(mark ?? 0, written ?? 0) || undefined,
+				torn: text !== '' && !text.endsWith('\n') ? path : undefined
+			}
+		},
+		keeps: (entry) => entry.kind !== 'reset' || !!entry.handoff,
+		async reset(mark) {
+			if (file === undefined) return
+			file = undefined
+			await save(undefined, mark)
+		},
+		async path(at, mark) {
+			if (file === undefined) {
+				const name = await reserve(at)
+				try {
+					await save(name, mark)
+				} catch (error) {
+					await volume.rm(`${dir}/${name}`, { force: true }).catch(() => {})
+					throw error
+				}
+				file = name
+			}
+			return `${dir}/${file}`
+		},
+		reached: (mark) => save(file, mark)
+	}
+
+	async function save(next: string | undefined, mark: number | undefined) {
+		if (saved !== undefined && saved.file === next && saved.mark === mark) return
+		await db.run(
+			`INSERT INTO ${TRANSCRIPT_BINDING} (singleton, file, mark) VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET file = excluded.file, mark = excluded.mark`,
+			next ?? null,
+			mark ?? null
+		)
+		saved = { file: next, mark }
+	}
+
+	/** Create the file for a session begun `at`, numbered past any name already taken. */
+	async function reserve(at: Date): Promise<string> {
+		await volume.mkdir(dir, { recursive: true })
+		const start = formatInTimezone(at, timeZone).slice(0, 19).replaceAll(':', '')
+		for (let n = 0; ; n++) {
+			const name = `${start}${n === 0 ? '' : `-${n}`}.jsonl`
+			try {
+				await volume.writeFile(`${dir}/${name}`, new Uint8Array(), { exclusive: true })
+				return name
+			} catch (error) {
+				if (!(error instanceof Error && error.message.startsWith('EEXIST'))) throw error
+			}
+		}
+	}
+}
+
+/**
+ * Of a shell's day files, the id of the newest mirrored entry, from the newest file that holds
+ * one; the newest file's day; and that file when it ends mid-line.
+ */
+async function newestDay(volume: Volume, dir: string) {
+	const days = (await names(volume, dir)).filter((name) => DAY_FILE.test(name))
+	const last = days.at(-1)
+	let mark: number | undefined
+	let torn: string | undefined
+	for (const day of [...days].reverse()) {
+		const path = `${dir}/${day}`
+		const text = (await readText(volume, path)) ?? ''
+		if (day === last && text !== '' && !text.endsWith('\n')) torn = path
+		mark = parseLines(text).at(-1)?.id
+		if (mark !== undefined) break
+	}
+	return { mark, day: last?.slice(0, -'.jsonl'.length), torn }
+}
+
+const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/
 
 /**
  * The entries of one transcript file; a line that does not parse is skipped. A file mirrored
@@ -159,7 +286,12 @@ export function parseLines(text: string): MirroredEntry[] {
 	return entries
 }
 
+/** An entry as the mirror keeps it; an ask's request id only routes its answer. */
 function mirrored(entry: Exclude<TranscriptEntry, { kind: 'tool' }>, at: Date): MirroredEntry {
+	if (entry.kind === 'user') {
+		const { askId: _, ...said } = entry
+		return { at: at.toISOString(), ...said }
+	}
 	if (entry.kind !== 'assistant') return { at: at.toISOString(), ...entry }
 	return { at: at.toISOString(), ...entry, toolCalls: entry.toolCalls.map(digest) }
 }

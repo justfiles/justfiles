@@ -319,6 +319,8 @@ async function openOn(
 		paths,
 		shellId: deps.shell.id,
 		timeZone,
+		// A home keeps a transcript per session; a single Volume, its files by day.
+		state: deps.home ? deps.state : undefined,
 		async *scan(after) {
 			// The mirror's ids run on across generations; pi's start again in each.
 			const own = after === undefined || after < idsBefore ? undefined : after - idsBefore

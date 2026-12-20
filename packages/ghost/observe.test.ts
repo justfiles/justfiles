@@ -18,10 +18,10 @@ import {
 	put,
 	record,
 	rotateAndReopen,
+	sessionOf,
 	shellTool,
 	snapshotOf,
 	stateFile,
-	today,
 	toolResults
 } from './test-support.ts'
 
@@ -63,9 +63,7 @@ describe('observations', () => {
 		await ghost.close()
 		expect(JSON.stringify(events)).not.toContain('Unfinished')
 		expect(JSON.stringify(snapshotOf(await reopen()))).not.toContain('Unfinished')
-		expect(
-			dec(await home.readFile(`/agents/sensei/transcripts/counter/test/${today()}.jsonl`))
-		).not.toContain('Unfinished')
+		expect(await sessionOf(home, 'sensei')).not.toContain('Unfinished')
 	})
 
 	/** A ghost with its own home, workspace and state file, as a shell opens it. */
@@ -152,9 +150,7 @@ describe('observations', () => {
 
 		// The mirror agrees, and so does a reopened ghost.
 		await ghost.close()
-		const mirrored = parseLines(
-			dec(await home.readFile(`/agents/sensei/transcripts/counter/test/${today()}.jsonl`))
-		)
+		const mirrored = parseLines(await sessionOf(home, 'sensei'))
 		expect(mirrored.map(({ id, kind }) => ({ id, kind }))).toEqual(
 			visible.map(({ id, kind }) => ({ id, kind }))
 		)
@@ -681,9 +677,7 @@ describe('observations', () => {
 			expect(statuses.some((status) => status.observing)).toBe(true)
 
 			await ghost.close()
-			const mirrored = dec(
-				await home.readFile(`/agents/sensei/transcripts/counter/test/${today()}.jsonl`)
-			)
+			const mirrored = await sessionOf(home, 'sensei')
 			expect(parseLines(mirrored)).toHaveLength(conversation.length)
 			expect(mirrored).not.toMatch(/read_source|line 40|as saved on disk/)
 			expect(snapshotOf(await reopen()).transcript.entries).toEqual(visible)
