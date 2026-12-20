@@ -57,7 +57,7 @@ import {
 } from './rotation.ts'
 import { ghostSections } from './sections.ts'
 import { DEFAULT_TIMEZONE, sessionDay } from './timezone.ts'
-import { ASK, createTranscript, type Loaded, OBSERVE } from './transcript.ts'
+import { ASK, createTranscript, type Loaded, OBSERVE, placeOf } from './transcript.ts'
 import { transcriptTool } from './transcript-tool.ts'
 import type {
 	Ghost,
@@ -322,10 +322,15 @@ async function openOn(
 		} while (cursor)
 	}
 
-	async function observingThrough(id: EntryId) {
+	/** The newest input or reset through `id`, which the entries after it answer. */
+	async function inputThrough(id: EntryId) {
 		for await (const entry of history(context, id))
-			if (BOUNDARIES.includes(entry.kind)) return entry.kind === OBSERVE
-		return false
+			if (BOUNDARIES.includes(entry.kind)) return entry
+		return undefined
+	}
+
+	async function observingThrough(id: EntryId) {
+		return (await inputThrough(id))?.kind === OBSERVE
 	}
 
 	async function* resets(head: EntryRecord | undefined, ctx: Context, through = 0) {
@@ -379,9 +384,13 @@ async function openOn(
 	const loadAt = async (at?: EntryId): Promise<Loaded> => {
 		const { entries: records, head } = await root.context(context, { at })
 		const first = records.find((record) => record.head === undefined)?.id
-		const observing = first !== undefined && (await observingThrough((first - 1) as EntryId))
-		for await (const reset of resets(head, context)) return { records, observing, reset }
-		return { records, observing }
+		const input = first === undefined ? undefined : await inputThrough((first - 1) as EntryId)
+		const before = {
+			observing: input?.kind === OBSERVE,
+			place: input && placeOf(input, undefined)
+		}
+		for await (const reset of resets(head, context)) return { records, ...before, reset }
+		return { records, ...before }
 	}
 	const initial = await loadAt()
 	const transcript = createTranscript(initial, stream.value, loadAt, {

@@ -6,11 +6,11 @@
 
 (declare-function ghost-companion--selection "ghost-companion")
 (defvar ghost-companion--entry-limit)
-(defvar ghost-companion--summon)
 (declare-function ghost-companion--cut "ghost-companion")
 (declare-function ghost-companion--append "ghost-companion")
 (declare-function ghost-companion--write-changes "ghost-companion")
-(declare-function ghost-companion--within-p "ghost-companion")
+(declare-function ghost-companion--origin "ghost-companion")
+(defvar ghost-companion--session)
 (declare-function ghost-companion--here-p "ghost-companion")
 
 (defconst ghost-companion--command-limit 1000
@@ -19,10 +19,11 @@
 (defvar compilation-arguments)
 
 (defvar-local ghost-companion--job nil
-  "The build that runs in this buffer, as (SUMMON DIR COMMAND START FROM).
-SUMMON is the summon identity that saw it start, in DIR.  Its output
-starts at START.  FROM is the buffer it was started in, nil for one run
-again from this one.")
+  "The build that runs in this buffer, as (SESSION ORIGIN DIR COMMAND START FROM).
+SESSION is what the companion collected when it saw the build start, in
+DIR, whose origin was ORIGIN: its entry goes there, whatever is selected
+when it ends.  Its output starts at START.  FROM is the buffer it was
+started in, nil for one run again from this one.")
 
 (defvar ghost-companion--from nil
   "As a build starts, (BUFFER . ARGUMENTS) of where `compile' was called.
@@ -30,9 +31,10 @@ ARGUMENTS is the `compilation-arguments' of BUFFER then: those of its
 last build, when it is the buffer of one.")
 
 (defvar-local ghost-companion--started nil
-  "The build last seen to start in this buffer, as (ARGUMENTS . CONVERSATION).
+  "The build last seen to start here, as (ARGUMENTS CONVERSATION . ORIGIN).
 ARGUMENTS is its `compilation-arguments', a list made anew for each
-start, and CONVERSATION the one it is of, nil when that was not told.")
+start, CONVERSATION the one it is of, nil when that was not told, and
+ORIGIN where it ran.")
 (put 'ghost-companion--started 'permanent-local t)
 
 (defun ghost-companion--start-from (start &rest args)
@@ -42,17 +44,18 @@ tell where it was started."
   (let ((ghost-companion--from (cons (current-buffer) compilation-arguments)))
     (apply start args)))
 
-(defun ghost-companion--whose ()
-  "Whose the build is that starts in this buffer, as (CONVERSATION . FROM).
+(defun ghost-companion--whose (origin)
+  "Whose the build is that starts in this buffer, as (CONVERSATION ORIGIN . FROM).
 It is of the conversation `ghost-ask' reaches from FROM, the buffer it
 is started in, with all that is set there: such a build may be of the
-file of that buffer alone.  Run again from its own buffer it stays of
-the conversation it was of, and FROM is nil.  That is forgotten when a
-build started here since that was not seen, as while dismissed, and
-does not go for another command given here: then this buffer is one as
-any other to start a build in."
+file of that buffer alone.  Its ORIGIN is that of where it runs.  Run
+again from its own buffer it stays of the conversation and origin it was
+of, and FROM is nil.  That is forgotten when a build started here since
+that was not seen, as while dismissed, and does not go for another
+command given here: then this buffer is one as any other to start a
+build in."
   (pcase-let* ((`(,from . ,last) ghost-companion--from)
-	       (`(,seen . ,kept) ghost-companion--started)
+	       (`(,seen ,kept . ,kept-origin) ghost-companion--started)
 	       ;; The same command, not another one given in this buffer.
 	       (again (and seen (eq from (current-buffer)) (eq last seen)
 			   (equal compilation-arguments seen)))
@@ -63,34 +66,40 @@ any other to start a build in."
 		(if again
 		    kept
 		  (with-current-buffer from
-		    (ignore-errors (ghost--resolve))))))
-    (setq ghost-companion--started (cons compilation-arguments conversation))
-    (cons conversation from)))
+		    (ghost--conversation (ignore-errors (ghost--resolve))))))
+	       (origin (if again kept-origin origin)))
+    (setq ghost-companion--started (cons compilation-arguments (cons conversation origin)))
+    (cons conversation (cons origin from))))
 
 (defun ghost-companion--build-started (_process)
+  "Note the build that starts in this buffer: where it runs, and whose it is."
   (with-demoted-errors "ghost: %S"
     (let ((dir (expand-file-name default-directory)))
-      (when (and ghost-companion--summon
-		 (eq major-mode 'compilation-mode)
-		 (ghost-companion--within-p dir))
-	(pcase-let ((`(,conversation . ,from) (ghost-companion--whose)))
-	  (when (and conversation (equal conversation (ghost-companion--selection)))
+      (when-let* (((eq major-mode 'compilation-mode))
+		  (session ghost-companion--session)
+		  (origin (ghost-companion--origin dir)))
+	(pcase-let ((`(,conversation ,origin . ,from) (ghost-companion--whose origin)))
+	  (when (and conversation
+		     (equal conversation (ghost--conversation (ghost-companion--selection))))
 	    ;; The changes come before the command that reads them.
 	    (ghost-companion--write-changes)
 	    (setq ghost-companion--job
-		  (list ghost-companion--summon dir (car compilation-arguments)
-			(point-max) from))))))))
+		  (list session origin dir (car compilation-arguments) (point-max) from))))))))
 
 (defun ghost-companion--build-finished (buffer outcome)
+  "Write the entry of the build that ended in BUFFER, at the origin it started in.
+Not one of a dismissed summon or an earlier session, nor one whose
+buffer it was started from asks in another conversation by now."
   (with-demoted-errors "ghost: %S"
     (with-current-buffer buffer
-      (pcase-let ((`(,summon ,dir ,command ,start ,from) ghost-companion--job))
+      (pcase-let ((`(,session ,origin ,dir ,command ,start ,from) ghost-companion--job))
 	(setq ghost-companion--job nil)
-	(when (and summon
-		   (eq summon ghost-companion--summon)
+	(when (and session
+		   (eq session ghost-companion--session)
 		   (or (not (buffer-live-p from))
-		       (with-current-buffer from (ghost-companion--here-p))))
-	  (ghost-companion--report-build dir command (string-trim outcome) start))))))
+		       (with-current-buffer from
+			 (ignore-errors (ghost-companion--here-p)))))
+	  (ghost-companion--report-build origin dir command (string-trim outcome) start))))))
 
 (defun ghost-companion--start-builds ()
   "Install hooks to log finished builds for the summoned companion."
@@ -104,13 +113,13 @@ any other to start a build in."
   (remove-hook 'compilation-start-hook #'ghost-companion--build-started)
   (remove-hook 'compilation-finish-functions #'ghost-companion--build-finished))
 
-(defun ghost-companion--report-build (dir command outcome start)
+(defun ghost-companion--report-build (origin dir command outcome start)
   "Write the `command' entry of a build that ended, which asks for a look.
-The changes it read were written as it started: those made since follow
-it in the log."
+At ORIGIN, where it started in DIR.  The changes it read were written as
+it started: those made since follow it in the log."
   (ghost-companion--append 'command dir
 			   (ghost-companion--result command outcome start)
-			   t))
+			   t nil nil origin))
 
 (defun ghost-companion--build-output (start end limit)
   "Output between START and END without ANSI colours, cut in the middle to LIMIT.

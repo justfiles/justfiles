@@ -144,3 +144,70 @@ it('keeps hiding the observation a watch gap or compaction cut the context into'
 		{ type: 'entry', entry: { id: 10, kind: 'user' } }
 	])
 })
+
+it('places each entry in the workspace of the input it answers, live and in a snapshot', async () => {
+	const from = (record: EntryRecord, workspace: string): EntryRecord => ({
+		...record,
+		data: { id: `x${record.id}`, origin: { workspace, cwd: '/', kb: null } }
+	})
+	const view = { conversation, entries: [answer(1, 'before'), from(ask(2), '/ken')], docs: {} }
+	const transcript = createTranscript({ records: view.entries, observing: false }, view, vi.fn())
+	const live = await transcript.apply({
+		...view,
+		entries: [answer(3, 'See /a.c.'), from(observe(4), '/jf'), answer(5, 'Try /b.c.'), ask(6)],
+		docs: {}
+	})
+	const places = (entries: { id: number; workspace?: string }[]) =>
+		entries.map(({ id, workspace }) => [id, workspace])
+	const expected = [
+		[3, '/ken'],
+		[5, '/jf'],
+		[6, undefined]
+	]
+	expect(places(live.flatMap((event) => (event.type === 'entry' ? [event.entry] : [])))).toEqual(
+		expected
+	)
+	expect(places(transcript.current().transcript.entries)).toEqual([
+		[1, undefined],
+		[2, '/ken'],
+		...expected
+	])
+})
+
+it('keeps the workspace of an answer whose input a compaction or watch gap cut off', async () => {
+	const from = (record: EntryRecord, workspace: string): EntryRecord => ({
+		...record,
+		data: { id: `x${record.id}`, origin: { workspace, cwd: '/', kb: null } }
+	})
+	const compaction = (id: number, head: number): EntryRecord => ({
+		id: id as EntryId,
+		conversationId: conversation.id,
+		kind: 'pi.compaction',
+		head: head as EntryId,
+		model: [{ role: 'user', content: 'summary', timestamp: 0 }]
+	})
+	const places = (entries: readonly { id: number; workspace?: string }[]) =>
+		entries.map(({ id, workspace }) => [id, workspace])
+	const view = { conversation, entries: [from(ask(1), '/ken'), answer(2, 'See /a.c.')], docs: {} }
+	// The ask at 1 is summarized; the answer at 2 is kept.
+	const transcript = createTranscript(
+		{ records: view.entries, observing: false },
+		view,
+		vi.fn(async () => ({
+			records: [compaction(9, 2), answer(2, 'See /a.c.')],
+			observing: false,
+			place: '/jf'
+		}))
+	)
+	await transcript.apply({ ...view, entries: [compaction(3, 2)] })
+	expect(places(transcript.current().transcript.entries)).toEqual([
+		[3, '/ken'],
+		[2, '/ken']
+	])
+	// A watch gap recovers the context with the workspace of the input before it.
+	await transcript.apply({ ...view, before: 8 as EntryId, entries: [compaction(9, 2)] })
+	expect(places(transcript.current().transcript.entries)).toEqual([
+		[9, '/jf'],
+		[2, '/jf']
+	])
+})

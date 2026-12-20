@@ -70,6 +70,10 @@ Use `M-x ghost-switch-agent`, `ghost-switch-kb` and `ghost-pin-workspace`.
 A prefix argument unpins the workspace. An empty KB selection restores
 defaults. Use `ghost-open-agent`, `ghost-open-kb` or `ghost-open-workspace`
 to browse in Dired. A draft stays with its original selection until sent.
+Another project or KB keeps `*ghost*`, its watch and unseen mark: only
+another agent or home shows another conversation. A path in an entry
+opens in the workspace of the input it answers, which the watch gives
+with each entry.
 
 The default `ghost-avatar` setting, `portrait`, uses the tab line and header
 line for two rows of text beside one portrait. The first row shows the
