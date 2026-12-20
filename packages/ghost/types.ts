@@ -239,7 +239,14 @@ export type TranscriptEntry = (
 	| { id: number; kind: 'tool'; callId: string; name: string; text: string; isError: boolean }
 	| { id: number; kind: 'reset'; handoff?: string }
 	| { id: number; kind: 'compaction'; summary: string }
-) & { at?: string }
+) & {
+	at?: string
+	/**
+	 * The real root of the workspace of the input the entry answers or is, from its origin, where
+	 * the Volume paths it writes lead; absent when that is not known.
+	 */
+	workspace?: string
+}
 
 export interface GhostStatus {
 	/** An input is being answered. */

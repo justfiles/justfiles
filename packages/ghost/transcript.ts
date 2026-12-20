@@ -62,15 +62,36 @@ export function isRemark(record: EntryRecord) {
 	)
 }
 
-/** What people see of `records`, and whether the newest answers an observation. */
+/**
+ * The workspace of the input the entries from `record` on answer, given `place`, that of those
+ * before it: an ask's or observation's origin names it, and other input or a reset none.
+ */
+function placeOf(record: EntryRecord, place: string | undefined) {
+	if (record.kind === ASK || record.kind === OBSERVE) {
+		const origin = (record.data as { origin?: { workspace?: unknown } } | undefined)?.origin
+		return typeof origin?.workspace === 'string' ? origin.workspace : undefined
+	}
+	return record.kind === 'pi.user' || record.kind === 'pi.reset' ? undefined : place
+}
+
+function placed(entry: TranscriptEntry, place: string | undefined): TranscriptEntry {
+	return place === undefined ? entry : { ...entry, workspace: place }
+}
+
+/**
+ * What people see of `records`, whether the newest answers an observation, and the workspace
+ * of the input it answers, unknown for those before the first input in `records`.
+ */
 function fold(records: readonly EntryRecord[], observing: boolean) {
 	const entries: TranscriptEntry[] = []
+	let place: string | undefined
 	for (const record of records) {
 		const next = step(record, observing)
 		observing = next.observing
-		if (next.entry !== undefined) entries.push(next.entry)
+		place = placeOf(record, place)
+		if (next.entry !== undefined) entries.push(placed(next.entry, place))
 	}
-	return { entries, observing }
+	return { entries, observing, place }
 }
 
 // Pi publishes a sliding window of entries and the current state of the run.
@@ -85,7 +106,7 @@ export function createTranscript(
 	let records = [...initial.records]
 	// Whether the entries before the first record answer an observation, and whether the newest does.
 	let seed = initial.observing
-	let observing = fold(records, seed).observing
+	let { observing, place } = fold(records, seed)
 	let newest = view.entries.at(-1)?.id ?? view.before ?? 0
 	let live = view.docs['pi.live'] as LiveState | undefined
 	let partial = observing ? undefined : streamingText(live)
@@ -126,7 +147,7 @@ export function createTranscript(
 			reset = loaded.reset ?? 0
 			records = [...loaded.records]
 			seed = loaded.observing
-			observing = fold(records, seed).observing
+			;({ observing, place } = fold(records, seed))
 			newest = at
 			live = next.docs['pi.live'] as LiveState | undefined
 			partial = observing ? undefined : streamingText(live)
@@ -147,6 +168,7 @@ export function createTranscript(
 			if (record.kind === 'pi.reset') reset = record.id
 			const shown = step(record, observing)
 			observing = shown.observing
+			place = placeOf(record, place)
 			if (record.head !== undefined) {
 				const head = record.head
 				// What the entries the new context keeps answer, from those it drops.
@@ -166,7 +188,7 @@ export function createTranscript(
 				partial = undefined
 				status = { ...status, ...lastInput([record]) }
 			}
-			if (entry) out.push({ type: 'entry', entry })
+			if (entry) out.push({ type: 'entry', entry: placed(entry, place) })
 		}
 		const previous = live
 		live = next.docs['pi.live'] as LiveState | undefined
