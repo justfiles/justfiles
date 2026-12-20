@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+	mkdir,
+	mkdtemp,
+	readFile,
+	realpath,
+	rename,
+	rm,
+	symlink,
+	writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -149,5 +158,23 @@ describe('deviceBinding', () => {
 			await binding.release?.()
 		}
 		await expect(readFile(join(base, 'gone-kb', 'a.md'))).rejects.toThrow()
+	})
+
+	it('refuses a KB reached through a link put in place of a folder above it', async () => {
+		const team = join(base, 'team')
+		await mkdir(join(team, 'kb'), { recursive: true })
+		const binding = await deviceBinding(privateRoot).open(origin(justfiles, join(team, 'kb')))
+		try {
+			// The saved path now leads to another team's KB.
+			await rename(team, join(base, 'team-old'))
+			await mkdir(join(base, 'other', 'kb'), { recursive: true })
+			await symlink(join(base, 'other'), team)
+			await expect(
+				binding.kb?.appendFile('/facts.md', new TextEncoder().encode('- x\n'))
+			).rejects.toThrow(`${join(team, 'kb')} is not there`)
+			await expect(readFile(join(base, 'other', 'kb', 'facts.md'))).rejects.toThrow()
+		} finally {
+			await binding.release?.()
+		}
 	})
 })
