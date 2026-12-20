@@ -1233,58 +1233,68 @@ UNSAVED when it says the buffer had changes not yet saved."
                                    (ghost-companion-test--ts 0)))))
         (delete-file outside)))))
 
-(ert-deftest ghost-companion-test-a-closed-file-too-long-to-read-is-named-once ()
+(ert-deftest ghost-companion-test-reads-back-a-closed-file-too-long-for-a-copy ()
   (ghost-companion-test--with
-    (let ((ghost-companion--baseline-limit 100))
+    (let ((ghost-companion--baseline-limit 100)
+          (excerpt (concat "/wc.c%s.  No diff, as no copy of its text is kept: "
+                           "the text around the latest change.\n\n")))
       (with-current-buffer (find-file-noselect (expand-file-name "wc.c" root))
         (ghost-companion-test--type 0 (make-string 300 ?x))
         (save-buffer 0)
         (kill-buffer))
-      ;; Named once, not repeated after.
+      ;; Told once as it was saved, not repeated after.
       (ghost-companion-log 'command root "$ make" t)
       (should (string-prefix-p
-               (format "[%s] change /\n/wc.c changed.  It is too long to read back.\n\n"
-                       (ghost-companion-test--ts 0))
+               (concat (format "[%s] change /\n" (ghost-companion-test--ts 0))
+                       (format excerpt ""))
 	       (ghost-companion-test--batch 3)))
       (with-current-buffer source
         (ghost-companion-test--type 20 "two "))
       (ghost-companion-log 'command root "$ make two" t)
       (should-not (string-search "wc.c" (ghost-companion-test--batch 23)))
-      ;; Nothing of it was shown, so it is followed anew: made as it was
-      ;; before, that is a change.
+      ;; Made as it was before the first change, that is a change too.
       (with-current-buffer (find-file-noselect (expand-file-name "wc.c" root))
         (ghost-companion-test--at 40)
         (erase-buffer)
         (ghost-companion-log 'command root "$ make three" t)
         (set-buffer-modified-p nil)
         (kill-buffer))
-      (should (string-search
-               (concat "/wc.c (includes changes not yet saved).  No diff, as no "
-                       "copy of its text is kept")
-               (ghost-companion-test--batch 43))))))
+      (should (string-search (format excerpt " (includes changes not yet saved)")
+                             (ghost-companion-test--batch 43))))))
 
-(ert-deftest ghost-companion-test-a-closed-file-is-named-only-when-it-is-not-as-the-log-has-it ()
+(ert-deftest ghost-companion-test-tells-a-closed-file-only-when-it-is-not-as-the-log-has-it ()
   (ghost-companion-test--with
     (let* ((ghost-companion--baseline-limit 100)
            (file (expand-file-name "long.c" root))
            (kinds (lambda ()
                     (mapcar #'ghost-log-entry-kind
                             (ghost-session-log ghost-companion--session))))
-           (named "/long.c changed.  It is too long to read back."))
+           (again (lambda ()
+                    (ghost-companion-mode -1)
+                    (with-current-buffer source (ghost-companion-mode 1))))
+           (discard (lambda ()
+                      (set-buffer-modified-p nil)
+                      (kill-buffer))))
+      ;; Too long for a copy: closed, it is read back and compared.
       (write-region (make-string 300 ?x) nil file)
-      ;; An edit taken back, and the buffer thrown away: it is as it was.
+      ;; An edit that is thrown away with the buffer.
+      (with-current-buffer (find-file-noselect file)
+        (ghost-companion-test--type 0 "one ")
+        (funcall discard))
+      (ghost-companion-log 'note root "closed")
+      (should (equal (funcall kinds) '(note)))
+      ;; An edit taken back, told of nothing, and thrown away.
+      (funcall again)
       (with-current-buffer (find-file-noselect file)
         (ghost-companion-test--type 0 "x")
         (delete-char -1)
         (should (buffer-modified-p))
         (ghost-companion-log 'note root "typed")
-        (set-buffer-modified-p nil)
-        (kill-buffer))
+        (funcall discard))
       (ghost-companion-log 'note root "closed")
       (should (equal (funcall kinds) '(note note)))
-      (ghost-companion-mode -1)
-      (with-current-buffer source (ghost-companion-mode 1))
-      ;; Saved, told as a build starts, and closed: it is as the log has it.
+      ;; Saved, told as a build starts, and closed.
+      (funcall again)
       (with-current-buffer (find-file-noselect file)
         (ghost-companion-test--type 0 "one ")
         (save-buffer 0)
@@ -1292,7 +1302,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         (kill-buffer))
       (ghost-companion-log 'note root "closed")
       (should (equal (funcall kinds) '(change command note)))
-      ;; Told with changes not saved, then saved and closed: so it is too.
+      ;; Told with changes not saved, then saved and closed.
       (with-current-buffer (find-file-noselect file)
         (ghost-companion-test--type 10 "two ")
         (ghost-companion-log 'note root "typed")
@@ -1300,19 +1310,20 @@ UNSAVED when it says the buffer had changes not yet saved."
         (kill-buffer))
       (ghost-companion-log 'note root "closed")
       (should (equal (funcall kinds) '(change command note change note note)))
-      ;; Told with changes that are then thrown away: it is not.
+      ;; Told with changes that are then thrown away: it is not as told.
       (with-current-buffer (find-file-noselect file)
         (ghost-companion-test--type 20 "three ")
         (ghost-companion-log 'note root "typed")
-        (set-buffer-modified-p nil)
-        (kill-buffer))
+        (funcall discard))
       (ghost-companion-log 'note root "closed")
       (pcase-let ((`(,change ,note) (last (ghost-session-log ghost-companion--session) 2)))
-        (should (equal (ghost-log-entry-text change) named))
+        (should (string-prefix-p "/long.c.  No diff, as no copy of its text is kept"
+                                 (ghost-log-entry-text change)))
+        (should (string-search "\ntwo one x" (ghost-log-entry-text change)))
         (should (equal (ghost-log-entry-text note) "closed")))
-      (should (= (seq-count (lambda (entry) (equal (ghost-log-entry-text entry) named))
-                            (ghost-session-log ghost-companion--session))
-                 1)))))
+      ;; Said once.
+      (ghost-companion-log 'note root "later")
+      (should (equal (last (funcall kinds) 3) '(change note note))))))
 
 (ert-deftest ghost-companion-test-diffs-bytes-that-are-no-text ()
   (ghost-companion-test--with
@@ -1429,7 +1440,6 @@ UNSAVED when it says the buffer had changes not yet saved."
                  (ghost-companion-test--batch 3)))
         ;; Written by another program since, and closed as it was.
         (write-region "long m;\nint n;\nint o;\n" nil file nil 'silent)
-        (set-file-times file (time-add nil 10))
         (should-not (buffer-modified-p))
         (kill-buffer))
       (ghost-companion-test--at 20)
@@ -1443,7 +1453,6 @@ UNSAVED when it says the buffer had changes not yet saved."
   (ghost-companion-test--with
     (let ((file (expand-file-name "wc.c" root)))
       (write-region "int n;\n" nil file)
-      (set-file-times file (time-subtract nil 10))
       (with-current-buffer (find-file-noselect file)
         ;; Saved with an edit that is then taken back: nothing to tell yet.
         (ghost-companion-test--type 0 "long m;\n")
@@ -1527,7 +1536,7 @@ UNSAVED when it says the buffer had changes not yet saved."
                                (ghost-companion-test--ts 0))))
 	(should (eq (gethash file (ghost-session-files ghost-companion--session)) 'other))))))
 
-(ert-deftest ghost-companion-test-measures-what-a-link-leads-to ()
+(ert-deftest ghost-companion-test-tells-a-link-as-the-file-it-leads-to ()
   (ghost-companion-test--with
     (let ((ghost-companion--baseline-limit 100)
           (file (expand-file-name "wc.c" root))
@@ -1539,13 +1548,13 @@ UNSAVED when it says the buffer had changes not yet saved."
       (write-region (make-string 300 ?x) nil long)
       (delete-file file)
       (make-symbolic-link long file)
-      ;; Named as where it leads, and not read.
+      ;; Told as where it leads.
       (ghost-companion-log 'command root "$ make" t)
-      (should (equal (ghost-companion-test--batch 3)
-                     (concat (format "[%s] change /\n" (ghost-companion-test--ts 0))
-                             "/long.c changed.  It is too long to read back.\n\n"
-                             (format "[%s] command /\n$ make\n"
-                                     (ghost-companion-test--ts 0))))))))
+      (should (string-prefix-p
+               (concat (format "[%s] change /\n" (ghost-companion-test--ts 0))
+                       "/long.c.  No diff, as no copy of its text is kept: "
+                       "the text around the latest change.\n\nFrom /long.c, line 1:")
+               (ghost-companion-test--batch 3))))))
 
 (ert-deftest ghost-companion-test-sends-nothing-for-a-cause-that-left-the-project ()
   (ghost-companion-test--with
