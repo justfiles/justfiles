@@ -8,7 +8,7 @@ facts. Neither selects a conversation.
 
 **Today** the [shell](../shell/selection.ts) still selects a daemon and
 database by home, agent, workspace and KB. It also partitions notes by
-workspace and KB. A home given without a task already writes the shell
+workspace and KB. Each turn already binds its tools to its own origin. A home given without a task already writes the shell
 journal below; the shell keeps passing one until the shared daemon lands.
 Transcripts already follow the layout below, a file per session in the
 shell's directory. Recall already reads the shell journal across shells,
@@ -281,6 +281,17 @@ credential directory exclusion. Pi handles command execution, cancellation
 and output limits. A host without an adapter can still use the file tools.
 A custom tool with the same name replaces a built-in.
 
+A host serving several roots gives [`GhostDeps.bind`](types.ts) instead.
+A turn's first file, Bash, KB or `read_source` call opens the workspace,
+Bash and KB its origin names. Its later calls share them. They are released
+when the turn ends, answered, failed or aborted, and opened again for a
+turn resumed after a restart. Nothing in the process changes between turns.
+A target that is gone fails the call. Emacs, open and custom tools take
+the workspace from each call's origin. A custom tool's factory gets only
+the agent and home. Tool declarations stay the same for every turn, so the
+provider's cache holds. The prompt says whether the turn has a KB, and a
+KB tool reports a missing one.
+
 ## How an ask gets its context
 
 1. Resolve the agent and the request's origin. Emacs uses a pinned
@@ -419,7 +430,7 @@ only copy or send it to whichever KB happens to be selected later.
 ## KB integration
 
 The shell can give Ghost an optional
-[`Volume`](../fs/volume.ts) rooted at the selected KB. Keep that binding
+[`Volume`](../fs/volume.ts) rooted at the KB of each turn's origin. Keep that binding
 separate from Ghost home and the workspace. An ordinary directory is enough.
 Use the KB's own index, search and conventions to find and update material.
 The shell uses a subset of Volume operations for home and KB files. Local
