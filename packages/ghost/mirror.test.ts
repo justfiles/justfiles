@@ -210,6 +210,50 @@ describe('session mirror', () => {
 		expect(parseLines(text).map(({ id }) => id)).toEqual([1, 2, 3, 4, 5])
 	})
 
+	it("restores the previous session's lost lines after a reset, without repeating the next", async () => {
+		const { world, talk } = await setup()
+		const first = `${DIR}/2026-12-20T080000.jsonl`
+		talk.ask('One.', '2026-12-20T08:00:00Z')
+		talk.answer('Two.', '2026-12-20T08:00:01Z')
+		talk.reset('Carry on.', '2026-12-20T09:00:00Z')
+		talk.ask('Three.', '2026-12-20T09:00:01Z')
+		await talk.mirror().sync()
+		// The machine went down: the first session's answer never reached the disk.
+		const kept = dec(await world.readFile(first)).split('\n')[0]
+		await world.writeFile(first, enc(`${kept}\n`))
+
+		await talk.mirror().sync()
+		talk.answer('Four.', '2026-12-20T09:00:02Z')
+		await talk.mirror().sync()
+
+		expect(await said(world)).toEqual({
+			'2026-12-20T080000.jsonl': ['One.', 'Two.'],
+			'2026-12-20T090000.jsonl': ['reset: Carry on.', 'Three.', 'Four.']
+		})
+	})
+
+	it("finishes the previous session's torn line after a plain reset", async () => {
+		const { world, talk } = await setup()
+		const first = `${DIR}/2026-12-20T080000.jsonl`
+		talk.ask('One.', '2026-12-20T08:00:00Z')
+		talk.answer('Two.', '2026-12-20T08:00:01Z')
+		talk.reset()
+		talk.ask('Three.', '2026-12-20T09:00:00Z')
+		talk.answer('Four.', '2026-12-20T09:00:01Z')
+		await talk.mirror().sync()
+		const kept = dec(await world.readFile(first)).split('\n')[0]
+		await world.writeFile(first, enc(`${kept}\n${'{"at":"2026'}`))
+
+		await talk.mirror().sync()
+
+		const text = dec(await world.readFile(first))
+		expect(text.split('\n')[1]).toBe('{"at":"2026')
+		expect(await said(world)).toEqual({
+			'2026-12-20T080000.jsonl': ['One.', 'Two.'],
+			'2026-12-20T090000.jsonl': ['Three.', 'Four.']
+		})
+	})
+
 	it('reads the file again after a failed write, so a retry neither loses nor repeats it', async () => {
 		const { world, talk } = await setup()
 		const path = `${DIR}/2026-12-20T120000.jsonl`

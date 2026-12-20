@@ -217,7 +217,8 @@ and credentials local, outside the portable home.
   extension. Persist the chosen name and export progress with that
   session, in a state table that outlives cleanup. While a file is bound,
   its last whole line says how far the export got, since the file and the
-  database can recover from a crash at different points. Resume the same file
+  database can recover from a crash at different points. Keep the previous
+  session's file and last entry too, and finish that file on open. Resume the same file
   after restart, even after a clock change. Never infer the active session
   or export position from the largest filename in the directory. A name
   created but never bound, after a crash, stays empty and unclaimed. On

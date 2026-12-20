@@ -50,14 +50,14 @@ interface MirrorDeps {
 
 /** The files a mirror writes to, and what it has written so far. */
 interface Files {
-	/** The id of the newest entry written, and the file in use when it ends mid-line. */
-	load(): Promise<{ mark?: number; torn?: string }>
+	/** The id of the entry to carry on after, and the files that end mid-line. */
+	load(): Promise<{ mark?: number; torn: string[] }>
 	/** Whether the file keeps `entry`, which people see. */
 	keeps(entry: Exclude<TranscriptEntry, { kind: 'tool' }>): boolean
-	/** A reset follows `mark`, the last entry handled. */
-	reset(mark: number | undefined): Promise<void>
-	/** The file for an entry said `at`, following `mark`. */
-	path(at: Date, mark: number | undefined): Promise<string>
+	/** `record` follows `mark`, the last entry handled. */
+	enter(record: EntryRecord, mark: number | undefined): Promise<void>
+	/** The file for entry `id`, said `at` and following `mark`; undefined when it holds it already. */
+	path(at: Date, mark: number | undefined, id: number): Promise<string | undefined>
 	/** Every entry through `mark` is handled. */
 	reached(mark: number | undefined): Promise<void>
 }
@@ -73,7 +73,7 @@ export function createMirror(deps: MirrorDeps) {
 	// Read from the files by the first pass; passes run one at a time.
 	let loaded = false
 	let mark: number | undefined
-	let torn: string | undefined
+	let torn = new Set<string>()
 	// Whether the entries after the mark answer an observation, whose work it leaves out.
 	let observing = false
 	let chain = Promise.resolve(true)
@@ -108,27 +108,31 @@ export function createMirror(deps: MirrorDeps) {
 
 	async function pass(): Promise<void> {
 		if (!loaded) {
-			;({ mark, torn } = await files.load())
+			const loading = await files.load()
+			mark = loading.mark
+			torn = new Set(loading.torn)
 			observing = await observingAfter(mark)
 			loaded = true
 		}
 		for await (const record of scan(mark)) {
-			if (record.kind === 'pi.reset') await files.reset(mark)
+			await files.enter(record, mark)
 			// Stepping a record twice, after a failed pass, gives the same state.
 			const shown = step(record, observing)
 			observing = shown.observing
 			const entry = shown.entry
 			if (entry !== undefined && entry.kind !== 'tool' && files.keeps(entry)) {
 				const at = new Date(entry.at ?? Date.now())
-				const path = await files.path(at, mark)
-				await volume.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true })
-				// A line a dying process left half written ends before this one starts.
-				const separator = torn === path ? '\n' : ''
-				await volume.appendFile(
-					path,
-					encode(`${separator}${JSON.stringify(mirrored(entry, at))}\n`)
-				)
-				if (separator !== '') torn = undefined
+				const path = await files.path(at, mark, record.id)
+				if (path !== undefined) {
+					await volume.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true })
+					// A line a dying process left half written ends before this one starts.
+					const separator = torn.has(path) ? '\n' : ''
+					await volume.appendFile(
+						path,
+						encode(`${separator}${JSON.stringify(mirrored(entry, at))}\n`)
+					)
+					torn.delete(path)
+				}
 			}
 			mark = record.id
 		}
@@ -147,10 +151,10 @@ function dailyFiles({ volume, paths, shellId, timeZone }: MirrorDeps): Files {
 		async load() {
 			const newest = await newestDay(volume, paths.shellTranscripts(shellId))
 			day = newest.day
-			return newest
+			return { mark: newest.mark, torn: newest.torn ? [newest.torn] : [] }
 		},
 		keeps: () => true,
-		reset: async () => {},
+		enter: async () => {},
 		async path(at) {
 			const said = dayInTz(at, timeZone)
 			if (day === undefined || said > day) day = said
@@ -167,74 +171,116 @@ function dailyFiles({ volume, paths, shellId, timeZone }: MirrorDeps): Files {
  * far it got: the two stores can come back from a crash at different points, and only the file
  * knows which lines reached it. Between sessions the row keeps how far the export got. A reset
  * closes the file; the next session reserves its own with its first entry, a handoff when it
- * has one.
+ * has one. The row also keeps the previous session's file and its last entry, and each open
+ * finishes that file before going on with the next, which skips the lines it has.
  */
 function sessionFiles({ volume, paths, shellId, timeZone }: MirrorDeps, db: StateDatabase): Files {
 	const dir = paths.shellSessions(shellId)
+	// The file being written; the entry it follows, and the last entry it holds.
 	let file: string | undefined
-	// The entry the bound file follows.
 	let start: number | undefined
-	let saved: { file?: string; mark?: number } | undefined
+	let through: number | undefined
+	// The previous session, and while an open finishes it, the bound file that comes next.
+	let previous: Previous | undefined
+	let finishing = false
+	let next: { file: string; start?: number; through?: number } | undefined
+	let saved: string | undefined
 	return {
 		async load() {
 			await db.exec(
-				`CREATE TABLE IF NOT EXISTS ${TRANSCRIPT_BINDING} (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), file TEXT, mark INTEGER)`
+				`CREATE TABLE IF NOT EXISTS ${TRANSCRIPT_BINDING} (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), file TEXT, mark INTEGER, previous TEXT)`
 			)
-			const row = await db.get<{ file: string | null; mark: number | null }>(
-				`SELECT file, mark FROM ${TRANSCRIPT_BINDING}`
-			)
+			const row = await db.get<{
+				file: string | null
+				mark: number | null
+				previous: string | null
+			}>(`SELECT file, mark, previous FROM ${TRANSCRIPT_BINDING}`)
 			if (row === undefined) {
 				// The first open since this conversation was mirrored by day: carry on after it.
 				const { mark } = await newestDay(volume, paths.shellTranscripts(shellId))
-				await save(undefined, mark)
-				return { mark }
+				await save(mark)
+				return { mark, torn: [] }
+			}
+			const torn: string[] = []
+			/** How far `name` got past `start`, noting it when it ends mid-line. */
+			const written = async (name: string, start: number | undefined) => {
+				const text = (await readText(volume, `${dir}/${name}`)) ?? ''
+				if (text !== '' && !text.endsWith('\n')) torn.push(`${dir}/${name}`)
+				return parseLines(text).at(-1)?.id ?? start
 			}
 			file = row.file ?? undefined
-			const mark = row.mark ?? undefined
-			saved = { file, mark }
-			if (file === undefined) return { mark }
-			start = mark
-			const path = `${dir}/${file}`
-			const text = (await readText(volume, path)) ?? ''
-			return {
-				mark: parseLines(text).at(-1)?.id ?? start,
-				torn: text !== '' && !text.endsWith('\n') ? path : undefined
-			}
+			start = row.mark ?? undefined
+			through = file === undefined ? undefined : await written(file, start)
+			previous = row.previous === null ? undefined : JSON.parse(row.previous)
+			saved = key(row.mark ?? undefined)
+			if (previous === undefined) return { mark: file === undefined ? start : through, torn }
+			next = file === undefined ? undefined : { file, start, through }
+			file = previous.file
+			start = previous.start
+			through = await written(file, start)
+			finishing = true
+			return { mark: through, torn }
 		},
 		keeps: (entry) => entry.kind !== 'reset' || !!entry.handoff,
-		async reset(mark) {
+		async enter(record, mark) {
+			if (finishing) {
+				// Past the previous session's last entry, which a rotation may have dropped.
+				if (previous !== undefined && record.id <= previous.end) return
+				finishing = false
+				file = undefined
+				return
+			}
 			// A file bound right before a reset opens with its handoff: this is that reset again.
-			if (file === undefined || mark === start) return
+			if (record.kind !== 'pi.reset' || file === undefined || mark === start) return
+			previous = { file, start, end: mark ?? 0 }
 			file = undefined
-			await save(undefined, mark)
+			await save(mark)
 		},
-		async path(at, mark) {
+		async path(at, mark, id) {
+			if (file === undefined && next !== undefined) {
+				;({ file, start, through } = next)
+				next = undefined
+			}
 			if (file === undefined) {
 				const name = await reserve(at)
+				file = name
+				start = through = mark
 				try {
-					await save(name, mark)
+					await save(mark)
 				} catch (error) {
+					file = undefined
 					await volume.rm(`${dir}/${name}`, { force: true }).catch(() => {})
 					throw error
 				}
-				file = name
-				start = mark
 			}
-			return `${dir}/${file}`
+			return id <= (through ?? 0) ? undefined : `${dir}/${file}`
 		},
 		async reached(mark) {
-			if (file === undefined) await save(undefined, mark)
+			if (file === undefined && next === undefined && !finishing) await save(mark)
 		}
 	}
 
-	async function save(next: string | undefined, mark: number | undefined) {
-		if (saved !== undefined && saved.file === next && saved.mark === mark) return
+	/** Save the binding; `mark` is how far the export got when no file is bound. */
+	async function save(mark: number | undefined) {
+		const row = key(file === undefined ? mark : start)
+		if (row === saved) return
+		const [bound, from, before] = JSON.parse(row)
 		await db.run(
-			`INSERT INTO ${TRANSCRIPT_BINDING} (singleton, file, mark) VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET file = excluded.file, mark = excluded.mark`,
-			next ?? null,
-			mark ?? null
+			`INSERT INTO ${TRANSCRIPT_BINDING} (singleton, file, mark, previous) VALUES (1, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET file = excluded.file, mark = excluded.mark, previous = excluded.previous`,
+			bound,
+			from,
+			before
 		)
-		saved = { file: next, mark }
+		saved = row
+	}
+
+	/** The row for the binding as it stands, with `mark`, as JSON. */
+	function key(mark: number | undefined) {
+		return JSON.stringify([
+			file ?? null,
+			mark ?? null,
+			previous === undefined ? null : JSON.stringify(previous)
+		])
 	}
 
 	/** Create the file for a session begun `at`, numbered past any name already taken. */
@@ -251,6 +297,13 @@ function sessionFiles({ volume, paths, shellId, timeZone }: MirrorDeps, db: Stat
 			}
 		}
 	}
+}
+
+/** A session's file, the entry it follows and its last entry. */
+interface Previous {
+	file: string
+	start?: number
+	end: number
 }
 
 /**
