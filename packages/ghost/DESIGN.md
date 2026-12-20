@@ -1,15 +1,17 @@
 # Ghost design
 
-The [shell](../shell/main.ts) gives Ghost a workspace, a portable home and
-an optional knowledge base. A shell runs one daemon per selected conversation.
-Embedders that supply only a single `Volume` retain the legacy `/.ghost`
-layout and shared consolidation.
+**Design target, December 2026.** One person talks to one agent in one
+continuous conversation on a shell. The person can move between projects
+while talking. A workspace tells Ghost where to act on this request.
+A knowledge base (KB) tells it where to look up and record established
+facts. Neither selects a conversation.
 
-The goal is to keep the same agent as you move between projects, let several
-agents work from the same knowledge, and keep each conversation focused.
-
-The [companion proposal](COMPANION.md) describes opt-in observations in the
-same conversation, including when the agent can stay silent.
+**Today** the [shell](../shell/selection.ts) still selects a daemon and
+database by home, agent, workspace and KB. It also partitions notes and
+transcripts by workspace and KB. The sections below describe the change
+to make. The [companion design](COMPANION.md) covers opt-in observations.
+Embedders supplying a single `Volume` keep the existing `/.ghost` layout
+and shared consolidation.
 
 ## Using Ghost
 
@@ -104,33 +106,49 @@ To keep the old soul, avatar and skills in place, set `GHOST_HOME` to
 `~/files/.ghost` for both clients. Alternatively copy the desired agent
 files and skills into the new home. Review old `user.md` and `core.md` before
 putting shared information in `user/profile.md` and `user/core.md`. Keep
-persona-specific lessons in `agents/<id>/core.md`. The shell leaves old
-files and the original conversation database intact. New conversations
-start fresh so legacy notes from unrelated projects stay out of the prompt.
-Existing shell sign-ins are reused. New credentials live under the shell's
-private directory.
+persona-specific lessons in `agents/<id>/core.md`. The shell reuses
+existing sign-ins and keeps new credentials in its private directory.
+
+### Moving from workspace conversations
+
+On first use, start one fresh session for the agent on this shell. Leave
+the old databases intact. Never replay queued work from several databases
+into a shared conversation or guess which old thread to resume. Read that
+agent's existing task-scoped notes and mirrored transcripts in place for
+recall. Preserve their dates, shell IDs and original source references.
+Unknown old workspace hashes can stay unknown. Never combine private
+histories from different homes or agents.
+
+Write new entries only to the shell layout below. A restart or an
+interrupted upgrade must neither duplicate an entry nor make an older file
+unreadable. Explain the broader recall scope before upgrading a home that
+previously relied on workspace separation.
 
 ## What changes when you switch buffers?
 
-Suppose Ada is helping you edit a file in the Just Files repository. The
-selected knowledge base (KB), `work`, covers the whole company. You switch
-to a second repository, then ask Alice to review a decision there.
+In Ken, Sensei explains why a build failed. You open Justfiles and ask
+“Could that happen here too?” Sensei remembers the error immediately and
+inspects Justfiles. There is no intervening summary, model call or reset.
 
-| Selection | First ask | Switch repository | Switch agent |
-| --- | --- | --- | --- |
-| Agent | Ada | Ada | Alice |
-| KB | work | work | work |
-| Workspace | justfiles | app-notes | app-notes |
-| Conversation | Ada in justfiles | Ada in app-notes | Alice in app-notes |
+| Action on the same shell | Conversation | Where this input belongs |
+| --- | --- | --- |
+| Ask Sensei in Ken | Sensei | Ken with its selected KB |
+| Ask again from Justfiles | Same session | Justfiles with its selected KB |
+| A Ken build finishes late | Same session | Ken, identified at build start |
+| Detach the KB and ask again | Same session | Justfiles without KB tools |
+| Switch to Alice | Alice's own session | Current workspace and KB |
+| Return to Sensei | Resume Sensei | Current workspace and KB |
 
-Returning to Ada in `justfiles` resumes her conversation there. Alice can find
-the same decision in `work` without inheriting Ada's private assessment of it.
-Either agent can also work with no KB attached.
+A folder, a worktree and an editor buffer all work without a project ID.
+Leave discovery and naming to the caller or a tool like Ken. There is no
+project registry or `--project` flag. A general conversation needs no
+project. An ordinary CLI invocation still has a working directory.
 
-The **workspace** is the root for the task's file tools and project rules.
-The asking directory can be a subdirectory. The **KB** is where the agent
-looks up and records established knowledge. They can point at the same
-directory, but selecting one does not require changing the other.
+**Privacy.** Context can carry information between workspaces and KBs.
+Detaching a KB stops new requests from consulting it through KB tools.
+Previously seen material may remain in the session, notes and history.
+`ghost new` keeps memory. For independent personal histories use separate
+homes. Enforce filesystem permissions at the host.
 
 ## Who owns what?
 
@@ -165,46 +183,73 @@ and no longer needs `~/files` as a common parent.
       soul.md
       avatar.png
       core.md
-      daily/
-      transcripts/
       shells/
+        <shell-id>/
+          shell.json
+          2026-12-19.md
+          2026-12-19T091500.jsonl
+          2026-12-20.md
+          2026-12-20T090000.jsonl
+          2026-12-20T103000.jsonl
       skills/
 ```
 
-The user maintains the profile and can inspect and edit the Markdown files.
-Shared skills are available to every agent. Each agent can also have its own
-skills. Shell records describe devices. The live conversation database,
-locks, sockets and credentials stay outside the portable home under the
-shell's control.
+The user can inspect and edit the Markdown. Shared skills are available
+to every agent. Each agent can also have its own skills. Each shell writes
+its own files and can read this agent's history from the other shells.
+`shell.json` describes that device. Keep live SQLite state, locks, sockets
+and credentials local, outside the portable home.
 
-KB names, paths and workspace defaults belong in configuration. For local
-directories the task key hashes the canonical workspace and KB paths. It
-partitions daily notes and transcripts beneath each agent and selects a
-database together with the home and agent ID. Two aliases to one directory
-share context. Moving a directory starts a fresh task without changing the
-agent's core memory. A workspace or KB needs no
-Ghost-specific files.
+- **Journal.** Append useful notes from all workspaces to one
+  `YYYY-MM-DD.md` per agent and shell, dated when written in the configured
+  time zone. Use a time and a short place name where helpful. Multiple
+  sessions can contribute to a day. A session can span midnight.
+- **Transcript.** One `YYYY-MM-DDTHHmmss.jsonl` per session, named by its
+  local start time. Reserve the name exclusively. On collision only, try
+  `-1`, `-2` and so on before the extension. Persist the chosen name and
+  export progress with that session. Resume the same file after restart,
+  even after a clock change. Never infer the active session or export
+  position from the largest filename in the directory.
+- **Contents.** Keep the [mirror](mirror.ts) a readable, searchable record.
+  Preserve timestamps, visible messages, compact tool call descriptions and
+  useful origin labels. Keep raw observations, silent completions, tool
+  results and private execution paths out of the portable transcript.
+  A spoken remark appears once. A reset opens the next transcript.
+  Compaction stays in the current one. No routine ID suffix or per-project
+  subdirectories are needed.
 
 ## Conversation state
 
-The shell gives Pi a local SQLite database for each selection. Pi records
-inputs, tool work and answers there so a restart can resume a turn and a
-retry can recover the outcome of the same request.
+One Ghost home and agent on a shell select one daemon and one local SQLite
+database. The shell can run different agents. Synced journal and transcript
+files give other devices recall without sharing a live database. Pi records
+inputs, their origins, tool work and outcomes. Resume from its current
+session on restart. Ask, observe, watch, status, abort and new all address
+that conversation. `ghost quick` remains outside it.
 
-Pi compacts the model context as it fills. The daily boundary and
-`ghost new` start a fresh session. Neither operation frees old SQLite
-entries. Reopening a conversation resumes it even above 64 MiB.
+| Event | Effect |
+| --- | --- |
+| Change workspace, KB, buffer or companion mode | Continue the session |
+| Restart Emacs or the daemon | Resume the active session from SQLite |
+| Context fills | Take useful notes, compact and continue |
+| `ghost new` or `M-x ghost-new` | Take notes and begin fresh, with an optional explicit handoff |
+| First new ask or admitted observation after the day boundary | Start fresh if the active context is from a previous session day |
 
-Pi schedules resets, follow-ups and steering. Ghost saves notes on the
-conversation each reset ended. It checks storage only during shutdown.
-If live SQLite pages exceed 64 MiB, Ghost can reclaim space once Pi has
-closed. The session must still be empty after a reset, with the notes and
-transcript saved and no work in progress or queued. A handoff or a new
-turn keeps that session intact, even when the daemon is idle.
+Keep the existing [session day](timezone.ts) policy, normally 04:00 in
+the configured time zone. `dayBoundary: false` disables automatic rollover.
+An idle clock tick, a retry or a steer into a running turn does not start
+a session. The calendar date of a journal entry is independent of this
+policy. Reset leaves saved memory and older transcripts available.
 
-Cleanup preserves the session ID, consolidation date, transcript numbering
-and outcomes of the latest 50 asks and 50 observations. The next startup
-can finish removing old tables if cleanup was interrupted.
+Pi schedules resets, follow-ups and steering. Reset and compaction do not
+free old SQLite entries. Check storage only during shutdown. If live pages
+exceed 64 MiB, Ghost can reclaim space once Pi has closed. The session must
+still be empty after a reset, with notes and transcript saved and no work
+in progress or queued. A handoff or new turn keeps that session intact.
+
+Cleanup preserves the session ID, its transcript binding, consolidation
+date, transcript numbering and outcomes of the latest 50 asks and 50
+observations. Startup can finish removing old tables after interruption.
 
 ## Workspace and shell
 
@@ -218,30 +263,42 @@ A custom tool with the same name replaces a built-in.
 
 ## How an ask gets its context
 
-- The user explicitly chooses an agent and can select, change or detach a KB.
-  A workspace can supply a default KB. An explicit selection takes precedence.
-- Emacs resolves the workspace when the user starts an ask. Use the project
-  root, falling back to the buffer's directory for a loose folder. Allow the
-  user to pin a root. The transcript and compose buffers retain their source
-  workspace. The CLI starts from the caller's working directory.
-- Capture the agent, workspace, asking directory and KB together. Keep that
-  selection through composition, queueing, tool calls, retries and recovery.
-  Switching buffers or agents must never redirect an outstanding write.
-- Resume a conversation per agent and workspace on the shell. Keep task
-  notes scoped to the workspace and KB where they originated.
-- In Emacs, show the active agent's name and avatar alongside the workspace
-  and KB. Let the user switch agents and KBs and visit the agent home,
-  workspace or local KB directly. Watch, steer, abort, transcript links and
-  late replies must follow the conversation they belong to.
+1. Resolve the agent and the request's origin. Emacs uses a pinned
+   directory when set, otherwise the source buffer’s project root or,
+   for a loose file, its directory. The CLI defaults to the caller’s
+   directory. Preserve the workspace, working directory within it,
+   resolved KB or explicit absence, applicable rules and editor context.
+   A draft retains where it began.
+2. Save this origin with the input. Give the model enough context to tell
+   where “here” is and distinguish a late result. Capture an observation's
+   origin where the activity occurred. Keep its restrictions throughout
+   the turn. A watch displays the conversation and cannot retarget it.
+3. Bind file and source reads, Bash, Emacs, open, custom tools and KB
+   access for the executing turn. Resolve relative paths and tool
+   environment against that origin, including after queueing, retry or
+   recovery. Never mutate a shared working directory to switch turns.
+   A steer cannot rebind a running turn. Refuse an incompatible steer
+   and let the user send a follow-up. If a required location disappears,
+   report it and never substitute the current buffer's directory.
+4. Keep one Emacs watch and transcript as locations change. Show the
+   agent and current location. Open a source link relative to the entry
+   that produced it. Switching agents changes the conversation on display.
+   Outstanding replies stay with the agent that received the request.
 
-**Switching KBs within one workspace.** Start or
-resume a separate conversation for each KB, including the choice of no KB.
-This keeps earlier search results out of the new context. Switching back
-restores the previous conversation.
+Device Bash can reach beyond the workspace. The host must enforce any
+required isolation at the tool and filesystem boundaries.
 
-Context selection controls what Ghost brings into a turn. Machine tools
-such as the shell's real Bash can reach beyond the workspace. Hosts that
-need access isolation must enforce it at the tool and filesystem boundaries.
+### Checks for a continuous conversation
+
+- Start a build in Ken and ask from Justfiles before it finishes. The
+  remark identifies Ken. Asking “could that happen here?” uses Justfiles.
+  A queued write or recovered tool call still uses its original directory.
+- Ask from two worktrees with different KBs, then detach the KB. One
+  transcript shows all three exchanges. Each request sees only the tools
+  and rules for its origin. A different agent has independent history.
+- Reset twice on the same day and restart the daemon. Each session has
+  its own transcript, all notes share the day's journal, and recall can
+  point back to an earlier exchange without inventing hidden build output.
 
 ## What fits in a turn?
 
@@ -261,8 +318,11 @@ directories together.
 
 This budget covers persistent context only. System instructions, tool
 definitions, the conversation and retrieved material use additional space.
-Load skill bodies, older notes, transcripts and KB content on demand. Select
-recent notes for the current agent and task before applying the cap.
+Build the context from identity and user memory, then the agent's core
+and recent journal, the live conversation, and finally the current input
+with its local context. Combine today and yesterday across this agent's
+shells and workspaces under one recent-notes budget. Load skill bodies,
+older notes, transcripts and KB content on demand.
 
 Check size on write and consolidate generated memory before it fills up.
 Merge duplicates, reconcile corrections and retire obsolete entries. Check
@@ -294,26 +354,35 @@ across requests and can exceed the window.
 The system prompt teaches the ownership rules. Tools bind a write to the
 selected destination, enforce its budget and report whether it succeeded.
 The model classifies the information without having to choose a disk path.
-The [memory tools](./memory-tools.ts) implement these operations.
+The [memory tools](./memory-tools.ts) and [transcript tool](./transcript-tool.ts)
+provide these operations.
 
 | Operation | Policy |
 | --- | --- |
 | `remember` | Record an observation privately. Use this when uncertain. |
 | `rememberUser` | Save an explicit or well-established, stable fact about the user in shared core memory. |
 | `recordFact` | Record supported knowledge and its source in the selected KB. |
-| `recall` | Search the requested scope on demand. |
+| `recall` | List, read or search the agent's journal across workspaces and shells. Keep skills and KB reads scoped to the current request. |
+| `transcript` | Find prior exchanges across the agent's sessions and show the matching passage. |
 
-Take daily notes automatically per agent and shell. Keep enough origin
-information to distinguish tasks without embedding KB paths in the prose.
-Consolidate an agent's notes into its own bounded memory. Promote only
-information that meets the destination's criteria. A private inference about
-one interaction should never automatically become a preference for all agents.
+Return a date, shell, filename and entry range for a transcript hit so an
+answer can point back to the original exchange. Narrow by date, words or
+shell. Search the existing text directly. When the original evidence was
+never mirrored, say so.
+
+Take notes at reset and compaction, and on an explicit request to remember.
+A workspace switch alone needs no extraction. Keep useful decisions, plans
+and unresolved questions. Distinguish witnessed activity from what the
+user said. Empty or repeated material adds nothing. Consolidate across the
+agent's journals into bounded private core memory. Promote a stable user
+preference to shared memory only when justified.
 
 **Memory must make sense with the KB disconnected.** Once a KB write
 succeeds, remove the redundant fact from active memory. Keep any independent
 lesson the agent learned. Preserve the original daily notes and transcript
-as history. A task keeps hashes of promoted lines so exact matches stay out
-of both recent notes and subsequent consolidation. Paraphrases require
+as history. Keep receipts for promoted notes with their source identity so the
+corresponding lines stay out of recent notes and consolidation without
+suppressing an unrelated note from another source. Paraphrases require
 judgment by the agent.
 Citations and links between KB pages belong in the KB. Never replace a fact
 with a pointer such as “read `../design/sync.md` for the details.” Resolve
