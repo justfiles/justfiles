@@ -1,4 +1,5 @@
 export { openGhost } from './ghost.ts'
+export { isVolumePath } from './origin.ts'
 export { agentName } from './sections.ts'
 export type {
 	Failure,
@@ -8,6 +9,7 @@ export type {
 	GhostStatus,
 	JsonSchema,
 	Observed,
+	Origin,
 	Settled,
 	ShellRecord,
 	SqlValue,

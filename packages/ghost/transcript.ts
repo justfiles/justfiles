@@ -9,14 +9,16 @@ import type {
 import type { GhostStatus, TranscriptEntry, TranscriptEvent } from './types.ts'
 
 /**
- * The entry kind of an ask: a user message whose data holds the asking client's cwd, and its
- * context when it has one. With context, the message is two text blocks: the words, then it.
+ * The entry kind of an ask: a user message whose data holds its id, its origin and its context
+ * when it has them, and whether it steered. With an origin, the message is the line that says
+ * where it was asked from, the words, then the context; without, the words and the context.
+ * Asks from before origins hold the asking client's cwd instead.
  */
 export const ASK = 'ghost.ask'
 
 /**
  * The entry kind of an observation: a user message holding the batch, whose data holds the
- * observing client's id and cwd. People never see it, nor the work that answers it but a remark.
+ * observing client's id and origin, or its cwd from before origins. People never see it, nor the work that answers it but a remark.
  */
 export const OBSERVE = 'ghost.observe'
 
@@ -230,11 +232,18 @@ function untimed(record: EntryRecord): TranscriptEntry | undefined {
 	switch (record.kind) {
 		case ASK: {
 			if (message?.role !== 'user') return undefined
-			const data = record.data as { id?: string; context?: string } | undefined
-			if (data?.context === undefined)
+			const data = record.data as { id?: string; context?: string; origin?: object } | undefined
+			// With an origin the words follow the line that says where they were asked from.
+			if (data?.context === undefined && data?.origin === undefined)
 				return { id, kind: 'user', text: text(message.content), askId: data?.id }
-			const words = texts(message.content)[0] ?? ''
-			return { id, kind: 'user', text: words, askId: data.id, context: data.context }
+			const words = texts(message.content)[data?.origin === undefined ? 0 : 1] ?? ''
+			return {
+				id,
+				kind: 'user',
+				text: words,
+				askId: data?.id,
+				...(data?.context === undefined ? {} : { context: data.context })
+			}
 		}
 		case 'pi.assistant': {
 			if (message?.role !== 'assistant') return undefined

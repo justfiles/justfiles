@@ -137,7 +137,7 @@ describe('the Volume is the world', () => {
 		open.push(ghost)
 		await ghost.newSession()
 		faux.setResponses([...calls(['bash', { command: 'pwd' }]), fauxAssistantMessage('done')])
-		await ghost.ask('where?', { id: 'b', cwd: '/proj' })
+		await ghost.ask('where?', { id: 'b', origin: { cwd: '/proj' } })
 		expect(cleanup).not.toHaveBeenCalled()
 		expect(watch).not.toHaveBeenCalled()
 		expect(exec).toHaveBeenCalledWith(
@@ -160,8 +160,8 @@ describe('the Volume is the world', () => {
 			fauxAssistantMessage('b done')
 		])
 
-		await ghost.ask('A', { id: 'a', cwd: '/a' })
-		await ghost.ask('B', { id: 'b', cwd: '/b' })
+		await ghost.ask('A', { id: 'a', origin: { cwd: '/a' } })
+		await ghost.ask('B', { id: 'b', origin: { cwd: '/b' } })
 
 		expect(dec(await world.readFile('/a/x.txt'))).toBe('A')
 		expect(dec(await world.readFile('/b/x.txt'))).toBe('B')
@@ -240,7 +240,7 @@ describe('shell tools replace built-ins by name', () => {
 		const ghost = await openOn(':memory:', [bash.tool], world)
 		const seen = answer(['bash', { command: 'cat a.txt' }])
 
-		await ghost.ask('Look.', { id: 'b', cwd: '/proj' })
+		await ghost.ask('Look.', { id: 'b', origin: { cwd: '/proj' } })
 
 		expect(bash.got).toEqual([{ params: { command: 'cat a.txt' }, cwd: '/proj' }])
 		expect(toolResults(ghost)).toMatchObject([
@@ -272,7 +272,7 @@ describe('shell tools replace built-ins by name', () => {
 		const ghost = await openOn(':memory:', [read.tool], world)
 		const seen = answer(['read', { path: 'a.txt' }])
 
-		await ghost.ask('Read it.', { id: 'r', cwd: '/proj' })
+		await ghost.ask('Read it.', { id: 'r', origin: { cwd: '/proj' } })
 
 		expect(read.got).toEqual([{ params: { path: 'a.txt' }, cwd: '/proj' }])
 		expect(toolResults(ghost)).toMatchObject([{ name: 'read', text: 'shell read in /proj' }])

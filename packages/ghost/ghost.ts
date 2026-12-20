@@ -1,7 +1,6 @@
 import { BACKGROUND_CONTEXT, type Context, withCancel } from '@earendil-works/chord/context'
 import {
 	CompactionTask,
-	type ConversationId,
 	type Cursor,
 	createRegistry,
 	defineDoc,
@@ -15,8 +14,7 @@ import {
 	type InboxState,
 	LiveDoc,
 	type ToolRegistration,
-	ToolTask,
-	type Tx
+	ToolTask
 } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
@@ -46,6 +44,7 @@ import {
 	silentRound,
 	staySilent
 } from './observe.ts'
+import { turnOrigin } from './origin.ts'
 import { isId, layout } from './paths.ts'
 import {
 	currentGeneration,
@@ -198,11 +197,11 @@ async function openOn(
 	if (deps.bash?.scope === 'device' && !machineTools.includes('bash')) machineTools.push('bash')
 	const capabilities = [...volumeTools, ...ownTools, ...shellTools].map((tool) => tool.name)
 	const tools = [
-		...volumeTools.map((tool) => inAskedCwd(tool, env.at)),
+		...volumeTools.map((tool) => inTurnCwd(tool, env.at)),
 		...[...ownTools, ...shellTools].map(toPiTool),
 		staySilent,
 		// Its own reader, so a shell tool in place of `read` is no part of an observation.
-		readSource(env.read, askedCwd)
+		readSource(env.read, async (tx, id) => (await turnOrigin(tx, id)).cwd)
 	]
 	// Providers serialize tools differently. Count just the declarations, including
 	// shell overrides, without tokenizing their implementations or any results.
@@ -560,25 +559,12 @@ function compactionPolicy(setting: GhostSettings['compaction']) {
 	return typeof setting === 'object' ? setting : {}
 }
 
-/**
- * The cwd of the input being answered: the newest ask or observation, since a follow-up is
- * placed only once the run before it ends and a steer only between tool rounds.
- */
-async function askedCwd(tx: Tx, conversationId: ConversationId): Promise<string> {
-	const live = await tx.doc(LiveDoc, conversationId)
-	const id = live.run?.inputs.at(-1)
-	const input = id !== undefined ? await tx.submission(id) : undefined
-	if (!input?.entry) throw new Error('Missing active input')
-	const entry = await tx.entry(input.entry)
-	return (entry?.data as { cwd?: string } | undefined)?.cwd ?? '/'
-}
-
-/** A pi tool given the Volume as its environment, at the cwd of the ask it answers. */
-function inAskedCwd<T extends ToolRegistration>(tool: T, env: (cwd: string) => ExecutionEnv): T {
+/** A pi tool given the Volume as its environment, at the cwd of the turn it serves. */
+function inTurnCwd<T extends ToolRegistration>(tool: T, env: (cwd: string) => ExecutionEnv): T {
 	return {
 		...tool,
 		async execute(args, api, context) {
-			const cwd = await api.commit((tx) => askedCwd(tx, api.conversationId), context)
+			const { cwd } = await api.commit((tx) => turnOrigin(tx, api.conversationId), context)
 			return tool.execute(args, { ...api, env: env(cwd) }, context)
 		}
 	}
@@ -592,8 +578,8 @@ function toPiTool(tool: Tool) {
 		parameters: tool.parameters,
 		async execute(params, api, context) {
 			const signal = context.abortSignal ?? new AbortController().signal
-			const cwd = await api.commit((tx) => askedCwd(tx, api.conversationId), context)
-			const result = await tool.execute(params, { signal, cwd })
+			const origin = await api.commit((tx) => turnOrigin(tx, api.conversationId), context)
+			const result = await tool.execute(params, { signal, cwd: origin.cwd, origin })
 			return { output: [{ type: 'text', text: result.text }], isError: result.isError ?? false }
 		}
 	})

@@ -1,0 +1,130 @@
+import {
+	type ConversationId,
+	InboxDoc,
+	LiveDoc,
+	type SubmissionRecord,
+	type Tx
+} from '@earendil-works/pi-durable'
+import type { Origin } from './types.ts'
+
+/** What an ask's or observation's entry holds of where it came from, and whether it steered. */
+type Placed = { origin?: Origin; cwd?: string; steer?: true } | undefined
+
+/** The origin in an input's entry data; one from before origins holds only its cwd. */
+export function originOf(data: unknown): Origin | undefined {
+	const placed = data as Placed
+	return placed?.origin ?? (placed?.cwd === undefined ? undefined : { cwd: placed.cwd })
+}
+
+/** A normalized absolute path: `/`, or `/a/b` with no empty, `.` or `..` part. */
+export function isVolumePath(path: unknown): path is string {
+	return (
+		typeof path === 'string' &&
+		(path === '/' ||
+			(path.startsWith('/') &&
+				path
+					.slice(1)
+					.split('/')
+					.every((part) => part !== '' && part !== '.' && part !== '..')))
+	)
+}
+
+/** A short label of one line for the header: no control characters and no brackets. */
+const LABEL = /^[^\p{Cc}[\]]{1,40}$/u
+
+/** Why `origin` is no origin, or undefined when it is one. */
+export function invalidOrigin(origin: Origin): string | undefined {
+	if (!isVolumePath(origin.cwd)) return `cwd ${JSON.stringify(origin.cwd)} is no Volume path`
+	if (origin.file !== undefined && !isVolumePath(origin.file))
+		return `file ${JSON.stringify(origin.file)} is no Volume path`
+	if (origin.workspace !== undefined && (typeof origin.workspace !== 'string' || !origin.workspace))
+		return 'the workspace has no name'
+	if (origin.from !== undefined && !LABEL.test(origin.from))
+		return `from ${JSON.stringify(origin.from)} is not a short label of one line`
+	const { kb } = origin
+	if (kb !== undefined && kb !== null && (typeof kb.path !== 'string' || kb.path === ''))
+		return 'the KB has no path'
+}
+
+/** What a turn acts on: the workspace, the directory in it and the KB, without labels. */
+function binding(origin: Origin | undefined) {
+	return JSON.stringify([origin?.workspace, origin?.cwd ?? '/', origin?.kb?.path ?? null])
+}
+
+/** Whether a turn from `a` acts where one from `b` does. */
+export function sameBinding(a: Origin | undefined, b: Origin | undefined): boolean {
+	return binding(a) === binding(b)
+}
+
+/** `origin` in words, for an error: where its workspace and directory are. */
+export function describeOrigin(origin: Origin | undefined): string {
+	const { workspace, cwd = '/', kb } = origin ?? {}
+	const where = workspace === undefined ? cwd : cwd === '/' ? workspace : `${workspace}${cwd}`
+	return `${where}${kb ? ` with the KB ${kb.name ?? kb.path}` : kb === null ? ' without a KB' : ''}`
+}
+
+/**
+ * The line the model reads above an input, so it can tell where "here" is: what sent it, the
+ * workspace, from `~` when under `home`, and its file or directory there, as
+ * `[Emacs · ~/dev/justfiles · packages/ghost/ghost.ts]`.
+ */
+export function locationHeader(origin: Origin, home?: string): string {
+	const { from, workspace, cwd, file } = origin
+	const place =
+		workspace !== undefined && home && (workspace === home || workspace.startsWith(`${home}/`))
+			? `~${workspace.slice(home.length)}`
+			: workspace
+	const at = file ?? (cwd === '/' ? undefined : `${cwd}/`)
+	// Within a named workspace a path reads from its root; alone, as the Volume path it is.
+	const within = at === undefined ? undefined : place === undefined ? at : at.slice(1)
+	const parts = [from, place, within].filter((part) => part !== undefined)
+	return `[${parts.length === 0 ? '/' : parts.join(' · ')}]`
+}
+
+/**
+ * Where the running turn acts: the origin of the input it was started for. A run starts for
+ * one follow-up at most, which a steer still queued when the run before ended can join; a steer
+ * placed later joins only from the same place. Without a follow-up, its first input's.
+ */
+export async function turnOrigin(tx: Tx, conversationId: ConversationId): Promise<Origin> {
+	const live = await tx.doc(LiveDoc, conversationId)
+	const placed: Placed[] = []
+	for (const id of live.run?.inputs ?? []) {
+		const input = await tx.submission(id)
+		if (input?.entry) placed.push((await tx.entry(input.entry))?.data as Placed)
+	}
+	if (placed.length === 0) throw new Error('Missing active input')
+	return originOf(placed.findLast((data) => !data?.steer) ?? placed[0]) ?? { cwd: '/' }
+}
+
+/**
+ * Why a steer from `origin` may not join: the running turn, or an input queued for the next,
+ * acts elsewhere. Undefined when it may.
+ */
+export async function steerRefusal(
+	tx: Tx,
+	conversationId: ConversationId,
+	origin: Origin | undefined
+): Promise<string | undefined> {
+	const places: (Origin | undefined)[] = []
+	if ((await tx.doc(LiveDoc, conversationId)).run) places.push(await turnOrigin(tx, conversationId))
+	for (const item of (await tx.doc(InboxDoc, conversationId)).items)
+		if (item.mode !== 'write') places.push(originOf(item.entry?.data))
+	const elsewhere = places.findIndex((place) => !sameBinding(place, origin))
+	if (elsewhere < 0) return undefined
+	return `A steer joins the turn under way, which acts in ${describeOrigin(places[elsewhere])}, not ${describeOrigin(origin)}. Send it as a follow-up instead.`
+}
+
+/** Where the input `record` was submitted from, queued or placed. */
+export async function submittedOrigin(
+	tx: Tx,
+	conversationId: ConversationId,
+	record: SubmissionRecord
+): Promise<Origin | undefined> {
+	if (record.type !== 'input') return undefined
+	if (record.entry !== undefined) return originOf((await tx.entry(record.entry))?.data)
+	const queued = (await tx.doc(InboxDoc, conversationId)).items.find(
+		(item) => item.id === record.id
+	)
+	return queued === undefined || queued.mode === 'write' ? undefined : originOf(queued.entry?.data)
+}
