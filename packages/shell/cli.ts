@@ -58,13 +58,9 @@ async function run(argv: string[]): Promise<number> {
 	})
 	const selected = selection(values)
 	const { runtime: dir, home, agent, root } = selected
-	// Keep serve on the same selection when the client supplied flags.
+	// Keep serve on the same conversation when the client supplied flags.
 	process.env.GHOST_HOME = home
 	process.env.GHOST_AGENT = agent
-	process.env.GHOST_WORKSPACE = root
-	process.env.GHOST_KB = selected.kb ?? '-'
-	if (selected.kbName) process.env.GHOST_KB_ID = selected.kbName
-	else delete process.env.GHOST_KB_ID
 	// With --html, each answer also comes as HTML, for a client that draws it.
 	const print = (reply: Reply) => json(values.html ? withHtml(reply) : reply)
 	switch (command) {

@@ -208,6 +208,9 @@ it('answers clients in two roots in one conversation, across a restart and an up
 	const faux = model.faux
 	const seen: string[] = []
 	faux.setResponses([...readsNote(seen), ...readsNote(seen)])
+	// Started by a client in Ken, as Emacs would start it, with Ken's workspace and KB set.
+	vi.stubEnv('GHOST_WORKSPACE', ken)
+	vi.stubEnv('GHOST_KB', kb)
 	let stop = await start(selected(ken))
 	const watch = cli(ken, ['watch', '--json'])
 	await vi.waitFor(() => expect(watch.out()).toContain('"snapshot"'))
@@ -252,6 +255,22 @@ it('answers clients in two roots in one conversation, across a restart and an up
 		return reply.type === 'error'
 	})
 	expect(refusal).toEqual({ type: 'error', message: 'not a request' })
+
+	// A later turn's Bash, from Justfiles, gets nothing of the client that started the daemon.
+	if (process.platform === 'darwin') {
+		faux.setResponses([
+			() =>
+				fauxAssistantMessage(
+					fauxToolCall('bash', {
+						command: `printf '[%s|%s|%s]' "$GHOST_WORKSPACE" "$GHOST_KB" "$PWD"`
+					}),
+					{ stopReason: 'toolUse' }
+				),
+			(context) => fauxAssistantMessage(lastResult(context))
+		])
+		const shell = await cli(justfiles, ['ask', 'Where am I?']).done
+		expect(shell.stdout).toContain(`[||${justfiles}]`)
+	}
 
 	// Another agent is another conversation, with its own files.
 	const aliceSeen: string[] = []

@@ -34,6 +34,9 @@ registerBunOAuthFlows()
  * the lock.
  */
 export async function main({ base, home, agent, runtime: dir }: Selection): Promise<void> {
+	// The client that started the daemon chose a workspace and KB for its own requests. Each
+	// request carries its own, so neither may reach a process a later turn's tools start.
+	for (const name of ['GHOST_WORKSPACE', 'GHOST_KB', 'GHOST_KB_ID']) delete process.env[name]
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const release = lock(join(dir, 'lock'))
 	if (release === undefined) return
