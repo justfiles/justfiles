@@ -9,7 +9,7 @@
 (defvar ghost-companion--summon)
 (declare-function ghost-companion--cut "ghost-companion")
 (declare-function ghost-companion--append "ghost-companion")
-(declare-function ghost-companion--saved "ghost-companion")
+(declare-function ghost-companion--write-changes "ghost-companion")
 (declare-function ghost-companion--within-p "ghost-companion")
 (declare-function ghost-companion--here-p "ghost-companion")
 
@@ -19,11 +19,10 @@
 (defvar compilation-arguments)
 
 (defvar-local ghost-companion--job nil
-  "The build that runs in this buffer, as (SUMMON DIR COMMAND START SAVED FROM).
+  "The build that runs in this buffer, as (SUMMON DIR COMMAND START FROM).
 SUMMON is the summon identity that saw it start, in DIR.  Its output
-starts at START, and SAVED is the followed files as saved when it
-started.  FROM is the buffer it was started in, nil for one run again
-from this one.")
+starts at START.  FROM is the buffer it was started in, nil for one run
+again from this one.")
 
 (defvar ghost-companion--from nil
   "As a build starts, (BUFFER . ARGUMENTS) of where `compile' was called.
@@ -76,21 +75,22 @@ any other to start a build in."
 		 (ghost-companion--within-p dir))
 	(pcase-let ((`(,conversation . ,from) (ghost-companion--whose)))
 	  (when (and conversation (equal conversation (ghost-companion--selection)))
+	    ;; The changes come before the command that reads them.
+	    (ghost-companion--write-changes)
 	    (setq ghost-companion--job
 		  (list ghost-companion--summon dir (car compilation-arguments)
-			(point-max) (ghost-companion--saved) from))))))))
+			(point-max) from))))))))
 
 (defun ghost-companion--build-finished (buffer outcome)
   (with-demoted-errors "ghost: %S"
     (with-current-buffer buffer
-      (pcase-let ((`(,summon ,dir ,command ,start ,saved ,from) ghost-companion--job))
+      (pcase-let ((`(,summon ,dir ,command ,start ,from) ghost-companion--job))
 	(setq ghost-companion--job nil)
 	(when (and summon
 		   (eq summon ghost-companion--summon)
 		   (or (not (buffer-live-p from))
 		       (with-current-buffer from (ghost-companion--here-p))))
-	  (ghost-companion--report-build dir command (string-trim outcome)
-					 start saved))))))
+	  (ghost-companion--report-build dir command (string-trim outcome) start))))))
 
 (defun ghost-companion--start-builds ()
   "Install hooks to log finished builds for the summoned companion."
@@ -104,10 +104,13 @@ any other to start a build in."
   (remove-hook 'compilation-start-hook #'ghost-companion--build-started)
   (remove-hook 'compilation-finish-functions #'ghost-companion--build-finished))
 
-(defun ghost-companion--report-build (dir command outcome start saved)
+(defun ghost-companion--report-build (dir command outcome start)
+  "Write the `command' entry of a build that ended, which asks for a look.
+The changes it read were written as it started: those made since follow
+it in the log."
   (ghost-companion--append 'command dir
 			   (ghost-companion--result command outcome start)
-			   t saved))
+			   t))
 
 (defun ghost-companion--build-output (start end limit)
   "Output between START and END without ANSI colours, cut in the middle to LIMIT.
