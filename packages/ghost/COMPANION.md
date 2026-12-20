@@ -12,9 +12,9 @@ conversation and dismisses the companion. [One conversation per agent on
 a shell](DESIGN.md#conversation-state) changes that behavior. The rules
 below describe the target, including [what a summon covers](#what-the-user-controls).
 
-Summon the selected Ghost to watch a project in Emacs. It can notice
-something worth saying without being asked. It never takes the keyboard.
-Dismiss it and continue the same conversation.
+Enable the companion once. It follows the work you do in Emacs across
+repositories, worktrees and loose files. Switching buffers alone sends
+nothing. Dismiss the companion and continue the same conversation.
 
 For example, I'm learning C by writing a line counter by hand. I tell Sensei
 not to give me the implementation. I compile twice, fixing a typo, then run
@@ -185,12 +185,15 @@ must distinguish witnessed output from user decisions and preferences.
 
 ## What the user controls
 
-- `ghost-companion-mode` grants permission to observe one local workspace
-  for this summon. Show which one in Emacs, even when asking elsewhere.
-  Follow eligible files, builds and explicitly followed texts there.
-  Opening another repository or changing KB keeps the conversation and
-  summon alive without extending observation to the new location.
-  Dismiss and summon in the new workspace to move observation there.
+- `ghost-companion-mode` is one opt-in for this agent across Emacs.
+  Summon once, compile in Ken and then compile in Justfiles. Both builds
+  belong in the same `*ghost-activity*` log and conversation. The new
+  project needs no setup or second summon. Returning to Ken keeps its
+  pending activity. A workspace or KB change never ends the summon.
+- Follow the existing signals wherever they occur. Start tracking a file
+  on edit, a build when it starts, and an integrated terminal on keyboard
+  focus. A manual look uses the current source buffer. Do not scan all
+  open buffers, enumerate repositories or send a look on a buffer switch.
 - Explicit dismissal or switching agent or home ends collection. A
   session reset skips unsent activity and forgets baselines as described
   under [Looks](#looks). An outstanding reply stays with its original agent.
@@ -211,21 +214,20 @@ from the directory of ghost.el on `load-path`:
 (require 'ghost-companion)
 ```
 
-- `ghost-companion-mode` summons from a buffer of the project: it resolves
-  the selection, as `ghost-ask` does, and calls no model. While summoned
-  it keeps the watch running, hidden or not, which keeps the daemon up,
-  and starts it again when `*ghost*` is killed: a reset of the session is
-  seen when it happens. A remote buffer cannot summon, even with a local
-  workspace pinned. Capture the local workspace and KB when summoning.
-  Keep batches and retries bound to that origin. An observation never
-  gains access to KB tools.
-- `ghost-companion-look` sends the region, else the 20 lines either side of
-  point, as one `ghost observe --json` batch, with the
-  [activity not sent yet](#the-activity-log). It looks only at a local file
-  within the summoned workspace for the same home and agent. Reject a
-  nested project, a file from another workspace or a different agent,
-  even when the sidebar still shows the same transcript. The batch
-  says where the look was invited and holds a fenced, labelled excerpt of
+- Summoning selects the home and agent and makes no model call. Keep
+  the watch alive even when hidden. Restart it if `*ghost*` is killed
+  so session resets are observed. Keep the existing local-only rule.
+  Visiting a remote buffer suspends collection from that buffer, even
+  with a workspace pinned. It does not turn off the mode.
+- Resolve the workspace, working directory and KB from each activity's
+  source. Use its real local project root, including a nested project's
+  own root, or the directory of a loose file. A pin for asks must never
+  relabel activity from another root. Capture the origin before deferring
+  any work. An observation never gains access to KB tools.
+- `ghost-companion-look` sends the region, else the 20 lines either side
+  of point, with pending activity for that origin. It works in any local
+  file of the same home and agent, including a repo opened after the
+  summon. The batch names the source and holds a fenced excerpt of
   at most 16,000 characters: the start of a long region, or the text
   nearest point. Unsaved text is said to be unsaved and a cut to be cut. No question is added. One look is in flight at a time;
   an ask outstanding from Emacs or a busy ghost turns it away unsent.
@@ -239,9 +241,8 @@ from the directory of ghost.el on `load-path`:
 
 ### The setup as it comes
 
-The first trial, not a prescription for how often to speak. Nothing is
-set for it: load the companion and summon the ghost in a buffer of the
-project, and builds are the one thing that asks for a look.
+Load the companion and summon it once. In the default setup, finished
+builds request automatic looks wherever you work in Emacs.
 
 ```elisp
 (require 'ghost-companion)
@@ -258,7 +259,7 @@ build starts the files you changed get `change` entries in
 `*ghost-activity*`, and as it ends it writes a `command` entry. After
 `ghost-companion-quiet-period` seconds without log entries or Emacs input
 and at least `ghost-companion-look-interval` seconds since the last batch,
-the ghost gets one batch with every unsent entry since the last, and may
+the ghost gets the pending entries for that build’s origin and may
 remark in `*ghost*`. `ghost-ask` asks “Why?”. `ghost-companion-look`
 invites a look now, skipping the two clocks.
 
@@ -270,8 +271,8 @@ your own hook:
 ```
 
 Nothing is registered and nothing needs unsubscribing: the function does
-nothing while the ghost is not summoned, drops entries outside the
-summoned project, and bounds long text. Pass non-nil as the fourth
+nothing while the ghost is not summoned, skips remote sources and
+bounds long text. Pass non-nil as the fourth
 argument when the entry should ask for a look; omit it to attach context
 for the next look.
 
@@ -287,24 +288,23 @@ any lines added after its baseline as an `output` entry.
 
 ## The activity log
 
-Shipped in `ghost-companion.el` too. Everything worth the ghost's notice is
-written to one log, in order, as entries that carry their own content. The
-companion sends what it has not sent yet once the log goes quiet. The log is
-also where you see what the ghost was told.
+Keep one chronological log across Emacs for the whole summon. The
+workspace on each entry tells the companion which activity belongs
+together when it prepares a [look](#looks).
 
 ### The log
 
 - **Entries.** The log is a list in memory that lasts one summon. An entry
-  has a sequence number, the time, a kind, the directory it happened in,
-  its text, and whether it asks for a look. An entry is never changed once
+  has a sequence number, the time, a kind, its captured origin, its text,
+  and whether it asks for a look. An entry is never changed once
   written: a command run five times is five entries.
 - **One function writes.** `(ghost-companion-log KIND DIR TEXT &optional LOOK)`
   appends an entry. KIND is a symbol such as `change`, `command` or `note`.
-  DIR places it, relative to `default-directory` when not absolute: an
-  entry from outside the summoned project, or from a project nested in it,
-  is dropped. TEXT is all the ghost reads of it, cut in the middle at 4,000
-  characters. With LOOK the entry may cause a look; without, it waits for
-  one that does. Nothing is registered and nothing is returned: a hook of
+  Resolve DIR relative to `default-directory` when needed. Use that
+  directory to place the entry even if the user has moved elsewhere.
+  Cut TEXT in the middle at 4,000 characters. With LOOK the entry may
+  cause a look. Otherwise it waits for a look at the same origin.
+  Nothing is registered and nothing is returned: a hook of
   your own calls it, and it does nothing while the ghost is not summoned.
   This hook reports commands that end in Eshell, each where it was run:
 
@@ -334,11 +334,11 @@ also where you see what the ghost was told.
   text that is not a file: a buffer, a terminal, or anything READ can
   return as a string. READ takes no arguments and returns the text as it
   is now, or nil once it is gone, which ends the following. The text at
-  the call is the baseline; following the same KEY again keeps its
-  baseline. DIR places it, relative to `default-directory` when not
-  absolute: a text whose DIR is outside the summoned project, or in a
-  project nested in it, is not followed. Does nothing while the ghost is
-  not summoned, and dismissal or a session reset forgets every one. This
+  the call is the baseline. Following the same KEY at the same origin
+  keeps its baseline. Resolve DIR at registration. If the source moves
+  to another origin, start a fresh baseline there. Never report an old
+  screen as new activity in another workspace. Dismissal and reset
+  forget every registration. Nothing is followed before summoning. This
   follows the current buffer while it lives:
 
   ```elisp
@@ -353,15 +353,15 @@ also where you see what the ghost was told.
              (buffer-substring-no-properties (point-min) (point-max))))))))
   ```
 - **The buffer.** `*ghost-activity*` shows the log, each entry under a
-  line with its time, kind and place, written by the same function. It is
-  read-only and keeps no undo. Killing it loses nothing: the list is the
-  log. A batch is its entries as the buffer shows them, so what you read
-  there is what the ghost was sent.
+  line with its time, kind and workspace so matching filenames in
+  different repositories are distinguishable. The buffer is read-only
+  with no undo. Killing it leaves the log intact. Each batch uses the same rendering for the entries it sends.
+  The log also shows activity still waiting for a look.
 - **A file, for debugging.** With `ghost-companion-log-file` set, each
   entry is also appended to that file as one line of JSON. Nothing reads
   it back, and the companion never truncates or rotates it. It holds source
   and command output, so it is off unless set, and yours to delete.
-- **Not durable.** The log, the position in it and the baselines are gone
+- **Not durable.** The log, delivery progress and baselines are gone
   at dismissal and when Emacs exits. What the ghost was sent is kept in its
   session, so only entries not sent yet are lost. The file above is a
   record, not state: nothing resumes from it.
@@ -387,14 +387,11 @@ reads [nearby source](#nearby-source) itself.
   never asks for a look: edits and saves alone send nothing.
 - **The baseline moves when the change is written**, whether or not the
   ghost comes to read the entry. A save does not move it.
-- **Which files.** Those a look would take, from their first edit: local
-  files of the summoned project from which `ghost-ask` would reach the
-  summoned conversation. When the buffer of one was closed, or visits
-  another file by now, what was saved of the file is what changed: edits
-  the log showed and nobody saved, or what another program wrote since.
-  It is read back whole for that, whatever its length, and compared: one
-  that is as the log has it has nothing to tell. One that left the
-  project is dropped.
+- **Which files.** Follow local files from their first edit in any
+  workspace of this home and agent. Keep baselines separate by source
+  and origin. When a buffer closes or visits another file, compare
+  against what was saved at the original path. If the file now resolves
+  elsewhere, discard its old baseline. Start again on the next edit.
 - **Without a diff.** No copy is kept of a file over 200,000 characters,
   the copies of a session take 4,000,000 characters together, and `diff`
   may be missing or fail. Then the entry has the 20 lines either side of the
@@ -430,22 +427,17 @@ When it ends, it writes a `command` entry that asks for a look.
   `compilation-mode`, nor one started in Comint, as `C-u M-x compile`
   does: there what is typed to the program is in the buffer with what it
   prints, and none of it is told. It is seen to start while the
-  ghost is summoned, from a directory of the project: where Emacs
-  started it, not where a `cd` in its command leads. Mode and directory
+  ghost is summoned. Use the local directory where Emacs started
+  the job, even if the command later changes directory. Mode and directory
   are looked at first, so that no other job has the CLI asked anything.
-- **Whose.** Capture the summon, workspace and actual build directory at
-  start. Check the originating buffer's home, agent and workspace then
-  and again at completion if it still exists. A change of focus or KB
-  elsewhere cannot move the build. Discard a result from a previous
-  summon or session. Run again from its own buffer with `g`, a build
-  stays of the conversation it was of, whoever is summoned by then:
-  after selecting another agent, start it once from a file. Another
-  command given in that buffer is a build started there, not one run
-  again. A buffer of
-  builds in which one started that the ghost did not see, as while
-  dismissed, has forgotten whose its build was, and is then a buffer as
-  any other to start one in. One that started before the summon, or
-  ends after dismissal or in a buffer killed meanwhile, is not told.
+- **Whose.** Capture the summon, session and origin at build start.
+  Check the originating home and agent again at completion if the
+  source buffer is still live. Never resolve a completion from the
+  current buffer. A Ken build can finish while a Justfiles build is
+  running. Record each once in its own place, whichever finishes first.
+  A recompile retains the original job's location. A different command
+  gets a fresh origin. Ignore jobs started before the summon, completions
+  from a dismissed summon or earlier session, and killed build buffers.
 - **A command entry.** One `command` entry for each job when it ends,
   asking for a look, however many steps its command has: the command, of
   which 1,000 characters are kept, where it ran, how Emacs says it ended, as
@@ -473,32 +465,29 @@ When it ends, it writes a `command` entry that asks for a look.
 - **Two quiet clocks.** Typing writes no entry, so Emacs's idle time tells
   of typing. The log's own clock tells of what Emacs's input does not see,
   such as a terminal command that just ended.
-- **A batch** is the entries after the companion's position, a sequence
-  number. The position moves to the last entry sent when the ghost remarks
-  or stays silent. Busy or failed, it stays, and the same entries go with
-  the next batch: after the look interval when the ghost was busy, and
-  with the next entry that asks, or a look, after a failure, which is said
-  in the echo area and does not loop. A batch that ended without an
-  outcome is sent once more under its ID, 5 seconds later at the earliest
-  and after a pause and any ask as before, then reported failed.
-- **One at a time.** Entries written while a batch is out stay after its
-  position and go with the next. An ask goes first: while one from Emacs
-  is out or the ghost is busy the batch waits, and is tried again a quiet
-  period later.
+- **One origin per batch.** Keep one chronological log. Take the oldest
+  pending request for a look and send the unsent entries with its
+  workspace and KB, using the triggering event's directory for nearby
+  reads. A manual look selects its own origin first. If A and B both
+  ask, service both in turn. Context from B that did not ask stays
+  pending when A goes. No binding changes during a retry.
+- **Delivery.** A remark or silence advances only the origin sent,
+  through the last sequence number covered by the batch. Interleaved
+  entries from other origins stay pending. Busy waits for the next
+  opportunity. Report a failure and wait for a new look at that origin
+  without blocking others. Retry an unknown outcome once with the same
+  ID after at least five seconds and a quiet period.
+- **One at a time.** The quiet clocks and in-flight limit apply across
+  Emacs. New activity waits for a later batch. An ask goes first.
 - **Wait before sending, never before showing.** A remark shows as it
   arrives, even if the user has resumed typing or fixed the bug. No second
   idle check, stale-reply filter or cancellation based on edits. Tune
   frequency before sending and let the agent decide whether to speak.
   Don't impose a speaking quota.
-- **Other readers.** The companion is the only reader and holds one
-  position. A position that is a number and a look flag on each entry are
-  what a second agent would need. Nothing more is built for one until
-  there is one.
-- **A reset.** The companion compares the session ID on watch snapshots.
-  When it changes, the position moves to the end and the baselines are
-  forgotten. The entries stay in the buffer. A late reply from the old
-  session cannot move the position in the new one. Reconnecting to the
-  same session keeps unsent entries and baselines.
+- **A reset.** On a changed session ID, skip all earlier activity and
+  forget every baseline. Keep the displayed log. Late outcomes cannot
+  acknowledge new entries. Reconnecting to the same session preserves
+  pending entries and baselines.
 
 ### Bounds
 
@@ -506,12 +495,13 @@ When it ends, it writes a `command` entry that asks for a look.
 | --- | --- | --- |
 | One entry | 4,000 characters of output, 8,000 of a diff | Cut, with a count of what is left out |
 | The log | 1,000,000 characters | The oldest entries go, sent or not |
-| One batch | 65,536 characters, what `ghost observe` takes | The newest entries that fit go, under a line counting those left out, and the position moves past them all |
+| One batch | 65,536 characters, what `ghost observe` takes | Send the newest entries that fit, count omissions and advance only that origin on success |
 
 - The copies of files that diffs are made against have their bounds:
   200,000 characters a file and 4,000,000 together.
-- A reader whose position is older than the oldest entry kept knows from
-  the numbers how many it missed.
+- Apply the log and baseline limits across the whole summon. Account
+  for omissions per origin. Interleaved sequence numbers from another
+  workspace do not count as missed entries.
 - A change entry that is left out leaves a gap the later diffs do not
   repair. The line that counts what was left out tells the ghost, which
   can read the source. That takes a ghost busy or out of reach for a long
@@ -519,22 +509,18 @@ When it ends, it writes a `command` entry that asks for a look.
 
 ### Limits
 
-A conversation can cover several workspaces. Check what the user
-summoned Ghost to observe separately from conversation identity.
+Use the source of each event to decide where it belongs.
 
-- Where an entry, a file or a followed text is from is judged twice: an
-  entry when it is logged and again as the batch is made, a file or a
-  followed text when it is first followed and again each time changes are
-  written. Local, inside the project, and not in a project nested in it. A
-  change is placed where its file really is, as a look is, not where a
-  link to it is: one that leads into a nested project is dropped.
-- A path that leads elsewhere only in between is not noticed, and a batch
-  that is made, whether out or to be sent again, is not judged again.
-- An entry of `ghost-companion-log` or a text of `ghost-companion-follow`
-  is placed by its DIR alone within the summon. For an edited file
-  also check the originating home, agent and workspace when first
-  followed and, while its buffer is open, when writing the change.
-  A manual look checks each time.
+- Resolve local files by their real paths. A nested repository gets its
+  own origin. The same agent follows it automatically. Never treat it
+  as part of its parent for a nearby read.
+- Check the origin at collection and again when preparing a batch.
+  Skip sources that disappeared or changed identity instead of sending
+  their contents under another location. An already prepared retry
+  retains its origin. The shell enforces the read boundary at use.
+- Place custom log entries and followed texts by the local DIR supplied
+  by the integration. Hooks must supply the source directory, including
+  when they run asynchronously. Never infer it from a later selection.
 - A build in a mode of its own, as of a package for one language, is no
   build here: log it with `ghost-companion-log`.
 
@@ -567,13 +553,12 @@ when it writes the changes to files, and is asked to look by a command
 that ends, as by a build. The code that knows Portal is personal Emacs
 config. Neither package depends on the other.
 
-- **Which terminals.** A terminal is followed from the first time it has
-  the keyboard while the ghost is summoned, when its directory is of the
-  summoned project: as a file is from its first edit. Portal's
-  `portal-input-focus-change-hook` tells of it, for a local terminal and a
-  Rex block alike. A quick terminal and one opened later are two followed
-  terminals. One never given the keyboard is not followed, nor is one of
-  another project. Never forward arbitrary shell history.
+- **Which terminals.** Follow a local terminal from its first keyboard
+  focus during the summon, whichever workspace it belongs to. Portal's
+  `portal-input-focus-change-hook` signals this for a terminal or Rex
+  block. Attribute output to the registered directory. A terminal never
+  given the keyboard contributes nothing. Never forward arbitrary shell
+  history.
 - **Following a text.** Shipped in `ghost-companion.el` as
   `(ghost-companion-follow KEY DIR READ)` (see [The log](#the-log)): READ
   is a function that returns the text as it is now, here the last lines of
@@ -598,8 +583,8 @@ config. Neither package depends on the other.
   keep, such as `make`, `cc` and the program under test. Failures alone
   would miss a program that exits 0 with a wrong answer.
 - **Without command events**, nothing in a terminal asks.
-  `ghost-companion-look`, from a file of the project, invites the look,
-  and its batch has the new lines of the followed terminals.
+  A manual look from a file includes new lines from followed terminals
+  at that origin.
 - **Integration.** The editor adapter reads the terminal tail and listens
   for command completion when available. Neither an exact copy of each
   command's output nor a change to Ghostty is required.
@@ -607,7 +592,7 @@ config. Neither package depends on the other.
   2026-12-19, hidden ones too. They tell of no command that ends, since
   the Rex server starts their shell without Ghostty's integration, so
   their lines go with looks asked for elsewhere.
-- **An agent's terminal** in the project is followed once you type into
+- **An agent's terminal** is followed once you type into
   it, and its output is sent. An ignore list by program name is the fix if
   that is unwanted.
 - **Idle.** Typing in a native terminal does not reset Emacs's idle time.

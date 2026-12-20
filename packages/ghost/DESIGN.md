@@ -9,7 +9,9 @@ facts. Neither selects a conversation.
 **Today** the [shell](../shell/selection.ts) still selects a daemon and
 database by home, agent, workspace and KB. It also partitions notes and
 transcripts by workspace and KB. The sections below describe the change
-to make. The [companion design](COMPANION.md) covers opt-in observations.
+to make. Enable [companion mode](COMPANION.md#what-the-user-controls)
+once to follow activity across Emacs. A workspace change needs no
+second summon and causes no inference on its own.
 Embedders supplying a single `Volume` keep the existing `/.ghost` layout
 and shared consolidation.
 
@@ -290,9 +292,11 @@ required isolation at the tool and filesystem boundaries.
 
 ### Checks for a continuous conversation
 
-- Start a build in Ken and ask from Justfiles before it finishes. The
-  remark identifies Ken. Asking “could that happen here?” uses Justfiles.
-  A queued write or recovered tool call still uses its original directory.
+- Summon once in Ken. Start a build there, then edit and build in
+  Justfiles before Ken finishes. Both builds appear in one activity log.
+  Each look reads only its own workspace. Ask “could that happen here?”
+  from Justfiles and check that the answer uses Justfiles. A queued write
+  or recovered tool call still uses its original directory.
 - Ask from two worktrees with different KBs, then detach the KB. One
   transcript shows all three exchanges. Each request sees only the tools
   and rules for its origin. A different agent has independent history.
