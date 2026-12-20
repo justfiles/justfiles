@@ -7,8 +7,8 @@ import { devicePath } from '../paths.ts'
 /** A scheme, as in `https:` or `mailto:`, is a URL; anything else is a Volume path. */
 const URL = /^[a-z][a-z\d+.-]*:/i
 
-/** Hands a file or URL to the OS, as a double click does; `root` is the Volume's root on disk. */
-export function openTool(root: string): Tool<{ target: string }> {
+/** Hands a file or URL to the OS, as a double click does; a path is in the request's workspace. */
+export function openTool(): Tool<{ target: string }> {
 	return {
 		name: 'open',
 		description: `Open a file or a URL on this device in its default app, as a double click would: a Volume path such as \`/docs/a.pdf\` (relative paths start from the directory the user asked from), or a URL such as \`https://…\` or \`mailto:…\`.`,
@@ -19,8 +19,13 @@ export function openTool(root: string): Tool<{ target: string }> {
 			},
 			required: ['target']
 		},
-		async execute({ target }, { signal, cwd }) {
-			const opened = URL.test(target) ? target : devicePath(posix.resolve(cwd, target), root)
+		async execute({ target }, { signal, cwd, origin }) {
+			let opened = target
+			if (!URL.test(target)) {
+				if (origin.workspace === undefined)
+					return { text: 'This request names no workspace to open a file from.', isError: true }
+				opened = devicePath(posix.resolve(cwd, target), origin.workspace)
+			}
 			const program = process.platform === 'darwin' ? 'open' : 'xdg-open'
 			try {
 				await promisify(execFile)(program, [opened], { signal, timeout: 10_000 })

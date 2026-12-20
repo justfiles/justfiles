@@ -1,5 +1,11 @@
 import type { Context } from '@earendil-works/chord/context'
-import { LiveDoc, type PromptInput, type PromptSection, section } from '@earendil-works/pi-durable'
+import {
+	LiveDoc,
+	type PromptInput,
+	type PromptSection,
+	type SubmissionId,
+	section
+} from '@earendil-works/pi-durable'
 import { bounded, limits, tokenCount } from './budget.ts'
 import { names, readText } from './files.ts'
 import { dailyNotes, type Note } from './journal.ts'
@@ -38,7 +44,10 @@ const sectionLimits: Partial<Record<keyof Rendered, number>> = limits
 interface SectionDeps {
 	volume: Volume
 	paths: Layout
+	/** Whether a KB is attached, before any turn. */
 	kb: boolean
+	/** Whether the KB tools reach one in the turn answering `inputs`. */
+	turnKb?: (inputs: readonly SubmissionId[], context: Context) => Promise<boolean>
 	shell: ShellRecord
 	/** Names of the built-in tools no shell tool replaced. */
 	builtIns: readonly string[]
@@ -60,8 +69,8 @@ export function ghostSections(
 ) {
 	// Measure exactly the post-cap strings used by this turn. A preview for an
 	// empty conversation must never populate the turn cache.
-	async function measure() {
-		const rendered = await render(deps)
+	async function measure(kb = deps.kb) {
+		const rendered = await render({ ...deps, kb })
 		const counts: Record<string, number> = {}
 		for (const key of KEYS) {
 			const text = rendered[key]
@@ -84,9 +93,11 @@ export function ghostSections(
 	async function rendered(input: PromptInput, context: Context) {
 		const live = await input.read.snapshot(LiveDoc, input.conversationId, context)
 		// The input the running turn answers; each request of the turn has its own task.
-		const answering = String(live?.run?.inputs[0] ?? '')
+		const inputs = live?.run?.inputs ?? []
+		const answering = String(inputs[0] ?? '')
 		if (turn?.input !== answering) {
-			const next = measure()
+			const kb = deps.turnKb && inputs.length > 0 ? deps.turnKb(inputs, context) : deps.kb
+			const next = Promise.resolve(kb).then(measure)
 			turn = { input: answering, rendered: next }
 			// A failed read is not this run's prompt; the next request reads again.
 			next.catch(() => {

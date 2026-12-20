@@ -4,7 +4,7 @@ import { names, readText } from './files.ts'
 import { journalEntry, noteId, searchNotes, sourceId, sources } from './journal.ts'
 import type { Layout } from './paths.ts'
 import { DEFAULT_TIMEZONE, dayBefore, dayInTz } from './timezone.ts'
-import type { GhostDeps, Tool } from './types.ts'
+import type { GhostDeps, MemoryVolume, Tool, ToolResult } from './types.ts'
 
 const bytes = (text: string) => new TextEncoder().encode(text)
 const string = { type: 'string', minLength: 1 }
@@ -15,30 +15,41 @@ const schema = (properties: Record<string, unknown>, ...required: string[]) => (
 	additionalProperties: false
 })
 
-/** Home paths and the KB are bound by the host, never taken from a model argument. */
+/** A memory tool, given the KB of the turn it serves. */
+export type KbTool = Omit<Tool, 'execute'> & {
+	execute(
+		params: unknown,
+		ctx: Parameters<Tool['execute']>[1] & { kb?: MemoryVolume }
+	): Promise<ToolResult>
+}
+
+/**
+ * Home paths and the KB are bound by the host, never taken from a model argument: the KB is
+ * that of the origin of the turn, and the KB tools are there when a turn can have one.
+ */
 export function memoryTools(
 	deps: GhostDeps,
 	paths: Layout,
 	append: (text: string) => Promise<void>
-): Tool[] {
+): KbTool[] {
 	if (!deps.home) return []
 	const home = deps.home.volume
-	const kb = deps.kb
+	const anyKb = !!deps.kb || !!deps.bind
 	const locked = deps.withMemoryLock ?? (async <T>(write: () => Promise<T>) => write())
-	const tools: Tool[] = []
+	const tools: KbTool[] = []
 	function register<P>(
 		name: string,
 		description: string,
 		parameters: Tool['parameters'],
-		run: (p: P, signal: AbortSignal) => Promise<string>
+		run: (p: P, signal: AbortSignal, kb?: MemoryVolume) => Promise<string>
 	) {
 		tools.push({
 			name,
 			description,
 			parameters,
-			async execute(p, { signal }) {
+			async execute(p, { signal, kb }) {
 				try {
-					return { text: await run(p as P, signal) }
+					return { text: await run(p as P, signal, kb) }
 				} catch (error) {
 					return { text: String(error), isError: true }
 				}
@@ -90,15 +101,15 @@ export function memoryTools(
 			: 'Read a skill by its catalogue path, list or read this task’s daily notes, or browse the KB. Omit path to list the root. With scope daily, query finds the note lines holding every word.',
 		schema(
 			{
-				scope: { type: 'string', enum: ['skill', 'daily', ...(kb ? ['kb'] : [])] },
+				scope: { type: 'string', enum: ['skill', 'daily', ...(anyKb ? ['kb'] : [])] },
 				path: string,
 				query: string
 			},
 			'scope'
 		),
-		async ({ scope, path = '/', query }) => {
+		async ({ scope, path = '/', query }, _signal, kb) => {
 			const file = absolute(path)
-			if (scope === 'kb' && !kb) throw new Error('No KB attached')
+			if (scope === 'kb' && !kb) throw new Error(NO_KB)
 			if (scope === 'skill' && !paths.skills.some((dir) => file.startsWith(`${dir}/`)))
 				throw new Error('Use a listed skill path')
 			if (!['skill', 'daily', 'kb'].includes(scope)) throw new Error('Unknown scope')
@@ -116,12 +127,14 @@ export function memoryTools(
 		}
 	)
 
-	if (kb)
+	if (anyKb)
 		register<{ path: string; text: string; source: string }>(
 			'recordFact',
-			'Append an established fact or attributed decision and its evidence to a Markdown page in this KB. Use the original wording when promoting a note.',
+			'Append an established fact or attributed decision and its evidence to a Markdown page in the KB of this request. Use the original wording when promoting a note.',
 			schema({ path: string, text: string, source: string }, 'path', 'text', 'source'),
-			async ({ path, text, source }) => {
+			async ({ path, text, source }, _signal, kb) => {
+				// Only the KB of the request: never one selected before or after it.
+				if (!kb) throw new Error(NO_KB)
 				const file = absolute(path)
 				if (!file.endsWith('.md') || !text.trim() || !source.trim() || /[\n\r]/.test(text + source))
 					throw new Error('Supply a Markdown page, fact and source')
@@ -175,6 +188,8 @@ export function memoryTools(
 		return found
 	}
 }
+
+const NO_KB = 'No KB is attached to this request.'
 
 function absolute(path: string) {
 	if (

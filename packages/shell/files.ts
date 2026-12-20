@@ -5,6 +5,7 @@ import {
 	mkdir,
 	readdir,
 	readFile,
+	realpath,
 	rename,
 	rm,
 	writeFile
@@ -15,14 +16,17 @@ import { FileType } from '@justfiles/fs/types'
 import type { GhostDeps } from '@justfiles/ghost'
 
 /** Access a small subset of Volume directly. No index, scan or sidecar in a KB.
- * Reject links instead of following them out of the selected directory. */
+ * Reject links instead of following them out of the selected directory. `root` is a real path,
+ * and stays one: a root moved, or reached through a link put in place of a folder above it,
+ * fails every call. */
 export function files(
 	root: string,
 	denied?: string
 ): NonNullable<GhostDeps['kb']> & Pick<Volume, 'chmod'> {
 	async function local(path: string) {
 		// An unmounted KB must never be silently recreated on the local disk.
-		if (!(await lstat(root)).isDirectory()) throw new Error('Invalid root directory')
+		const real = await realpath(root).catch(() => undefined)
+		if (real !== root || !(await lstat(root)).isDirectory()) throw new Error(`${root} is not there`)
 		let at = root
 		for (const part of path.split('/').filter(Boolean)) {
 			if (part === '..' || part === '.' || part.includes('\\')) throw new Error('Invalid path')

@@ -1,11 +1,11 @@
 import type { Context } from '@earendil-works/chord/context'
 import {
-	type ConversationId,
 	type Cursor,
 	defineTool,
 	type HookApi,
 	LiveDoc,
 	type SubmissionRecord,
+	type ToolExecutionApi,
 	type ToolExecutionResult,
 	type ToolHookCall,
 	type Tx
@@ -47,12 +47,15 @@ export const staySilent = defineTool({
 
 /**
  * Reads one bounded excerpt of a workspace file for an observation and changes nothing: text
- * as saved, which `read` fetches and keeps inside the workspace, from a path taken from the
- * observation's own cwd, which `cwd` finds in its saved origin.
+ * as saved, from a path taken from the observation's own cwd. `withReader` gives `excerpt` the
+ * reader of the observation's workspace, which keeps inside it, and its cwd, from its origin.
  */
 export function readSource(
-	read: Read,
-	cwd: (tx: Tx, conversationId: ConversationId) => Promise<string>
+	withReader: (
+		api: ToolExecutionApi,
+		context: Context,
+		excerpt: (read: Read, cwd: string) => Promise<ToolExecutionResult>
+	) => Promise<ToolExecutionResult>
 ) {
 	return defineTool({
 		name: READ_SOURCE,
@@ -73,14 +76,15 @@ export function readSource(
 		callers: ['model'],
 		async execute(args, api, context) {
 			const { path, line } = args as { path: string; line?: number }
-			const dir = await api.commit((tx) => cwd(tx, api.conversationId), context)
-			try {
-				const text = await excerpt(read, dir, path, line)
-				return { output: [{ type: 'text', text }] }
-			} catch (error) {
-				const reason = error instanceof Error ? error.message : String(error)
-				return { output: [{ type: 'text', text: `Not read: ${reason}` }], isError: true }
-			}
+			return withReader(api, context, async (read, cwd) => {
+				try {
+					const text = await excerpt(read, cwd, path, line)
+					return { output: [{ type: 'text', text }] }
+				} catch (error) {
+					const reason = error instanceof Error ? error.message : String(error)
+					return { output: [{ type: 'text', text: `Not read: ${reason}` }], isError: true }
+				}
+			})
 		}
 	})
 }

@@ -1,7 +1,9 @@
 import {
 	type ConversationId,
+	type EntryId,
 	InboxDoc,
 	LiveDoc,
+	type SubmissionId,
 	type SubmissionRecord,
 	type Tx
 } from '@earendil-works/pi-durable'
@@ -95,20 +97,43 @@ function oneLine(text: string): string {
 	)
 }
 
+/** Reads an input's submission and entry: a commit's `Tx`, or the storage outside one. */
+type InputReader = {
+	submission(id: SubmissionId): Promise<SubmissionRecord | undefined>
+	entry(id: EntryId): Promise<{ data?: unknown } | undefined>
+}
+
 /**
- * Where the running turn acts: the origin of the input it was started for. A run starts for
+ * Where a run of `inputs` acts: the origin of the input it was started for. A run starts for
  * one follow-up at most, which a steer still queued when the run before ended can join; a steer
  * placed later joins only from the same place. Without a follow-up, its first input's.
  */
-export async function turnOrigin(tx: Tx, conversationId: ConversationId): Promise<Origin> {
-	const live = await tx.doc(LiveDoc, conversationId)
-	const inputs: InputData[] = []
-	for (const id of live.run?.inputs ?? []) {
-		const input = await tx.submission(id)
-		if (input?.entry) inputs.push((await tx.entry(input.entry))?.data as InputData)
+export async function runOrigin(
+	read: InputReader,
+	inputs: readonly SubmissionId[]
+): Promise<Origin> {
+	const data: InputData[] = []
+	for (const id of inputs) {
+		const input = await read.submission(id)
+		if (input?.type === 'input' && input.entry !== undefined)
+			data.push((await read.entry(input.entry))?.data as InputData)
 	}
-	if (inputs.length === 0) throw new Error('Missing active input')
-	return originOf(inputs.findLast((data) => !data?.steer) ?? inputs[0]) ?? { cwd: '/' }
+	if (data.length === 0) throw new Error('Missing active input')
+	return originOf(data.findLast((input) => !input?.steer) ?? data[0]) ?? { cwd: '/' }
+}
+
+/** The running turn: its first input, which names it while it runs, and where it acts. */
+export async function turnOf(
+	tx: Tx,
+	conversationId: ConversationId
+): Promise<{ run: string; origin: Origin }> {
+	const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? []
+	return { run: String(inputs[0]), origin: await runOrigin(tx, inputs) }
+}
+
+/** Where the running turn acts. */
+export async function turnOrigin(tx: Tx, conversationId: ConversationId): Promise<Origin> {
+	return (await turnOf(tx, conversationId)).origin
 }
 
 /**

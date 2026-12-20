@@ -6,13 +6,14 @@ import type { Tool } from '@justfiles/ghost'
 // The user's own tools, beside settings.json rather than in this package: a web fetch, a
 // search with their key, whatever the machine should offer. Each file in `tools/` of the shell
 // directory is a module whose default export is a Tool, a list of them, or a function given
-// `{ root }` (the Volume's root on disk) that returns either, directly or as a promise. Node
+// `{ agent, home }` that returns either, directly or as a promise. Each call is told where its
+// request is from: `origin.workspace`, the workspace's root on disk, and `origin.kb?.path`. Node
 // runs `.ts` files directly, so no build step stands between a file and the daemon; a file
 // that is not a tool fails the start, naming the file, so a typo is seen rather than skipped.
 
 const EXTENSIONS = ['.ts', '.js', '.mjs']
 
-type Context = { root: string; kb?: string; agent?: string; home?: string }
+type Context = { agent?: string; home?: string }
 
 type Export = Tool | Tool[] | ((ctx: Context) => Tool | Tool[] | Promise<Tool | Tool[]>)
 

@@ -9,19 +9,17 @@ import { type AuthPrompt, createModels, type Models } from '@earendil-works/pi-a
 import { registerBunOAuthFlows } from '@earendil-works/pi-ai/bun-oauth'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
-import { volume } from '@justfiles/fs'
-import { fsStore } from '@justfiles/fs/fs'
 import { openGhost, type ShellRecord } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
+import { deviceBinding } from './binding.ts'
 import { volumeCredentials } from './credentials.ts'
 import { type Login, serve } from './daemon.ts'
 import { files } from './files.ts'
 import { lock } from './lock.ts'
-import { socketPath, volumeCwd } from './paths.ts'
+import { socketPath } from './paths.ts'
 import { createQuick } from './quick.ts'
 import type { Selection } from './selection.ts'
 import { readSettings, volumeRoot } from './settings.ts'
-import { deviceShell } from './tools/bash.ts'
 import { loadCustomTools, withCustomTools } from './tools/custom.ts'
 import { emacsTool } from './tools/emacs.ts'
 import { openTool } from './tools/open.ts'
@@ -43,7 +41,6 @@ export async function main({
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const release = lock(join(dir, 'lock'))
 	if (release === undefined) return
-	let store: ReturnType<typeof fsStore> | undefined
 	try {
 		const path = await loginPath()
 		if (path !== undefined) process.env.PATH = path
@@ -86,28 +83,19 @@ export async function main({
 				`${provider} has no model ${modelId}; settings.json can name ${offered.join(', ')}`
 			)
 		}
-		const denied = volumeCwd(privateRoot, root)
-		store = fsStore(root, {
-			mounts: denied === '/private' ? ['private'] : [],
-			warn: (message) => console.warn(message)
-		})
 		const ghost = await openGhost({
-			volume: volume(store),
-			deny: denied === '/' ? [] : [denied],
+			// Each turn opens the workspace and KB its input names, and frees them when it ends.
+			bind: deviceBinding(privateRoot),
 			home: { volume: homeFiles, agent, task },
-			kb: kb ? files(kb, privateRoot) : undefined,
 			withMemoryLock: exclusive(join(base, 'memory.lock')),
 			userHome: homedir(),
 			state: await openNodeSqliteState(join(dir, 'state.sqlite')),
 			models,
 			shell,
 			// The user's own tools, from `tools/` beside settings.json, take the place of these by name.
-			...(process.platform === 'darwin'
-				? { bash: deviceShell({ root, denied: privateRoot }) }
-				: {}),
 			tools: withCustomTools(
-				[emacsTool(root), openTool(root)],
-				await loadCustomTools(join(base, 'tools'), { root, kb, agent, home })
+				[emacsTool(), openTool()],
+				await loadCustomTools(join(base, 'tools'), { agent, home })
 			),
 			settings: { model: { provider, modelId }, effort, consolidate, timeZone, dayBoundary }
 		})
@@ -137,12 +125,7 @@ export async function main({
 			for (const signal of signals) process.off(signal, shutdown)
 		}
 	} finally {
-		// Unsubscribing stops new scans. An in-flight one can still publish the index.
-		try {
-			await store?.close?.()
-		} finally {
-			release()
-		}
+		release()
 	}
 }
 

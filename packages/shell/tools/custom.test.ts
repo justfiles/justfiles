@@ -16,23 +16,28 @@ describe('loadCustomTools', () => {
 	afterEach(() => rm(join(dir, '..'), { recursive: true }))
 
 	it('is empty without a directory', async () => {
-		expect(await loadCustomTools(dir, { root: '/r' })).toEqual([])
+		expect(await loadCustomTools(dir, { agent: 'main' })).toEqual([])
 	})
 
-	it('loads a tool, a list and a factory given the root, in file name order', async () => {
+	it('loads a tool, a list and a factory given the agent, in file name order', async () => {
 		await mkdir(dir)
 		await writeFile(join(dir, 'b.ts'), `export default ${tool('b')}\n`)
 		await writeFile(join(dir, 'a.mjs'), `export default [${tool('a1')}, ${tool('a2')}]\n`)
+		const where =
+			"async execute(_, { origin }) { return { text: agent + ' in ' + origin.workspace } }"
 		await writeFile(
 			join(dir, 'c.js'),
-			`export default async ({ root }) => [${tool('c1', 'async execute() { return { text: root } }')}, ${tool('c2')}]\n`
+			`export default async ({ agent }) => [${tool('c1', where)}, ${tool('c2')}]\n`
 		)
 		await writeFile(join(dir, 'notes.md'), 'not a module\n')
 		await writeFile(join(dir, 'types.d.ts'), 'export type X = 1\n')
-		const tools = await loadCustomTools(dir, { root: '/volume' })
+		const tools = await loadCustomTools(dir, { agent: 'ada' })
 		expect(tools.map(({ name }) => name)).toEqual(['a1', 'a2', 'b', 'c1', 'c2'])
-		const ctx = { signal: new AbortController().signal, cwd: '/', origin: { cwd: '/' } }
-		expect(await tools[3].execute({}, ctx)).toEqual({ text: '/volume' })
+		// Each call is told the workspace of its request.
+		const signal = new AbortController().signal
+		const at = (workspace: string) => ({ signal, cwd: '/', origin: { workspace, cwd: '/' } })
+		expect(await tools[3].execute({}, at('/a'))).toEqual({ text: 'ada in /a' })
+		expect(await tools[3].execute({}, at('/b'))).toEqual({ text: 'ada in /b' })
 	})
 
 	it('names a file that is not a tool, beside a tool and a factory of two', async () => {
@@ -40,11 +45,11 @@ describe('loadCustomTools', () => {
 		await writeFile(join(dir, 'a.ts'), `export default ${tool('a')}\n`)
 		await writeFile(join(dir, 'b.ts'), `export default () => [${tool('b1')}, ${tool('b2')}]\n`)
 		await writeFile(join(dir, 'c.ts'), `export default { name: 'c' }\n`)
-		await expect(loadCustomTools(dir, { root: '/r' })).rejects.toThrow(
+		await expect(loadCustomTools(dir, { agent: 'main' })).rejects.toThrow(
 			/c\.ts does not export a tool/
 		)
 		await rm(join(dir, 'c.ts'))
-		const tools = await loadCustomTools(dir, { root: '/r' })
+		const tools = await loadCustomTools(dir, { agent: 'main' })
 		expect(tools.map(({ name }) => name)).toEqual(['a', 'b1', 'b2'])
 	})
 
@@ -54,7 +59,7 @@ describe('loadCustomTools', () => {
 			join(dir, 'key.ts'),
 			`export default async () => { throw new Error('no key') }\n`
 		)
-		await expect(loadCustomTools(dir, { root: '/r' })).rejects.toThrow(
+		await expect(loadCustomTools(dir, { agent: 'main' })).rejects.toThrow(
 			/cannot load the tool .*key\.ts: no key/
 		)
 	})
@@ -62,7 +67,7 @@ describe('loadCustomTools', () => {
 	it('names a file that does not load', async () => {
 		await mkdir(dir)
 		await writeFile(join(dir, 'broken.ts'), `export default (\n`)
-		await expect(loadCustomTools(dir, { root: '/r' })).rejects.toThrow(
+		await expect(loadCustomTools(dir, { agent: 'main' })).rejects.toThrow(
 			/cannot load the tool .*broken\.ts/
 		)
 	})
