@@ -1281,7 +1281,8 @@ With LOOK, a manual look's origin, send those of LOOK from DIR, about
 FILE.  Otherwise the changed files get their entries first, and the
 origin is that of the oldest entry that asks for a look; an origin whose
 asking entries all moved since is passed over until a new one asks, as
-is one whose batch cannot start."
+is one whose batch cannot start.  Without a batch in flight then, the
+others wait for their time."
   (unless ghost-companion--session
     (user-error "The ghost companion was dismissed; nothing was sent"))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
@@ -1293,7 +1294,8 @@ is one whose batch cannot start."
       (while (and (not done) (eq session ghost-companion--session)
                   (setq ask (ghost-companion--oldest-ask session)))
         (setq done (ghost-companion--batch
-                    session (ghost-log-entry-origin ask) nil nil nil))))))
+                    session (ghost-log-entry-origin ask) nil nil nil)))))
+  (when ghost-companion--session (ghost-companion--schedule)))
 
 (defun ghost-companion--batch (session origin dir file look)
   "Send SESSION's unsent entries at ORIGIN from DIR, about FILE; non-nil if sent.

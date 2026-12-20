@@ -3621,5 +3621,23 @@ project, and `main' visits Justfiles' main.c, saved with one line."
                            (ghost-session-log ghost-companion--session))
                    `((,jf "/kbs/work") (,root nil))))))
 
+(ert-deftest ghost-companion-test-keeps-other-origins-due-when-a-look-cannot-start ()
+  (ghost-companion-test--across
+    (let ((spawn (symbol-function 'make-process)))
+      (ghost-companion-log 'command root "ken asks" t)
+      (with-current-buffer main
+        (cl-letf (((symbol-function 'make-process)
+                   (lambda (&rest args)
+                     (if (equal (plist-get args :name) "ghost-observe")
+                         (signal 'file-error '("Searching for program" "No such file"))
+                       (apply spawn args)))))
+          (ghost-companion-look)))
+      (should-not ghost-companion--process)
+      ;; Ken's still goes when its time comes.
+      (let ((batch (ghost-companion-test--deliver 3 :reply ghost-companion-test--silent)))
+        (should (equal (ghost-companion-test--origin) (list root "-")))
+        (should (string-search "ken asks" batch))
+        (should-not (string-search "look" batch))))))
+
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here
