@@ -168,31 +168,31 @@ What is over is omitted, and said to be.")
 
 (cl-defstruct (ghost-session (:copier nil))
   "What the companion collected in one session of the conversation.
-SELECTION is the conversation's, as summoned.  FLOOR is the last
-sequence number of a session before it: nothing up to it is sent.  The
-tables are keyed by an origin's key: POSITIONS holds the last sequence
-number delivered at each origin, FAILED the last one a failed batch
-covered, ASKS the newest entry that asks for a look, and LOST the
-sequence numbers of entries the log dropped before they were sent.
-ORIGINS keeps what `ghost context' said of each workspace."
+SELECTION is the conversation's, as summoned.  The tables are keyed by
+an origin's key, and count entries by their NTH there: COUNTS holds how
+many were written at each origin, POSITIONS the last delivered or never
+to send, FAILED the last a failed batch covered, and ASKS the newest
+that asks for a look.  ORIGINS keeps what `ghost context' said of each
+workspace."
   selection id (files (make-hash-table :test #'equal))
   (followed (make-hash-table :test #'equal)) (follow-seq 0)
-  log log-tail (seq 0) (floor 0) (log-size 0)
+  log log-tail (seq 0) (log-size 0)
+  (counts (make-hash-table :test #'equal))
   (positions (make-hash-table :test #'equal))
   (failed (make-hash-table :test #'equal))
   (asks (make-hash-table :test #'equal))
-  (lost (make-hash-table :test #'equal))
   (origins (make-hash-table :test #'equal))
   last-written last-sent)
 
 (cl-defstruct (ghost-log-entry (:copier nil))
   "An immutable entry of the companion's activity log.
-SEQ is its sequence number, TIME when it was written (seconds since the
-epoch), KIND a symbol such as `change', `command' or `look', DIR its
-directory, ORIGIN the selection of its source, PLACE how the ghost names
-DIR in ORIGIN's workspace, TEXT what the ghost reads of it, and LOOK
-non-nil when it asks for a look."
-  seq time kind dir origin place text look)
+SEQ is its sequence number, NTH its number among the entries of its
+origin, TIME when it was written (seconds since the epoch), KIND a
+symbol such as `change', `command' or `look', DIR its directory, ORIGIN
+the selection of its source, PLACE how the ghost names DIR in ORIGIN's
+workspace, TEXT what the ghost reads of it, and LOOK non-nil when it
+asks for a look."
+  seq nth time kind dir origin place text look)
 
 (defvar ghost-companion--session nil)
 
@@ -297,7 +297,8 @@ before are not taken: they were of the session dropped."
                                     :log (ghost-session-log old)
                                     :log-tail (ghost-session-log-tail old)
                                     :seq (ghost-session-seq old)
-                                    :floor (ghost-session-seq old)
+                                    :counts (ghost-session-counts old)
+                                    :positions (copy-hash-table (ghost-session-counts old))
                                     :log-size (ghost-session-log-size old)
                                     :last-sent (ghost-session-last-sent old))
               (make-ghost-session :selection ghost--selection :id ghost--session-id))))
@@ -476,12 +477,15 @@ is non-nil.  Return the appended entry, or nil when dropped."
     (when changes (ghost-companion--write-changes))
     (when (eq session ghost-companion--session)
       (let* ((root (alist-get 'root origin))
+             (key (ghost-companion--key origin))
+             (nth (cl-incf (gethash key (ghost-session-counts session) 0)))
              (norm (directory-file-name expanded))
              (place (let ((ghost-root root)) (ghost--where norm)))
              (now (ghost-companion--now))
              (seq (cl-incf (ghost-session-seq session)))
              (entry (make-ghost-log-entry
                      :seq seq
+                     :nth nth
                      :time now
                      :kind kind
                      :dir norm
@@ -501,19 +505,15 @@ is non-nil.  Return the appended entry, or nil when dropped."
         (setf (ghost-session-log-tail session) cell
               (ghost-session-last-written session) now)
         (when (ghost-log-entry-look entry)
-          (puthash (ghost-companion--key origin) seq (ghost-session-asks session)))
+          (puthash key nth (ghost-session-asks session)))
         (while (and (cdr (ghost-session-log session))
                     (> (ghost-session-log-size session) ghost-companion--log-limit))
           (let* ((old (pop (ghost-session-log session)))
                  (old-len (length (ghost-companion--format-entry old)))
-                 (old-seq (ghost-log-entry-seq old))
-                 (key (ghost-companion--key (ghost-log-entry-origin old))))
+                 (old-key (ghost-companion--key (ghost-log-entry-origin old))))
             (cl-decf (ghost-session-log-size session) (1+ old-len))
-            ;; Counted for its origin alone, to tell the ghost of the gap.
-            (when (> old-seq (ghost-companion--sent session key))
-              (push old-seq (gethash key (ghost-session-lost session))))
-            (when (eql old-seq (gethash key (ghost-session-asks session)))
-              (remhash key (ghost-session-asks session)))
+            (when (eql (ghost-log-entry-nth old) (gethash old-key (ghost-session-asks session)))
+              (remhash old-key (ghost-session-asks session)))
             (setq trimmed t)))
         (ghost-companion--update-buffer session entry trimmed)
         (ghost-companion--write-log-file
@@ -688,31 +688,29 @@ They keep the KB they were written with."
   (+ (length text) (cl-count-if (lambda (char) (> char #xFFFF)) text)))
 
 (defun ghost-companion--sent (session key)
-  "The last sequence number of SESSION's log delivered, or never to send, at KEY."
-  (max (ghost-session-floor session) (gethash key (ghost-session-positions session) 0)))
+  "The NTH of the last entry of SESSION at KEY delivered, or never to send."
+  (gethash key (ghost-session-positions session) 0))
 
 (defun ghost-companion--settled (session key)
-  "The last sequence number at KEY in SESSION that asks for no look any more."
+  "The NTH of the last entry of SESSION at KEY that asks for no look any more."
   (max (ghost-companion--sent session key) (gethash key (ghost-session-failed session) 0)))
 
 (defun ghost-companion--unsent (session origin)
   "Unsent entries of SESSION at ORIGIN whose directory is still of it.
 Return (UNSENT UPTO DROPPED) when ORIGIN has entries not sent yet, else
-nil.  UPTO is the last of them, and DROPPED counts those of ORIGIN the
-log dropped before they were sent; entries of other origins between
-them are not missed."
+nil.  UPTO is the NTH of the last of them, and DROPPED counts those of
+ORIGIN the log dropped before they were sent."
   (let* ((key (ghost-companion--key origin))
          (pos (ghost-companion--sent session key))
          (after (seq-filter (lambda (entry)
-                              (and (> (ghost-log-entry-seq entry) pos)
-                                   (equal (ghost-companion--key (ghost-log-entry-origin entry))
-                                          key)))
+                              (and (equal (ghost-companion--key (ghost-log-entry-origin entry))
+                                          key)
+                                   (> (ghost-log-entry-nth entry) pos)))
                             (ghost-session-log session))))
     (when after
       (list (ghost-companion--unmoved after origin)
-            (ghost-log-entry-seq (car (last after)))
-            (cl-count-if (lambda (seq) (> seq pos))
-                         (gethash key (ghost-session-lost session)))))))
+            (ghost-log-entry-nth (car (last after)))
+            (- (ghost-log-entry-nth (car after)) pos 1)))))
 
 (defun ghost-companion--log-batch (unsent dropped room)
   "UNSENT log entries as text: the newest that fit in ROOM JS characters.
@@ -818,14 +816,18 @@ One file and all the copies together have their bounds."
   "The origin of FILE now, while it is still of its ENTRY's workspace, else nil.
 Nil for one that now leads elsewhere, as into another project or one
 nested since, and one whose buffer `ghost-ask' now answers in another
-conversation.  The KB is the one chosen now."
-  (when-let* ((origin (ghost-companion--origin file))
-              ((ghost-companion--same-root-p origin (ghost-companion--file-origin entry)))
-              ((let ((buffer (get-file-buffer file)))
-                 (or (not buffer)
-                     (with-current-buffer buffer
-                       (ignore-errors (ghost-companion--here-p)))))))
-    origin))
+conversation.  The KB is the one its buffer chooses now."
+  (let ((buffer (get-file-buffer file))
+        (check (lambda (buffer)
+                 (when-let* ((origin (ghost-companion--origin file))
+                             ((ghost-companion--same-root-p
+                               origin (ghost-companion--file-origin entry)))
+                             ((or (not buffer) (ignore-errors (ghost-companion--here-p)))))
+                   origin))))
+    ;; Where its KB is chosen: in its buffer, or for a closed file, by default.
+    (if buffer
+        (with-current-buffer buffer (funcall check buffer))
+      (with-temp-buffer (funcall check nil)))))
 
 (defun ghost-companion--write-changes ()
   "Write `change' entries for edited files and `output' entries for followed texts.
@@ -1135,7 +1137,7 @@ long line is cut itself, which may be all there is to a change."
   "The oldest entry of SESSION's log that asks for a look not taken yet."
   (seq-find (lambda (entry)
               (and (ghost-log-entry-look entry)
-                   (> (ghost-log-entry-seq entry)
+                   (> (ghost-log-entry-nth entry)
                       (ghost-companion--settled
                        session (ghost-companion--key (ghost-log-entry-origin entry))))))
             (ghost-session-log session)))
@@ -1277,9 +1279,9 @@ farthest from point."
   "Send the unsent log entries of one origin as one batch.
 With LOOK, a manual look's origin, send those of LOOK from DIR, about
 FILE.  Otherwise the changed files get their entries first, and the
-origin is that of the oldest entry that asks for a look, sent from that
-entry's directory; an origin whose asking entries all changed identity
-since is passed over until a new one asks."
+origin is that of the oldest entry that asks for a look; an origin whose
+asking entries all moved since is passed over until a new one asks, as
+is one whose batch cannot start."
   (unless ghost-companion--session
     (user-error "The ghost companion was dismissed; nothing was sent"))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
@@ -1291,24 +1293,24 @@ since is passed over until a new one asks."
       (while (and (not done) (eq session ghost-companion--session)
                   (setq ask (ghost-companion--oldest-ask session)))
         (setq done (ghost-companion--batch
-                    session (ghost-log-entry-origin ask)
-                    (ghost--local-dir (file-name-as-directory (ghost-log-entry-dir ask)))
-                    nil nil))))))
+                    session (ghost-log-entry-origin ask) nil nil nil))))))
 
 (defun ghost-companion--batch (session origin dir file look)
   "Send SESSION's unsent entries at ORIGIN from DIR, about FILE; non-nil if sent.
-A manual LOOK goes whatever its entries; an automatic batch only while
-one still of ORIGIN asks for a look, else its asks are taken as failed."
+A manual LOOK goes whatever its entries.  An automatic batch goes from
+the directory of its oldest entry still of ORIGIN that asks for a look;
+without one, its asks are taken as failed."
   (when-let* ((found (ghost-companion--unsent session origin)))
     (pcase-let* ((`(,unsent ,upto ,dropped) found)
                  (key (ghost-companion--key origin))
-                 (after (ghost-companion--settled session key)))
+                 (after (ghost-companion--settled session key))
+                 (ask (and (not look)
+                           (seq-find (lambda (entry)
+                                       (and (> (ghost-log-entry-nth entry) after)
+                                            (ghost-log-entry-look entry)))
+                                     unsent))))
       (cond
-       ((and (not look)
-             (not (cl-some (lambda (entry)
-                             (and (> (ghost-log-entry-seq entry) after)
-                                  (ghost-log-entry-look entry)))
-                           unsent)))
+       ((and (not look) (not ask))
         (puthash key (max (gethash key (ghost-session-failed session) 0) upto)
                  (ghost-session-failed session))
         nil)
@@ -1318,14 +1320,16 @@ one still of ORIGIN asks for a look, else its asks are taken as failed."
                :text (ghost-companion--fit
                       (ghost-companion--log-batch unsent dropped
                                                   ghost-companion--batch-limit))
-               :dir (or dir (alist-get 'root origin))
+               :dir (or dir
+                        (and ask (ghost--local-dir
+                                  (file-name-as-directory (ghost-log-entry-dir ask))))
+                        (alist-get 'root origin))
                :file file
                :origin origin
                :session session
                :look (and look t)
                :upto upto
-               :retried nil))
-        t)))))
+               :retried nil)))))))
 
 (defun ghost-companion--fit (text)
   "TEXT, or as much of it as `ghost observe' takes, and a note of the cut.
@@ -1341,7 +1345,7 @@ A character beyond the BMP counts twice there."
         (concat (substring text 0 end) note)))))
 
 (defun ghost-companion--send (batch)
-  "Send BATCH, with a watch to bring the remark.
+  "Send BATCH, with a watch to bring the remark; non-nil when it went.
 The remark is an ordinary answer: one the watch brings live while
 `*ghost*' is hidden is marked unseen; one already written when a watch
 it started connects is in its snapshot, unmarked, as any answer there."
@@ -1352,11 +1356,12 @@ it started connects is in its snapshot, unmarked, as any answer there."
       ;; and a new `*ghost*'; one may have dismissed the companion or
       ;; switched the selection.
       (if (eq (plist-get batch :session) ghost-companion--session)
-          (unless (ghost-companion--observe batch)
-            (ghost-companion--mark-failed batch))
+          (or (ghost-companion--observe batch)
+              (progn (ghost-companion--mark-failed batch) nil))
         (when (plist-get batch :look)
           (user-error "The ghost companion was dismissed; nothing was sent")))
-    (ghost-companion--mark-failed batch)))
+    (ghost-companion--mark-failed batch)
+    nil))
 
 (defun ghost-companion--observe (batch)
   "Send BATCH with `ghost observe', under its ID, from its origin.
@@ -1428,17 +1433,11 @@ At its origin alone: others are not held up."
     (puthash key (max (gethash key failed 0) upto) failed)))
 
 (defun ghost-companion--delivered (batch)
-  "Take BATCH's entries as delivered, through its last, at its origin alone.
-The entries the log dropped before they went are told by now."
-  (let* ((session ghost-companion--session)
-         (upto (plist-get batch :upto))
-         (key (ghost-companion--key (plist-get batch :origin)))
-         (positions (ghost-session-positions session))
-         (lost (ghost-session-lost session)))
-    (puthash key (max (gethash key positions 0) upto) positions)
-    (if-let* ((left (seq-filter (lambda (seq) (> seq upto)) (gethash key lost))))
-        (puthash key left lost)
-      (remhash key lost))))
+  "Take BATCH's entries as delivered, through its last, at its origin alone."
+  (let ((upto (plist-get batch :upto))
+        (key (ghost-companion--key (plist-get batch :origin)))
+        (positions (ghost-session-positions ghost-companion--session)))
+    (puthash key (max (gethash key positions 0) upto) positions)))
 
 (defun ghost-companion--settle (batch reply exit stderr)
   "Take the outcome of BATCH, as its REPLY, EXIT status and STDERR tell."

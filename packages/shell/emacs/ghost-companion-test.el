@@ -2663,7 +2663,7 @@ UNSAVED when it says the buffer had changes not yet saved."
                           (split-string (ghost-companion-test--file bin "observe.args") "\n"))))
         ;; The outer root's entry still waits there.
         (should (= (ghost-companion-test--position) 0))
-        (should (= (ghost-companion-test--position nested) 2))))))
+        (should (= (ghost-companion-test--position nested) 1))))))
 
 (ert-deftest ghost-companion-test-log-rechecks-scope-before-sending ()
   (ghost-companion-test--with
@@ -3289,7 +3289,7 @@ project, and `main' visits Justfiles' main.c, saved with one line."
         (should (string-search "+jf int main(void) {}" batch))
         (should (string-search "jf-built" batch))
         (should-not (string-search "ken" batch)))
-      (should (= (ghost-companion-test--position jf) 3))
+      (should (= (ghost-companion-test--position jf) 2))
       (should (= (ghost-companion-test--position) 0))
       ;; Ken's goes after the interval, and its remark shows without
       ;; taking focus.
@@ -3308,7 +3308,7 @@ project, and `main' visits Justfiles' main.c, saved with one line."
       (should (eq (window-buffer window) main))
       (should-not (get-buffer-window "*ghost*" t))
       (should ghost--unseen)
-      (should (= (ghost-companion-test--position) 4))
+      (should (= (ghost-companion-test--position) 2))
       ;; Back in Ken: its baseline is where the log left it.
       (switch-to-buffer source)
       (ghost--select)
@@ -3349,7 +3349,7 @@ project, and `main' visits Justfiles' main.c, saved with one line."
                              (ghost-companion-test--deliver 18 :reply ghost-companion-test--silent)))
       (should (equal (ghost-companion-test--origin) (list jf "-")))
       (should-not (equal (nth 2 (funcall calls)) (nth 0 (funcall calls))))
-      (should (= (ghost-companion-test--position jf) 2))
+      (should (= (ghost-companion-test--position jf) 1))
       ;; A failure in Ken holds nothing up in Justfiles, and Justfiles'
       ;; turned away stays for later.
       (ghost-companion-test--at 30)
@@ -3435,9 +3435,7 @@ project, and `main' visits Justfiles' main.c, saved with one line."
               (should-not (string-search "int main" batch)))
             (should (equal (mapcar (lambda (dir) (ghost-companion-test--position dir))
                                    (list nested jf loose root))
-                           ;; The terminal's lines, written as the nested look
-                           ;; was, waited for Justfiles' own.
-                           '(2 3 5 0))))
+                           '(1 2 2 0))))
         (dolist (buffer (list lib notes))
           (with-current-buffer buffer (set-buffer-modified-p nil))
           (kill-buffer buffer))))))
@@ -3533,7 +3531,8 @@ project, and `main' visits Justfiles' main.c, saved with one line."
         (should (equal (with-current-buffer "*ghost-activity*" (buffer-string)) log))
         (should (= (hash-table-count (ghost-session-files ghost-companion--session)) 0))
         (should-not ghost-companion-test--timers)
-        (should (= (ghost-companion-test--position jf) (ghost-session-seq ghost-companion--session)))
+        (should (= (ghost-companion-test--position jf)
+                   (gethash (ghost-companion-test--key jf) (ghost-session-counts ghost-companion--session))))
         ;; A build of the session before is not told when it ends.
         (write-region "" nil go)
         (ghost-companion-test--end ken-build)
@@ -3558,6 +3557,69 @@ project, and `main' visits Justfiles' main.c, saved with one line."
         (delete-file go)
         (should-not ghost-companion--session)
         (should-not ghost-companion-test--timers)))))
+
+(ert-deftest ghost-companion-test-sends-from-an-ask-still-where-it-was ()
+  (ghost-companion-test--across
+    (let ((sub (expand-file-name "sub/" root))
+          (src (expand-file-name "src/" root))
+          (repos nil))
+      (make-directory sub)
+      (make-directory src)
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _)
+                   (seq-some (lambda (dir)
+                               (when (file-in-directory-p default-directory dir)
+                                 (cons 'transient dir)))
+                             (append repos (list jf root))))))
+        (ghost-companion-log 'command sub "$ make in sub" t)
+        (ghost-companion-log 'command src "$ make in src" t)
+        ;; Since, sub became a repository of its own: its ask is not
+        ;; Ken's any more, and the batch goes from where the other was.
+        (push sub repos)
+        (let ((batch (ghost-companion-test--deliver 3 :reply ghost-companion-test--silent)))
+          (should (equal (ghost-companion-test--origin) (list root "-")))
+          (should (equal (ghost-companion-test--file bin "observe.cwd")
+                         (concat (directory-file-name src) "\n")))
+          (should (string-search "$ make in src" batch))
+          (should-not (string-search "$ make in sub" batch)))))))
+
+(ert-deftest ghost-companion-test-sends-the-next-origin-when-a-batch-cannot-start ()
+  (ghost-companion-test--across
+    (let ((spawn (symbol-function 'make-process))
+          (refused 0))
+      (ghost-companion-log 'command root "ken asks" t)
+      (ghost-companion-log 'command jf "jf asks" t)
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest args)
+                   (if (and (equal (plist-get args :name) "ghost-observe")
+                            (= (cl-incf refused) 1))
+                       (signal 'file-error '("Searching for program" "No such file"))
+                     (apply spawn args)))))
+        ;; Ken's cannot start; Justfiles' goes in the same turn.
+        (let ((batch (ghost-companion-test--deliver 3 :reply ghost-companion-test--silent)))
+          (should (= refused 2))
+          (should (equal (ghost-companion-test--origin) (list jf "-")))
+          (should (string-search "jf asks" batch))))
+      ;; Ken's waits for a new ask, and goes with it.
+      (should-not ghost-companion-test--timers)
+      (ghost-companion-log 'command root "ken again" t)
+      (let ((batch (ghost-companion-test--deliver 13 :reply ghost-companion-test--silent)))
+        (should (string-search "ken asks" batch))
+        (should (string-search "ken again" batch))))))
+
+(ert-deftest ghost-companion-test-tells-a-file-with-the-kb-of-its-buffer ()
+  (ghost-companion-test--across
+    (with-current-buffer main
+      (setq-local ghost-kb "work")
+      (ghost-companion-test--type 0 "jf "))
+    ;; Written when Ken asks, from a buffer of the default KB.
+    (with-current-buffer source
+      (ghost-companion-log 'command root "$ make" t))
+    (should (equal (mapcar (lambda (entry)
+                             (list (alist-get 'root (ghost-log-entry-origin entry))
+                                   (alist-get 'kb (ghost-log-entry-origin entry))))
+                           (ghost-session-log ghost-companion--session))
+                   `((,jf "/kbs/work") (,root nil))))))
 
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here
