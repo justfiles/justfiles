@@ -42,8 +42,8 @@ export function filesystemPrompt(
 \`/\`; relative paths start from the directory the user asked from.`
 	const transcript = builtIns.includes('transcript')
 		? `
-  \`transcript\` searches and shows them as text: \`search\` across every shell, \`show\` for one
-  shell's day.`
+  \`transcript\` searches and shows them as text: \`search\` across every shell, \`show\` for a
+  passage of one file.`
 		: ''
 	// A shell's own `bash` runs where `/` is the device's root, not the Volume's.
 	const example = paths.userMemory ? '/docs/a.md' : paths.profile
@@ -70,6 +70,9 @@ Use remember for private notes, observations and uncertainty. Keep task details 
 Use rememberUser only for explicit or well-established preferences or facts about the user
 that apply across all agents and projects. Never store KB links in memory.
 ${paths.journal ? 'Use recall for a listed skill, older journal days or a KB page, and transcript for past conversations.' : "Use recall for a listed skill, older notes or a KB page, and transcript for this task's history."}
+When an answer rests on a past exchange, cite its transcript file and entry numbers. If the
+transcript is missing or never kept what you need, such as a tool's output, say the original
+is unavailable instead of reconstructing it.
 ${kb ? 'Consult the KB on demand with recall. Record supported facts and attributed decisions with recordFact, including evidence. Keep opinions private.' : 'No KB attached. Keep observations private and report any requested KB write as unavailable.'}
 Do not claim a write succeeded until the tool confirms it.${daily ? ' A new session starts each day.' : ''}`
 	return `Everything you work on is files on one Volume you share with the user and their
@@ -121,7 +124,8 @@ would only be re-reading your own context.
   called, not what they returned. Read only; never edit them.${transcript}
 
 When a question refers to something not in this conversation, look in these transcripts and
-the daily notes before saying you do not know; if nothing is found, ask.`
+the daily notes before saying you do not know; if nothing is found, ask. Cite a past exchange
+by its transcript file and entry numbers, and say when the original is unavailable.`
 }
 
 const VOLUME_TOOLS = ['read', 'write', 'edit', 'bash']
