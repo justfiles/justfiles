@@ -408,6 +408,72 @@
            (should-not (button-at (point)))))
       (delete-directory root t))))
 
+(ert-deftest ghost-test-opens-paths-in-the-workspace-of-each-entry ()
+  (let* ((ken (file-name-as-directory (make-temp-file "ghost-ken" t)))
+         (jf (file-name-as-directory (make-temp-file "ghost-jf" t)))
+         (ghost-root jf))
+    (unwind-protect
+        (ghost-test--with-transcript
+         (write-region "" nil (expand-file-name "a.c" ken))
+         (write-region "" nil (expand-file-name "a.c" jf))
+         (ghost--event
+          (ghost-test--snapshot
+           (ghost-test--entry :id 1 :kind "user" :askId "k" :text "Is /a.c right?"
+                              :workspace ken)
+           (ghost-test--entry :id 2 :kind "assistant" :toolCalls []
+                              :text "Yes, /a.c:2." :workspace ken)))
+         ;; A remark that comes live, about Justfiles.
+         (ghost--event `((type . "entry")
+                         (entry . ,(ghost-test--entry :id 3 :kind "assistant" :toolCalls []
+                                                      :text "Try /a.c:4." :workspace jf))))
+         ;; Without one, the selection's.
+         (ghost--event `((type . "entry")
+                         (entry . ,(ghost-test--entry :id 4 :kind "assistant" :toolCalls []
+                                                      :text "Or /a.c:5."))))
+         (with-current-buffer "*ghost*"
+           (goto-char (point-min))
+           (should (equal (mapcar (lambda (_)
+                                    (let ((button (next-button (point))))
+                                      (goto-char (button-start button))
+                                      (forward-char)
+                                      (list (button-get button 'ghost-file)
+                                            (button-get button 'ghost-line))))
+                                  '(1 2 3 4))
+                          `((,(concat ken "a.c") nil) (,(concat ken "a.c") 2)
+                            (,(concat jf "a.c") 4) (,(concat jf "a.c") 5))))))
+      (delete-directory ken t)
+      (delete-directory jf t))))
+
+(ert-deftest ghost-test-keeps-the-view-across-workspaces-and-kbs ()
+  (ghost-test--with-transcript
+   (let* ((ken (file-name-as-directory (make-temp-file "ghost-ken" t)))
+          (jf (file-name-as-directory (make-temp-file "ghost-jf" t)))
+          (ghost-root ken)
+          (hooks 0)
+          (ghost-selection-change-hook (list (lambda () (cl-incf hooks)))))
+     (unwind-protect
+         (progn
+           (ghost--activate `((agent . "ada") (root . ,ken) (runtime . "/run/ada")))
+           (should (= hooks 1))
+           (ghost--event (ghost-test--snapshot
+                          (ghost-test--entry :id 1 :kind "assistant" :text "Old." :toolCalls [])))
+           (setq ghost--unseen t ghost--asks 1)
+           (ghost--activate `((agent . "ada") (root . ,jf) (kb . "/kb") (runtime . "/run/ada")))
+           ;; The same conversation: its view, asks and unseen mark stay.
+           (should (= hooks 1))
+           (should (string-match-p "Old" (ghost-test--text)))
+           (should ghost--unseen)
+           (should (= ghost--asks 1))
+           (should (equal ghost-root jf))
+           (should (equal (alist-get 'kb ghost--selection) "/kb"))
+           ;; Another agent is another conversation.
+           (ghost--activate `((agent . "bo") (root . ,jf) (runtime . "/run/bo")))
+           (should (= hooks 2))
+           (should-not ghost--unseen)
+           (should (equal "" (ghost-test--text))))
+       (delete-directory ken t)
+       (delete-directory jf t)))))
+
 (ert-deftest ghost-test-draws-an-answer-from-its-html ()
   (ghost-test--with-transcript
    (ghost--event
@@ -562,15 +628,21 @@
 	    (should (string-match-p "Last request input +6400 +(5.00%)" (buffer-string)))))
       (when (get-buffer "*Ghost context*") (kill-buffer "*Ghost context*")))))
 
-(ert-deftest ghost-test-context-discards-a-reply-after-switching-workspaces ()
-  (let ((ghost--selection '((root . "/one")))
+(ert-deftest ghost-test-context-discards-a-reply-after-switching-agents ()
+  (let ((ghost--selection '((root . "/one") (runtime . "/run/ada")))
 	(ghost--watch nil)
 	done report)
     (cl-letf (((symbol-function 'ghost--select) #'ignore)
 	      ((symbol-function 'ghost--run) (lambda (_args callback) (setq done callback)))
 	      ((symbol-function 'ghost--context-report) (lambda (status) (setq report status))))
+      ;; Another workspace is the same conversation.
       (ghost-context-usage)
-      (setq ghost--selection '((root . "/two")))
+      (setq ghost--selection '((root . "/two") (runtime . "/run/ada")))
+      (funcall done "{\"queued\":0}")
+      (should (equal (alist-get 'queued report) 0))
+      (setq report nil)
+      (ghost-context-usage)
+      (setq ghost--selection '((root . "/two") (runtime . "/run/bo")))
       (funcall done "{\"queued\":1}")
       (should-not report)
       (ghost-context-usage)

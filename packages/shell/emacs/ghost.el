@@ -10,9 +10,10 @@
 ;; `ghost watch --json'.  Starting the daemon, retrying a lost connection and
 ;; mapping the cwd to the Volume are the CLI's.
 ;;
-;; Each agent, workspace and KB selection has a conversation shared with the CLI.
-;; The buffer is
-;; a view and the minibuffer is the input:
+;; Each home and agent has one conversation, shared with the CLI.  The
+;; workspace and KB of the buffer an ask comes from are only where it acts:
+;; switching project or KB keeps `*ghost*', its watch and its unseen mark.
+;; The buffer is a view and the minibuffer is the input:
 ;;
 ;;   `ghost-switch-agent' choose a persona, retained across projects.
 ;;   `ghost-switch-kb'    choose a KB or detach it with -.
@@ -301,10 +302,13 @@ Read from `ghost-clear-file' when the watch starts.")
   :type '(choice string (const nil)))
 
 (defvar ghost--pinned nil)
-(defvar ghost--selection nil "Context of the current transcript.")
+(defvar ghost--selection nil
+  "The selection last resolved: the conversation `*ghost*' shows, of its
+home and agent, and the workspace and KB the last command acted in.")
 (defvar ghost-selection-change-hook nil
-  "Run when `*ghost*' switches to another selection, `ghost--selection'.
-It runs before the new watch starts, which may fail.")
+  "Run when `*ghost*' switches to another conversation, of `ghost--selection'.
+Not for another workspace or KB alone.  It runs before the new watch
+starts, which may fail.")
 (defvar ghost--selection-key nil)
 (defvar ghost--session-id nil)
 (defvar ghost-keep-watch-functions nil
@@ -359,13 +363,29 @@ One comes as a watch connects, and after a reset or a compaction.")
 (defun ghost--resolve ()
   (cdr (ghost--resolve-with-key)))
 
+(defun ghost--conversation (selection)
+  "The conversation SELECTION addresses, of its home and agent, or nil."
+  (alist-get 'runtime selection))
+
+(defun ghost--same-conversation-p (selection)
+  "Non-nil when SELECTION addresses the conversation `*ghost*' shows."
+  (equal (ghost--conversation selection) (ghost--conversation ghost--selection)))
+
 (defun ghost--select-resolved (resolved)
   (setq ghost--selection-key (car resolved))
   (ghost--activate (cdr resolved)))
 
 (defun ghost--activate (selection)
-  "Switch views without aborting any outstanding asks."
-  (unless (equal ghost--selection selection)
+  "Act in SELECTION, switching views when it is another conversation.
+Another workspace or KB of the same conversation keeps the view.
+Outstanding asks are never aborted."
+  (cond
+   ((equal ghost--selection selection))
+   ((ghost--same-conversation-p selection)
+    (setq ghost--selection selection
+          ghost-root (file-name-as-directory (alist-get 'root selection)))
+    (force-mode-line-update t))
+   (t
     (let ((visible (ghost--visible-p)))
       (setq ghost--asks 0 ghost--sending nil ghost--unseen nil)
       (ghost--killed)
@@ -381,7 +401,7 @@ One comes as a watch connects, and after a reset or a compaction.")
           (remove-overlays)))
       (ghost--install-lighter)
       (when visible (ghost--ensure-watch))
-      (force-mode-line-update t))))
+      (force-mode-line-update t)))))
 
 (defun ghost--restore (selection)
   "Return to a draft's original SELECTION without changing the user's defaults."
@@ -763,7 +783,7 @@ rest from the watch, which may have ended while the ask was written."
                (ghost--lines proc chunk
                              (lambda (line) (ghost--ask-line proc line how))))
      :sentinel (lambda (proc event)
-                 (if (eq selection ghost--selection)
+                 (if (ghost--same-conversation-p selection)
                      (ghost--ask-ended proc event)
                    (unless (process-live-p proc) (ghost--failed proc))))))
   (setq ghost--asks (1+ ghost--asks)
@@ -1081,7 +1101,7 @@ The next watch starts with a snapshot, which draws a new `*ghost*'."
   (interactive)
   (let ((previous ghost--selection))
     (ghost--select)
-    (if (and (equal previous ghost--selection) (ghost--visible-p))
+    (if (and (ghost--same-conversation-p previous) (ghost--visible-p))
         (progn
           (dolist (window (get-buffer-window-list "*ghost*" nil t))
             (quit-window nil window))
@@ -1335,7 +1355,7 @@ The window stays through `delete-other-windows', as a sidebar does."
     (let ((selection ghost--selection))
       (ghost--run '("status")
 		  (lambda (out)
-		    (when (eq selection ghost--selection)
+		    (when (ghost--same-conversation-p selection)
 		      (ghost--context-report (ghost--parse out))))))))
 
 (defun ghost--status-line ()
@@ -1553,7 +1573,8 @@ The entries `ghost-clear' hid are left out, under a line that says so."
 	(and at (ignore-errors (format-time-string "%d %b %Y" (encode-time (iso8601-parse at)))))))
 
 (defun ghost--entry (entry)
-  "Insert ENTRY where entries go: at the end, before an answer being written."
+  "Insert ENTRY where entries go: at the end, before an answer being written.
+Its paths lead into the workspace of the input it answers, when known."
   (let-alist entry
     (setq ghost--last-id (max .id (or ghost--last-id .id)))
     ;; An answer replaces the text it was written as.
@@ -1568,12 +1589,14 @@ The entries `ghost-clear' hid are left out, under a line that says so."
        (when (and ghost--partial (get-text-property (point) 'line-prefix))
 	 (delete-char 1))
        (unless (bobp) (insert "\n"))
-       (ghost--ask-entry .at (not .askId) .text .context)
+       (let ((ghost-root (or .workspace ghost-root)))
+	 (ghost--ask-entry .at (not .askId) .text .context))
        (setq ghost--answering (and .askId t)))
       ("assistant"
        (unless (string-empty-p .text)
 	 (ghost--answer-label .at)
-         (ghost--text .text .html)
+         (let ((ghost-root (or .workspace ghost-root)))
+	   (ghost--text .text .html))
 	 (put-text-property (1- (point)) (point) 'ghost-answer-end t)
 	 (ghost--remember-answer .text .at))
        (when .error
