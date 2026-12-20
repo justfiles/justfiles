@@ -21,6 +21,9 @@
 ;;                           for the current summon, shown in
 ;;                           `*ghost-activity*' and optionally appended as
 ;;                           JSON lines to `ghost-companion-log-file'.
+;;   `ghost-companion-follow' follow a text that is not a file through a
+;;                           reader function, writing its new lines as
+;;                           `output' entries when file changes are written.
 ;;
 ;; The activity log is a list of immutable entries kept in memory for one
 ;; summon and shown in `*ghost-activity*' (read-only, no undo; killing it
@@ -35,9 +38,11 @@
 ;; `project-compile') write `command' entries that ask for a look, with
 ;; their command, how they ended and their output cut in the middle.
 ;; The changes to edited files are `change' entries, each a diff against
-;; what the log last showed of the file.  They are written when a build
-;; starts, just before another entry and just before a batch is made,
-;; never as you type, so the log reads change, command, output.
+;; what the log last showed of the file, and texts followed with
+;; `ghost-companion-follow' get `output' entries with the lines added
+;; after their baselines.  Both are written when a build starts, just
+;; before another entry and just before a batch is made, never as you
+;; type, so the log reads change, command, output.
 ;;
 ;; Automatic looks send the unsent log entries once one of them asks for
 ;; a look, nothing was written to the log and Emacs saw no input for
@@ -80,6 +85,21 @@
 ;;                          eshell-last-command-status)
 ;;                  t)
 ;;                 (setq my-eshell-command nil))))
+;;
+;; To follow a text that is not a file -- an ordinary buffer, or a
+;; terminal read through a function -- call `ghost-companion-follow'.
+;; This follows the current buffer while it lives, with its text now as
+;; the baseline:
+;;
+;;   (let ((buf (current-buffer)))
+;;     (ghost-companion-follow
+;;      buf default-directory
+;;      (lambda ()
+;;        (when (buffer-live-p buf)
+;;          (with-current-buffer buf
+;;            (save-restriction
+;;              (widen)
+;;              (buffer-substring-no-properties (point-min) (point-max))))))))
 
 ;;; Code:
 
@@ -142,6 +162,7 @@ Unchanged across a session reset; replaced on a new summon.")
 
 (cl-defstruct (ghost-session (:copier nil))
   selection id (files (make-hash-table :test #'equal))
+  (followed (make-hash-table :test #'equal)) (follow-seq 0)
   log log-tail (seq 0) (position 0) (failed-upto 0) (last-ask 0) (log-size 0)
   last-written last-sent)
 
@@ -167,6 +188,17 @@ it, and LOOK non-nil when it asks for a look."
 (defvar ghost-companion--again nil
   "A batch to send again as (BATCH . TIME), not before TIME, or nil.
 It ended without an outcome, so it may or may not have arrived.")
+
+(defvar ghost-companion--writing-changes nil
+  "Non-nil while `ghost-companion--write-changes' is running.")
+
+(cl-defstruct (ghost-companion--follow (:constructor ghost-companion--follow-create)
+                                       (:copier nil))
+  "A followed text that is not a file.
+DIR is its directory, READ a function returning its text as it is now or
+nil once it is gone, TEXT its baseline, and ORDER when it was first
+followed."
+  dir read text order)
 
 (cl-defstruct (ghost-companion--file (:constructor ghost-companion--file-create)
                                      (:copier nil))
@@ -248,6 +280,7 @@ position moves to its end; the baselines go either way."
               (make-ghost-session :selection ghost--selection :id ghost--session-id))))
     (when old
       (clrhash (ghost-session-files old))
+      (clrhash (ghost-session-followed old))
       (setf (ghost-session-log old) nil
             (ghost-session-log-tail old) nil
             (ghost-session-log-size old) 0))
@@ -411,45 +444,46 @@ entry, or nil when dropped."
               (expanded (and (stringp dir) (expand-file-name dir))))
     (when (ghost-companion--within-p expanded)
       (when changes (ghost-companion--write-changes))
-      (let* ((root (alist-get 'root (ghost-session-selection session)))
-             (norm (directory-file-name expanded))
-             (place (let ((ghost-root root)) (ghost--where norm)))
-             (now (ghost-companion--now))
-             (seq (cl-incf (ghost-session-seq session)))
-             (entry (make-ghost-log-entry
-                     :seq seq
-                     :time now
-                     :kind kind
-                     :dir norm
-                     :place place
-                     :text (substring-no-properties text)
-                     :look (and look t)))
-             (len (length (ghost-companion--format-entry entry)))
-             (cell (list entry))
-             (trimmed nil))
-        (if (ghost-session-log session)
-            (progn
-              (setcdr (ghost-session-log-tail session) cell)
-              (cl-incf (ghost-session-log-size session) (1+ len)))
-          (setf (ghost-session-log session) cell
-                (ghost-session-log-size session) len))
-        (setf (ghost-session-log-tail session) cell
-              (ghost-session-last-written session) now)
-        (when (ghost-log-entry-look entry)
-          (setf (ghost-session-last-ask session) seq))
-        (while (and (cdr (ghost-session-log session))
-                    (> (ghost-session-log-size session) ghost-companion--log-limit))
-          (let* ((old (pop (ghost-session-log session)))
-                 (old-len (length (ghost-companion--format-entry old))))
-            (cl-decf (ghost-session-log-size session) (1+ old-len))
-            (when (= (ghost-log-entry-seq old) (ghost-session-last-ask session))
-              (setf (ghost-session-last-ask session) 0))
-            (setq trimmed t)))
-        (ghost-companion--update-buffer session entry trimmed)
-        (ghost-companion--write-log-file entry root)
-        (unless no-schedule
-          (ghost-companion--schedule))
-        entry))))
+      (when (eq session ghost-companion--session)
+        (let* ((root (alist-get 'root (ghost-session-selection session)))
+               (norm (directory-file-name expanded))
+               (place (let ((ghost-root root)) (ghost--where norm)))
+               (now (ghost-companion--now))
+               (seq (cl-incf (ghost-session-seq session)))
+               (entry (make-ghost-log-entry
+                       :seq seq
+                       :time now
+                       :kind kind
+                       :dir norm
+                       :place place
+                       :text (substring-no-properties text)
+                       :look (and look t)))
+               (len (length (ghost-companion--format-entry entry)))
+               (cell (list entry))
+               (trimmed nil))
+          (if (ghost-session-log session)
+              (progn
+                (setcdr (ghost-session-log-tail session) cell)
+                (cl-incf (ghost-session-log-size session) (1+ len)))
+            (setf (ghost-session-log session) cell
+                  (ghost-session-log-size session) len))
+          (setf (ghost-session-log-tail session) cell
+                (ghost-session-last-written session) now)
+          (when (ghost-log-entry-look entry)
+            (setf (ghost-session-last-ask session) seq))
+          (while (and (cdr (ghost-session-log session))
+                      (> (ghost-session-log-size session) ghost-companion--log-limit))
+            (let* ((old (pop (ghost-session-log session)))
+                   (old-len (length (ghost-companion--format-entry old))))
+              (cl-decf (ghost-session-log-size session) (1+ old-len))
+              (when (= (ghost-log-entry-seq old) (ghost-session-last-ask session))
+                (setf (ghost-session-last-ask session) 0))
+              (setq trimmed t)))
+          (ghost-companion--update-buffer session entry trimmed)
+          (ghost-companion--write-log-file entry root)
+          (unless no-schedule
+            (ghost-companion--schedule))
+          entry)))))
 
 (defun ghost-companion-log (kind dir text &optional look)
   "Append an entry of KIND at DIR with TEXT to the companion's activity log.
@@ -475,6 +509,44 @@ summoned.  Returns nil."
      kind dir
      (ghost-companion--cut-middle text ghost-companion--entry-limit)
      look t))
+  nil)
+
+(defun ghost-companion-follow (key dir read)
+  "Follow a text that is not a file, under KEY, in DIR, read through READ.
+READ is a function of no arguments that returns the text as it is now,
+or nil once it is gone, which ends the following.  The text at this call
+is the baseline; following the same KEY again keeps its baseline.  DIR
+is relative to `default-directory' when not absolute; a text whose DIR
+is outside the summoned project, or in a project nested in it, is not
+followed.  Does nothing while the ghost is not summoned.  Dismissal and
+a session reset forget every followed text.  Returns nil.
+
+At each point where the changes to files are written, a followed text
+that changed gets an `output' entry with the lines added after its
+baseline, cut in the middle at 4,000 characters, and its baseline moves
+to the text read.  When the end of the baseline is no longer found in
+the text, as after a full-screen redraw, a clear or a resize, nothing is
+written and the baseline starts again from the text as it is.  An
+`output' entry never asks for a look."
+  (when-let* ((session ghost-companion--session)
+              ((and key (stringp dir) (functionp read)))
+              (expanded (expand-file-name dir))
+              (followed (ghost-session-followed session)))
+    (if (not (ghost-companion--within-p expanded))
+        (remhash key followed)
+      (if-let* ((existing (gethash key followed)))
+          (setf (ghost-companion--follow-dir existing) (directory-file-name expanded)
+                (ghost-companion--follow-read existing) read)
+        (pcase (ghost-companion--read-text read)
+          (`(ok . ,(and (pred stringp) text))
+           (when (eq session ghost-companion--session)
+             (puthash key
+                      (ghost-companion--follow-create
+                       :dir (directory-file-name expanded)
+                       :read read
+                       :text (substring-no-properties text)
+                       :order (cl-incf (ghost-session-follow-seq session)))
+                      followed)))))))
   nil)
 
 (defun ghost-companion--within-p (origin)
@@ -626,14 +698,21 @@ conversation."
                (ignore-errors (ghost-companion--here-p)))))))
 
 (defun ghost-companion--write-changes ()
-  "Write a `change' entry for each followed file that is not as its baseline.
-In the order of their names.  The baseline moves to the text written,
-whether or not the ghost comes to read the entry.  Every followed file
-is looked at again, changed or not: of one that is no longer followed
-nothing more is said.  An entry is placed where its file really is, as
-a look is."
-  (when-let* ((session ghost-companion--session)
-              (files (ghost-session-files session)))
+  "Write `change' entries for edited files and `output' entries for followed texts.
+For each followed file in the order of its name, write a `change' entry
+when it is not as its baseline, moving its baseline to the text written;
+a file that left the project or conversation is dropped.  Then, for each
+followed text in the order it was followed, write an `output' entry with
+the lines added after its baseline."
+  (unless ghost-companion--writing-changes
+    (let ((ghost-companion--writing-changes t))
+      (when-let* ((session ghost-companion--session))
+        (ghost-companion--write-file-changes session)
+        (ghost-companion--write-followed session)))))
+
+(defun ghost-companion--write-file-changes (session)
+  "Write a `change' entry for each followed file of SESSION that changed."
+  (when-let* ((files (ghost-session-files session)))
     (let (followed)
       (maphash (lambda (file entry)
                  (when (ghost-companion--file-p entry)
@@ -641,21 +720,117 @@ a look is."
                files)
       (pcase-dolist (`(,file . ,entry)
                      (sort followed (lambda (a b) (string< (car a) (car b)))))
-        (if (not (ghost-companion--followed-p file))
-            (puthash file 'other files)
-          ;; Closed or written elsewhere, maybe with edits the log showed
-          ;; and nobody saved, or written by another program since:
-          ;; compare what was saved.
-          (when-let* ((buffer (ghost-companion--file-buffer entry))
-                      ((not (and (buffer-live-p buffer)
-                                 (equal (buffer-file-name buffer) file)))))
-            (setf (ghost-companion--file-buffer entry) nil
-                  (ghost-companion--file-changed entry) t))
-          (when-let* (((ghost-companion--file-changed entry))
-                      (text (ghost-companion--visit
-                             file (lambda () (ghost-companion--change file entry)))))
-            (ghost-companion--append
-             'change (file-name-directory (file-truename file)) text nil nil t)))))))
+        (when (eq session ghost-companion--session)
+          (if (not (ghost-companion--followed-p file))
+              (puthash file 'other files)
+            ;; Closed or written elsewhere, maybe with edits the log showed
+            ;; and nobody saved, or written by another program since:
+            ;; compare what was saved.
+            (when-let* ((buffer (ghost-companion--file-buffer entry))
+                        ((not (and (buffer-live-p buffer)
+                                   (equal (buffer-file-name buffer) file)))))
+              (setf (ghost-companion--file-buffer entry) nil
+                    (ghost-companion--file-changed entry) t))
+            (when-let* (((ghost-companion--file-changed entry))
+                        (text (ghost-companion--visit
+                               file (lambda () (ghost-companion--change file entry)))))
+              (ghost-companion--append
+               'change (file-name-directory (file-truename file)) text nil nil t))))))))
+
+(defun ghost-companion--split-lines (text)
+  "Lines of TEXT as a vector, ignoring one final newline."
+  (if (string-empty-p text)
+      []
+    (vconcat (split-string (string-remove-suffix "\n" text) "\n"))))
+
+(defun ghost-companion--added (old new)
+  "Lines added after OLD in NEW, or nil when unchanged or OLD's end is gone.
+Finds the longest suffix of OLD's lines that starts NEW, letting OLD's
+last line match a line that extends it (as when a shell prompt gains a
+command).  When OLD is empty, all of NEW is added.  Returns nil when
+nothing non-blank was added, or when OLD's end is not found, as after a
+redraw, a clear or a resize."
+  (unless (string= old new)
+    (let* ((old-lines (ghost-companion--split-lines old))
+           (new-lines (ghost-companion--split-lines new))
+           (m (length old-lines))
+           (n (length new-lines))
+           (start nil))
+      (cond
+       ((= m 0) (setq start 0))
+       ((> n 0)
+        (let ((last (aref old-lines (1- m)))
+              (first (aref new-lines 0))
+              (k (min m n)))
+          (while (and (> k 0) (not start))
+            (let* ((tail (aref new-lines (1- k)))
+                   (exact (string= last tail))
+                   (extended (and (not exact)
+                                  (or (> k 1) (= m 1))
+                                  (not (string-empty-p last))
+                                  (string-prefix-p last tail))))
+              (when (and (or exact extended)
+                         (or (= k 1) (string= (aref old-lines (- m k)) first)))
+                (let ((i 1)
+                      (ok t)
+                      (non-empty (not (string-empty-p last))))
+                  (when (> k 1)
+                    (setq non-empty (or non-empty (not (string-empty-p first)))))
+                  (while (and ok (< i (1- k)))
+                    (let ((line (aref new-lines i)))
+                      (if (string= (aref old-lines (+ (- m k) i)) line)
+                          (unless (string-empty-p line) (setq non-empty t))
+                        (setq ok nil)))
+                    (cl-incf i))
+                  (when (and ok (or (= k m) non-empty))
+                    (setq start (if exact k (1- k)))))))
+            (cl-decf k)))))
+      (when (and start (< start n))
+        (let ((added (mapconcat #'identity (seq-subseq new-lines start) "\n")))
+          (unless (string-blank-p added)
+            added))))))
+
+(defun ghost-companion--read-text (read)
+  "Call READ, returning (ok . RESULT) or `error' when it signals."
+  (condition-case err
+      (cons 'ok (funcall read))
+    (error
+     (message "ghost: %S" err)
+     'error)))
+
+(defun ghost-companion--write-followed (session)
+  "Write an `output' entry for each followed text of SESSION that grew.
+In the order they were followed.  A reader returning nil ends the
+following, as does a directory that left the summoned project.  Where
+the end of the baseline is no longer found in the text, nothing is
+written and the baseline starts again from what was read."
+  (when (eq session ghost-companion--session)
+    (let ((table (ghost-session-followed session))
+          items)
+      (maphash (lambda (key item) (push (cons key item) items)) table)
+      (pcase-dolist (`(,key . ,item)
+                     (sort items (lambda (a b)
+                                   (< (ghost-companion--follow-order (cdr a))
+                                      (ghost-companion--follow-order (cdr b))))))
+        (when (eq session ghost-companion--session)
+          (let ((dir (ghost-companion--follow-dir item)))
+            (if (not (ghost-companion--within-p dir))
+                (remhash key table)
+              (pcase (ghost-companion--read-text (ghost-companion--follow-read item))
+                ((guard (not (eq session ghost-companion--session))) nil)
+                ('(ok . nil)
+                 (remhash key table))
+                (`(ok . ,(and (pred stringp) text))
+                 (let* ((plain (substring-no-properties text))
+                        (added (ghost-companion--added
+                                (ghost-companion--follow-text item)
+                                plain)))
+                   (setf (ghost-companion--follow-text item) plain)
+                   (when added
+                     (ghost-companion--append
+                      'output dir
+                      (ghost-companion--cut-middle added ghost-companion--entry-limit)
+                      nil nil t))))))))))))
 
 (defun ghost-companion--visit (file fn)
   "Call FN where the text of FILE is: its buffer, else a copy of the file.
@@ -920,33 +1095,33 @@ still in the project asks for a look."
     (user-error "The ghost companion was dismissed; nothing was sent"))
   (when ghost-companion--timer (cancel-timer ghost-companion--timer))
   (setq ghost-companion--timer nil)
-  (ghost-companion--write-changes)
-  (let* ((session ghost-companion--session)
-         (found (ghost-companion--unsent session)))
-    (when found
-      (pcase-let* ((`(,unsent ,upto ,dropped) found)
-                   (after (max (ghost-session-position session)
-                               (ghost-session-failed-upto session)))
-                   (has-ask (cl-some (lambda (entry)
-                                       (and (> (ghost-log-entry-seq entry) after)
-                                            (ghost-log-entry-look entry)))
-                                     unsent)))
-        (cond
-         ;; Excluded asking entries left the project; do not re-trigger on them.
-         ((and (not look) (not has-ask))
-          (setf (ghost-session-failed-upto session)
-                (max (ghost-session-failed-upto session) upto)))
-         (unsent
-          (ghost-companion--send
-           (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
-                 :text (ghost-companion--fit
-                        (ghost-companion--log-batch unsent dropped
-                                                    ghost-companion--batch-limit))
-                 :dir (or dir (alist-get 'root (ghost-companion--selection)))
-                 :session session
-                 :look (and look t)
-                 :upto upto
-                 :retried nil))))))))
+  (unless look
+    (ghost-companion--write-changes))
+  (when-let* ((session ghost-companion--session)
+              (found (ghost-companion--unsent session)))
+    (pcase-let* ((`(,unsent ,upto ,dropped) found)
+                 (after (max (ghost-session-position session)
+                             (ghost-session-failed-upto session)))
+                 (has-ask (cl-some (lambda (entry)
+                                     (and (> (ghost-log-entry-seq entry) after)
+                                          (ghost-log-entry-look entry)))
+                                   unsent)))
+      (cond
+       ;; Excluded asking entries left the project; do not re-trigger on them.
+       ((and (not look) (not has-ask))
+        (setf (ghost-session-failed-upto session)
+              (max (ghost-session-failed-upto session) upto)))
+       (unsent
+        (ghost-companion--send
+         (list :id (secure-hash 'md5 (format "%s %s %s" (current-time) (emacs-pid) (random)))
+               :text (ghost-companion--fit
+                      (ghost-companion--log-batch unsent dropped
+                                                  ghost-companion--batch-limit))
+               :dir (or dir (alist-get 'root (ghost-companion--selection)))
+               :session session
+               :look (and look t)
+               :upto upto
+               :retried nil)))))))
 
 (defun ghost-companion--fit (text)
   "TEXT, or as much of it as `ghost observe' takes, and a note of the cut.

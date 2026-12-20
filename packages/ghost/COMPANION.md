@@ -1,12 +1,12 @@
 # Ghost companion
 
-**Shipped, but for the [terminal source](#optional-terminal-source):**
+**Shipped, but for the [terminal glue](#optional-terminal-source):**
 [`ghost observe`](#ghost-observe) and the observation it makes, with its
 [reads of nearby source](#nearby-source), and in Emacs
 [summoning and a manual look](#summon-and-look),
 [the setup as it comes](#the-setup-as-it-comes) and the
 [activity log](#the-activity-log), with the changes to files,
-[builds](#builds) and [looks](#looks). Summon the selected Ghost to watch a project in
+followed texts, [builds](#builds) and [looks](#looks). Summon the selected Ghost to watch a project in
 Emacs. It can notice something worth saying without being asked. It never
 takes the keyboard. Dismiss it and continue the same conversation.
 
@@ -28,8 +28,9 @@ user dialogue.
 
 - **Emacs** collects activity, decides when to send it and presents replies.
   Keep the optional companion in `ghost-companion.el` beside
-  [ghost.el](../shell/emacs/ghost.el), with public commands and
-  `ghost-companion-log` available through Ghost. Nothing observes by default.
+  [ghost.el](../shell/emacs/ghost.el), with public commands,
+  `ghost-companion-log` and `ghost-companion-follow` available through
+  Ghost. Nothing observes by default.
 - **The shell** carries one bounded batch via a
   [`ghost observe`](#ghost-observe) request. Pass content on stdin, not the command line. Keep the resolved
   selection, working directory and stable request ID through retries. Reject
@@ -255,6 +256,16 @@ summoned project, and bounds long text. Pass non-nil as the fourth
 argument when the entry should ask for a look; omit it to attach context
 for the next look.
 
+To follow a text that is not a file, such as a buffer or a terminal, pass
+a reader function to `ghost-companion-follow`:
+
+```elisp
+(ghost-companion-follow key dir read)
+```
+
+Whenever file changes are written, it reads each followed text and logs
+any lines added after its baseline as an `output` entry.
+
 ## The activity log
 
 Shipped in `ghost-companion.el` too. Everything worth the ghost's notice is
@@ -299,6 +310,28 @@ also where you see what the ghost was told.
                          eshell-last-command-status)
                  t)
                 (setq my-eshell-command nil))))
+  ```
+- **Following a text.** `(ghost-companion-follow KEY DIR READ)` follows a
+  text that is not a file: a buffer, a terminal, or anything READ can
+  return as a string. READ takes no arguments and returns the text as it
+  is now, or nil once it is gone, which ends the following. The text at
+  the call is the baseline; following the same KEY again keeps its
+  baseline. DIR places it, relative to `default-directory` when not
+  absolute: a text whose DIR is outside the summoned project, or in a
+  project nested in it, is not followed. Does nothing while the ghost is
+  not summoned, and dismissal or a session reset forgets every one. This
+  follows the current buffer while it lives:
+
+  ```elisp
+  (let ((buf (current-buffer)))
+    (ghost-companion-follow
+     buf default-directory
+     (lambda ()
+       (when (buffer-live-p buf)
+         (with-current-buffer buf
+           (save-restriction
+             (widen)
+             (buffer-substring-no-properties (point-min) (point-max))))))))
   ```
 - **The buffer.** `*ghost-activity*` shows the log, each entry under a
   line with its time, kind and place, written by the same function. It is
@@ -355,6 +388,14 @@ reads [nearby source](#nearby-source) itself.
   for a look.
 - **A look.** `ghost-companion-look` writes its excerpt as an entry and
   sends at once.
+- **Followed text.** At each point where the changes to files are written,
+  a text followed with `ghost-companion-follow` whose text changed gets an
+  `output` entry with the lines added after its baseline, cut in the
+  middle at 4,000 characters, and its baseline moves to the text read. A
+  read that trails leaves the rest for the next. Where the end of the
+  baseline is no longer found in the text, as after a full-screen redraw,
+  a clear or a resize, nothing is written and the baseline starts again
+  from the text as it is. An `output` entry never asks for a look.
 - **Unsaved text and commands.** A command reads what is on disk. Where a
   file had changes not saved when a command ran, the change entry says so,
   and the ghost is not told which part of them the command saw.
@@ -462,18 +503,19 @@ When it ends, it writes a `command` entry that asks for a look.
 
 *Nothing goes to another conversation*, this far and no further:
 
-- Where an entry or a file is from is judged twice: an entry when it is
-  logged and again as the batch is made, a file when it is first followed
-  and again each time changes are written. Local, inside the project, and
-  not in a project nested in it. A change is placed where its file really
-  is, as a look is, not where a link to it is: one that leads into a
-  nested project is dropped.
+- Where an entry, a file or a followed text is from is judged twice: an
+  entry when it is logged and again as the batch is made, a file or a
+  followed text when it is first followed and again each time changes are
+  written. Local, inside the project, and not in a project nested in it. A
+  change is placed where its file really is, as a look is, not where a
+  link to it is: one that leads into a nested project is dropped.
 - A path that leads elsewhere only in between is not noticed, and a batch
   that is made, whether out or to be sent again, is not judged again.
-- An entry of `ghost-companion-log` is placed by its DIR alone: an agent
-  or KB set for the buffer that calls it is not looked at. For an edited
-  file it is, when the file is first followed and, while its buffer is
-  open, as its change is written; a look checks it each time.
+- An entry of `ghost-companion-log` or a text of `ghost-companion-follow`
+  is placed by its DIR alone: an agent or KB set for the buffer that calls
+  it is not looked at. For an edited file it is, when the file is first
+  followed and, while its buffer is open, as its change is written; a look
+  checks it each time.
 - A build in a mode of its own, as of a package for one language, is no
   build here: log it with `ghost-companion-log`.
 
@@ -513,11 +555,11 @@ config. Neither package depends on the other.
   Rex block alike. A quick terminal and one opened later are two followed
   terminals. One never given the keyboard is not followed, nor is one of
   another project. Never forward arbitrary shell history.
-- **Following a text.** `(ghost-companion-follow KEY DIR READ)` follows a
-  text that is not a file: READ is a function that returns the text as it
-  is now, here the last rows of a terminal, or nil once it is gone. The
-  companion keeps the baseline and writes the new lines; it knows nothing
-  of terminals.
+- **Following a text.** Shipped in `ghost-companion.el` as
+  `(ghost-companion-follow KEY DIR READ)` (see [The log](#the-log)): READ
+  is a function that returns the text as it is now, here the last lines of
+  a terminal, or nil once it is gone. The companion keeps the baseline and
+  writes the new lines as `output` entries; it knows nothing of terminals.
 - **Baseline.** Its text when it is first followed, the last rows that
   have text. What was on the screen before is not sent.
 - **New lines.** At each point where the changes to files are written, a

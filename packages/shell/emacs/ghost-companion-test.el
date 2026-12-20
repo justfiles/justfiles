@@ -2782,5 +2782,315 @@ UNSAVED when it says the buffer had changes not yet saved."
             (should (<= (+ (length head) (length tail)) ghost-companion--entry-limit))))
         (should (<= copied ghost-companion--entry-limit))))))
 
+(ert-deftest ghost-companion-test-follow-writes-added-lines-and-never-asks ()
+  (ghost-companion-test--with
+    (let* ((screen "$ ls\ncount.c\n$")
+           (reads 0)
+           (reader (lambda () (cl-incf reads) screen)))
+      (should-not (ghost-companion-follow 'term root reader))
+      (should (= reads 1))
+      ;; Baseline is the text at the call; nothing is written yet.
+      (should-not (ghost-session-log ghost-companion--session))
+      ;; Following the same key again keeps its baseline without re-reading.
+      (setq screen "$ ls\ncount.c\n$ cc count.c\nerror: missing ;\n$")
+      (ghost-companion-follow 'term root reader)
+      (should (= reads 1))
+      ;; New output does not ask for a look on its own.
+      (ghost-companion-test--at 30)
+      (should-not ghost-companion--process)
+      (should-not (ghost-session-log ghost-companion--session))
+      ;; Written just before a log entry, and never asks for a look.
+      (ghost-companion-log 'note root "checked terminal")
+      (should (= reads 2))
+      (let ((entries (ghost-session-log ghost-companion--session)))
+        (should (= (length entries) 2))
+        (should (eq (ghost-log-entry-kind (nth 0 entries)) 'output))
+        (should-not (ghost-log-entry-look (nth 0 entries)))
+        (should (equal (ghost-log-entry-place (nth 0 entries)) "/"))
+        (should (equal (ghost-log-entry-text (nth 0 entries))
+                       "$ cc count.c\nerror: missing ;\n$"))
+        (should (eq (ghost-log-entry-kind (nth 1 entries)) 'note)))
+      (ghost-companion-test--at 60)
+      (should-not ghost-companion--process)
+      ;; Unchanged text writes nothing on the next trigger.
+      (ghost-companion-log 'note root "still unchanged")
+      (should (= reads 3))
+      (should (= (length (ghost-session-log ghost-companion--session)) 3))
+      ;; Written at build start and before an automatic batch.
+      (setq screen "$ ls\ncount.c\n$ cc count.c\nerror: missing ;\n$ ./a.out\n42\n$")
+      (with-current-buffer source
+        (ghost-companion-test--wait (ghost-companion-test--start "echo built")))
+      (should (= reads 4))
+      ;; Output arriving after the build finished is picked up before the batch goes.
+      (setq screen "$ ls\ncount.c\n$ cc count.c\nerror: missing ;\n$ ./a.out\n42\n$ ./a.out x\n0\n$")
+      (let ((batch (ghost-companion-test--batch 63)))
+        (should (= reads 5))
+        (should (string-search "$ ./a.out\n42\n$" batch))
+        (should (string-search "echo built" batch))
+        (should (string-search "$ ./a.out x\n0\n$" batch))
+        (should (< (string-search "$ ./a.out\n42\n$" batch)
+                   (string-search "echo built" batch)))
+        (should (< (string-search "echo built" batch)
+                   (string-search "$ ./a.out x\n0\n$" batch)))))))
+
+(ert-deftest ghost-companion-test-follow-catches-up-after-a-trailing-read ()
+  (ghost-companion-test--with
+    ;; Growing text: first read trails, second read catches up.
+    (let* ((growing "$ make")
+           (window "L1\nL2\nL3\nL4"))
+      (ghost-companion-follow 'grow root (lambda () growing))
+      (ghost-companion-follow 'win root (lambda () window))
+      ;; First read trails both sources.
+      (setq growing "$ make\ncc a.c\ncc b.c"
+            window "L2\nL3\nL4\nL5")
+      (ghost-companion-log 'note root "first")
+      ;; Second read catches up on both sources.
+      (setq growing "$ make\ncc a.c\ncc b.c\nld -o app\ndone"
+            window "L4\nL5\nL6\nL7")
+      (ghost-companion-log 'note root "second")
+      (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                 (ghost-session-log ghost-companion--session))))
+        (should (equal (mapcar #'ghost-log-entry-text outputs)
+                       '("cc a.c\ncc b.c"
+                         "L5"
+                         "ld -o app\ndone"
+                         "L6\nL7")))))))
+
+(ert-deftest ghost-companion-test-follow-resets-baseline-on-redraw-and-resize ()
+  (ghost-companion-test--with
+    (let ((screen "$ ls\ncount.c\n$"))
+      (ghost-companion-follow 'term root (lambda () screen))
+      ;; Full-screen program redraws: baseline end is gone, nothing written.
+      (setq screen "#include <stdio.h>\nint main(void) {\n  return 0;\n}\n~")
+      (ghost-companion-log 'note root "entered vim")
+      ;; Exiting full-screen program redraws back to shell: still nothing written.
+      (setq screen "$ ls\ncount.c\n$ vim count.c\n$")
+      (ghost-companion-log 'note root "left vim")
+      (should-not (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                              (ghost-session-log ghost-companion--session)))
+      ;; Lines added after the reset baseline are written.
+      (setq screen "$ ls\ncount.c\n$ vim count.c\n$ ./a.out\n42\n$")
+      (ghost-companion-log 'note root "ran program")
+      ;; Resize reflows lines so baseline end is no longer found: nothing written.
+      (setq screen "$ ls\ncount.c\n$ vim\ncount.c\n$ ./a.out\n42\n$")
+      (ghost-companion-log 'note root "resized")
+      ;; Lines added after resize are written again.
+      (setq screen "$ ls\ncount.c\n$ vim\ncount.c\n$ ./a.out\n42\n$ echo ok\nok\n$")
+      (ghost-companion-log 'note root "after resize")
+      (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                 (ghost-session-log ghost-companion--session))))
+        (should (equal (mapcar #'ghost-log-entry-text outputs)
+                       '("$ ./a.out\n42\n$"
+                         "$ echo ok\nok\n$")))))))
+
+(ert-deftest ghost-companion-test-follow-resets-baseline-on-clear ()
+  (ghost-companion-test--with
+    (let ((screen "$ ls\ncount.c\n$"))
+      (ghost-companion-follow 'term root (lambda () screen))
+      ;; Clear to empty screen writes nothing and resets baseline to "".
+      (setq screen "")
+      (ghost-companion-log 'note root "cleared empty")
+      (should-not (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                              (ghost-session-log ghost-companion--session)))
+      ;; Lines added after clearing to empty are written.
+      (setq screen "$ echo hi\nhi\n$")
+      (ghost-companion-log 'note root "after empty clear")
+      ;; Clear leaving only the prompt writes nothing and resets baseline to "$".
+      (setq screen "$")
+      (ghost-companion-log 'note root "cleared to prompt")
+      ;; Command after prompt-only clear is written.
+      (setq screen "$ ./a.out\n7\n$")
+      (ghost-companion-log 'note root "after prompt clear")
+      (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                 (ghost-session-log ghost-companion--session))))
+        (should (equal (mapcar #'ghost-log-entry-text outputs)
+                       '("$ echo hi\nhi\n$"
+                         "$ ./a.out\n7\n$")))))))
+
+(ert-deftest ghost-companion-test-follow-cuts-long-output-in-the-middle ()
+  (ghost-companion-test--with
+    (let* ((screen "start")
+           (many (mapconcat (lambda (i) (format "row-%04d %s" i (make-string 20 ?x)))
+                            (number-sequence 1 200)
+                            "\n")))
+      (should (> (length many) ghost-companion--entry-limit))
+      (ghost-companion-follow 'term root (lambda () screen))
+      (setq screen (concat "start\n" many))
+      (ghost-companion-log 'note root "big output")
+      ;; Baseline moved to the full text, so the next line matches cleanly.
+      (setq screen (concat screen "\nafter long"))
+      (ghost-companion-log 'note root "follow up")
+      (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                 (ghost-session-log ghost-companion--session))))
+        (should (= (length outputs) 2))
+        (let ((first (ghost-log-entry-text (nth 0 outputs))))
+          (should (string-prefix-p "row-0001 " first))
+          (should (string-suffix-p (format "row-0200 %s" (make-string 20 ?x)) first))
+          (should (string-match "\\[Omitted: \\([0-9]+\\) characters\\.\\]\n" first))
+          (let ((head (substring first 0 (match-beginning 0)))
+                (omitted (string-to-number (match-string 1 first)))
+                (tail (substring first (match-end 0))))
+            (should (= (+ (length head) omitted (length tail)) (length many)))
+            (should (<= (+ (length head) (length tail)) ghost-companion--entry-limit))))
+        (should (equal (ghost-log-entry-text (nth 1 outputs)) "after long"))))))
+
+(ert-deftest ghost-companion-test-follow-tracks-two-texts-independently ()
+  (ghost-companion-test--with
+    (let ((sub (expand-file-name "sub" root))
+          (t1 "a1")
+          (t2 "b1"))
+      (make-directory sub)
+      (cl-letf (((symbol-function 'project-current)
+                 (lambda (&rest _) (cons 'transient root))))
+        (ghost-companion-follow 'first root (lambda () t1))
+        (ghost-companion-follow 'second sub (lambda () t2))
+        (setq t1 "a1\na2"
+              t2 "b1\nb2")
+        (ghost-companion-log 'note root "both")
+        (setq t2 "b1\nb2\nb3")
+        (ghost-companion-log 'note root "only second")
+        (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                   (ghost-session-log ghost-companion--session))))
+          (should (equal (mapcar (lambda (e)
+                                   (list (ghost-log-entry-place e)
+                                         (ghost-log-entry-text e)))
+                                 outputs)
+                         '(("/" "a2")
+                           ("/sub" "b2")
+                           ("/sub" "b3")))))))))
+
+(ert-deftest ghost-companion-test-follow-ends-on-nil-and-survives-reader-error ()
+  (ghost-companion-test--with
+    ;; Reader returning nil at the initial call is not followed.
+    (let ((dead-calls 0))
+      (ghost-companion-follow 'dead root (lambda () (cl-incf dead-calls) nil))
+      (should (= dead-calls 1))
+      (ghost-companion-log 'note root "after dead")
+      (should (= dead-calls 1)))
+    ;; Reader returning nil later ends the following and is not called again.
+    (let ((calls 0)
+          (screen "one")
+          (broken-first t)
+          (other "x"))
+      (ghost-companion-follow 'gone root (lambda () (cl-incf calls) screen))
+      (ghost-companion-follow 'broken root
+                              (lambda ()
+                                (if broken-first
+                                    (progn (setq broken-first nil) "ok")
+                                  (error "transient failure"))))
+      (ghost-companion-follow 'good root (lambda () other))
+      (setq screen nil
+            other "x\ny")
+      (ghost-companion-log 'note root "gone and broken")
+      (should (= calls 2))
+      ;; Following `gone' ended, so later writes never call its reader again.
+      (setq other "x\ny\nz")
+      (ghost-companion-log 'note root "next")
+      (should (= calls 2))
+      ;; Following `gone' again starts fresh with a new baseline.
+      (setq screen "fresh")
+      (ghost-companion-follow 'gone root (lambda () (cl-incf calls) screen))
+      (should (= calls 3))
+      (setq screen "fresh\nagain")
+      (ghost-companion-log 'note root "resumed")
+      (should (= calls 4))
+      (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                 (ghost-session-log ghost-companion--session))))
+        (should (equal (mapcar #'ghost-log-entry-text outputs)
+                       '("y" "z" "again")))))))
+
+(ert-deftest ghost-companion-test-follow-enforces-scope-dismissal-and-reset ()
+  (ghost-companion-test--with
+    (let ((outside (make-temp-file "ghost-outside" t))
+          (nested (expand-file-name "nested" root))
+          (sub (expand-file-name "sub" root))
+          (calls 0)
+          (sub-screen "s1"))
+      (make-directory nested)
+      (make-directory sub)
+      (unwind-protect
+          (cl-letf (((symbol-function 'project-current)
+                     (lambda (&rest _)
+                       (cons 'transient
+                             (if (file-in-directory-p default-directory nested)
+                                 nested
+                               root)))))
+            ;; Outside project and nested project are not followed.
+            (ghost-companion-follow 'out outside (lambda () (cl-incf calls) "secret"))
+            (ghost-companion-follow 'nest nested (lambda () (cl-incf calls) "secret"))
+            (should (= calls 0))
+            ;; A followed dir that later leaves the project is dropped without reading.
+            (ghost-companion-follow 'sub sub (lambda () (cl-incf calls) sub-screen))
+            (should (= calls 1))
+            (delete-directory sub)
+            (make-symbolic-link outside sub)
+            (setq sub-screen "s1\nsecret")
+            (ghost-companion-log 'note root "after symlink")
+            (should (= calls 1))
+            (should-not (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                    (ghost-session-log ghost-companion--session)))
+            ;; Re-following a key with a directory outside the project stops following it.
+            (let ((moved-calls 0)
+                  (moved-text "m1"))
+              (ghost-companion-follow 'moved root (lambda () (cl-incf moved-calls) moved-text))
+              (should (= moved-calls 1))
+              (ghost-companion-follow 'moved outside (lambda () (cl-incf moved-calls) moved-text))
+              (setq moved-text "m1\nsecret")
+              (ghost-companion-log 'note root "after move outside")
+              (should (= moved-calls 1)))
+            ;; Session reset forgets every followed text.
+            (let ((reset-calls 0)
+                  (text "r1"))
+              (ghost-companion-follow 'reset root (lambda () (cl-incf reset-calls) text))
+              (should (= reset-calls 1))
+              (ghost--event '((type . "snapshot") (transcript (session . "0/0") (entries . []))))
+              (ghost--event '((type . "snapshot") (transcript (session . "1/0") (entries . []))))
+              (setq text "r1\nr2")
+              (ghost-companion-log 'note root "after reset")
+              (should (= reset-calls 1)))
+            ;; Dismissal forgets every followed text, and follow does nothing while dismissed.
+            (let ((dismiss-calls 0)
+                  (text "d1"))
+              (ghost-companion-follow 'dismiss root (lambda () (cl-incf dismiss-calls) text))
+              (should (= dismiss-calls 1))
+              (ghost-companion-mode -1)
+              (ghost-companion-follow 'while-off root (lambda () (cl-incf dismiss-calls) "off"))
+              (should (= dismiss-calls 1))
+              (with-current-buffer source (ghost-companion-mode 1))
+              (setq text "d1\nd2")
+              (ghost-companion-log 'note root "after resummon")
+              (should (= dismiss-calls 1))))
+        (delete-directory outside t)))))
+
+(ert-deftest ghost-companion-test-follow-ordinary-buffer-example ()
+  (ghost-companion-test--with
+    (let ((buf (generate-new-buffer "*scratch-output*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer buf
+              (setq default-directory root)
+              (insert "ready\n")
+              (ghost-companion-follow
+               buf default-directory
+               (lambda ()
+                 (when (buffer-live-p buf)
+                   (with-current-buffer buf
+                     (save-restriction
+                       (widen)
+                       (buffer-substring-no-properties (point-min) (point-max))))))))
+            (with-current-buffer buf
+              (goto-char (point-max))
+              (insert "count: 42\ndone\n"))
+            (with-current-buffer source
+              (ghost-companion-test--wait
+               (ghost-companion-test--look :reply ghost-companion-test--silent)))
+            (let ((batch (ghost-companion-test--file bin "observe.in")))
+              (should (string-search "output /\ncount: 42\ndone\n" batch))
+              (should-not (string-search "ready" batch)))
+            (kill-buffer buf)
+            (ghost-companion-log 'note root "after kill")
+            (should (= (hash-table-count (ghost-session-followed ghost-companion--session)) 0)))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here
