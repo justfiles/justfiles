@@ -3092,5 +3092,48 @@ UNSAVED when it says the buffer had changes not yet saved."
             (should (= (hash-table-count (ghost-session-followed ghost-companion--session)) 0)))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
+(ert-deftest ghost-companion-test-follow-preserves-extended-prompt-when-scrolled-to-top ()
+  (ghost-companion-test--with
+    ;; Two-row scrolling window retaining only the extended prompt.
+    (let ((screen "previous\n$"))
+      (ghost-companion-follow 'two root (lambda () screen))
+      (setq screen "$ make\nbuild failed")
+      (ghost-companion-log 'note root "two-row scroll")
+      ;; Short baseline that fills a taller window with only the prompt left.
+      (setq screen "previous\n$")
+      (ghost-companion-log 'note root "reset")
+      (setq screen "$ make\nline 1\nline 2\nbuild failed")
+      (ghost-companion-log 'note root "taller scroll")
+      ;; Repeating the top command in a two-row window.
+      (setq screen "$ make\n$")
+      (ghost-companion-log 'note root "repeat setup")
+      (setq screen "$ make\nerr")
+      (ghost-companion-log 'note root "repeat scroll")
+      ;; Wider resize unwrapping the first line while the bottom stays put: nothing written.
+      (setq screen "$ long\ncmd\noutput\n$")
+      (ghost-companion-log 'note root "resize setup")
+      (setq screen "$ long cmd\noutput\n$")
+      (ghost-companion-log 'note root "wider resize")
+      (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
+                                 (ghost-session-log ghost-companion--session))))
+        (should (equal (mapcar #'ghost-log-entry-text outputs)
+                       '("$ make\nbuild failed"
+                         "$ make\nline 1\nline 2\nbuild failed"
+                         "$ make\nerr")))))))
+
+(ert-deftest ghost-companion-test-follow-handles-repetitive-text-in-linear-time ()
+  (let* ((half (make-list 5000 "same"))
+         (old (mapconcat #'identity (append half '("diff") half) "\n"))
+         (new (mapconcat #'identity (append half half '("tail")) "\n"))
+         (no-match-old (concat old "\nend"))
+         (no-match-new (mapconcat #'identity (append half half '("other")) "\n"))
+         (t0 (float-time))
+         (added (ghost-companion--added old new))
+         (none (ghost-companion--added no-match-old no-match-new))
+         (elapsed (- (float-time) t0)))
+    (should (equal added (mapconcat #'identity (append half '("tail")) "\n")))
+    (should-not none)
+    (should (< elapsed 2.0))))
+
 (provide 'ghost-companion-test)
 ;;; ghost-companion-test.el ends here

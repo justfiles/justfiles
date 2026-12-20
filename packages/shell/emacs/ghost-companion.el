@@ -745,11 +745,11 @@ the lines added after its baseline."
 
 (defun ghost-companion--added (old new)
   "Lines added after OLD in NEW, or nil when unchanged or OLD's end is gone.
-Finds the longest suffix of OLD's lines that starts NEW, letting OLD's
-last line match a line that extends it (as when a shell prompt gains a
-command).  When OLD is empty, all of NEW is added.  Returns nil when
-nothing non-blank was added, or when OLD's end is not found, as after a
-redraw, a clear or a resize."
+Finds the longest suffix of OLD's lines that starts NEW in linear time,
+letting OLD's last line match a line that extends it (as when a shell
+prompt gains a command).  When OLD is empty, all of NEW is added.
+Returns nil when nothing non-blank was added, or when OLD's end is not
+found, as after a redraw, a clear or a resize."
   (unless (string= old new)
     (let* ((old-lines (ghost-companion--split-lines old))
            (new-lines (ghost-companion--split-lines new))
@@ -759,32 +759,69 @@ redraw, a clear or a resize."
       (cond
        ((= m 0) (setq start 0))
        ((> n 0)
-        (let ((last (aref old-lines (1- m)))
-              (first (aref new-lines 0))
-              (k (min m n)))
-          (while (and (> k 0) (not start))
-            (let* ((tail (aref new-lines (1- k)))
-                   (exact (string= last tail))
-                   (extended (and (not exact)
-                                  (or (> k 1) (= m 1))
-                                  (not (string-empty-p last))
-                                  (string-prefix-p last tail))))
-              (when (and (or exact extended)
-                         (or (= k 1) (string= (aref old-lines (- m k)) first)))
-                (let ((i 1)
-                      (ok t)
-                      (non-empty (not (string-empty-p last))))
-                  (when (> k 1)
-                    (setq non-empty (or non-empty (not (string-empty-p first)))))
-                  (while (and ok (< i (1- k)))
-                    (let ((line (aref new-lines i)))
-                      (if (string= (aref old-lines (+ (- m k) i)) line)
-                          (unless (string-empty-p line) (setq non-empty t))
-                        (setq ok nil)))
-                    (cl-incf i))
-                  (when (and ok (or (= k m) non-empty))
-                    (setq start (if exact k (1- k)))))))
-            (cl-decf k)))))
+        (let* ((limit (min m n))
+               (pat-len (1- limit))
+               (last (aref old-lines (1- m)))
+               (first (aref new-lines 0))
+               (first-non-empty 0)
+               (pi (make-vector pat-len 0))
+               (q 0))
+          (while (and (< first-non-empty pat-len)
+                      (string-empty-p (aref new-lines first-non-empty)))
+            (cl-incf first-non-empty))
+          ;; KMP prefix function over NEW[0 .. pat-len - 1].
+          (let ((i 1)
+                (len 0))
+            (while (< i pat-len)
+              (let ((line (aref new-lines i)))
+                (while (and (> len 0) (not (string= (aref new-lines len) line)))
+                  (setq len (aref pi (1- len))))
+                (when (string= (aref new-lines len) line)
+                  (cl-incf len))
+                (aset pi i len))
+              (cl-incf i)))
+          ;; Match NEW[0 .. pat-len - 1] against OLD's suffix before LAST.
+          (when (> pat-len 0)
+            (let ((i (- m 1 pat-len))
+                  (end (1- m)))
+              (while (< i end)
+                (let ((line (aref old-lines i)))
+                  (while (and (> q 0)
+                              (or (= q pat-len)
+                                  (not (string= (aref new-lines q) line))))
+                    (setq q (aref pi (1- q))))
+                  (when (and (< q pat-len) (string= (aref new-lines q) line))
+                    (cl-incf q)))
+                (cl-incf i))))
+          ;; Walk valid suffix lengths j = k - 1 from longest to 0.
+          (let ((j q)
+                (done nil))
+            (while (not done)
+              (let* ((k (1+ j))
+                     (tail (aref new-lines j))
+                     (exact (string= last tail))
+                     (extended
+                      (and (not exact)
+                           (not (string-empty-p last))
+                           (string-prefix-p last tail)
+                           ;; Do not mistake a middle reflow whose top or
+                           ;; bottom stayed put for a prompt scrolled to row 0.
+                           (not (and (= k 1) (> m 1)
+                                     (string= last (aref new-lines (1- n)))
+                                     (or (string= (aref old-lines 0) first)
+                                         (and (>= n 2)
+                                              (string= (aref old-lines (- m 2))
+                                                       (aref new-lines (- n 2))))))))))
+                (when (and (or exact extended)
+                           (or (= k m)
+                               (not (string-empty-p last))
+                               (< first-non-empty j)))
+                  (setq start (if exact k (1- k))
+                        done t)))
+              (unless done
+                (if (> j 0)
+                    (setq j (aref pi (1- j)))
+                  (setq done t))))))))
       (when (and start (< start n))
         (let ((added (mapconcat #'identity (seq-subseq new-lines start) "\n")))
           (unless (string-blank-p added)
