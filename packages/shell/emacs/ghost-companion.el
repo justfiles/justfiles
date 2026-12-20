@@ -762,7 +762,6 @@ found, as after a redraw, a clear or a resize."
         (let* ((limit (min m n))
                (pat-len (1- limit))
                (last (aref old-lines (1- m)))
-               (first (aref new-lines 0))
                (first-non-empty 0)
                (pi (make-vector pat-len 0))
                (q 0))
@@ -800,18 +799,13 @@ found, as after a redraw, a clear or a resize."
               (let* ((k (1+ j))
                      (tail (aref new-lines j))
                      (exact (string= last tail))
-                     (extended
-                      (and (not exact)
-                           (not (string-empty-p last))
-                           (string-prefix-p last tail)
-                           ;; Do not mistake a middle reflow whose top or
-                           ;; bottom stayed put for a prompt scrolled to row 0.
-                           (not (and (= k 1) (> m 1)
-                                     (string= last (aref new-lines (1- n)))
-                                     (or (string= (aref old-lines 0) first)
-                                         (and (>= n 2)
-                                              (string= (aref old-lines (- m 2))
-                                                       (aref new-lines (- n 2))))))))))
+                     ;; Extending the last line needs at least one whole line
+                     ;; before it (or a 1-line baseline), so a resized screen
+                     ;; starting with the prompt cannot leak pre-baseline lines.
+                     (extended (and (not exact)
+                                    (or (> k 1) (= m 1))
+                                    (not (string-empty-p last))
+                                    (string-prefix-p last tail))))
                 (when (and (or exact extended)
                            (or (= k m)
                                (not (string-empty-p last))

@@ -3092,34 +3092,31 @@ UNSAVED when it says the buffer had changes not yet saved."
             (should (= (hash-table-count (ghost-session-followed ghost-companion--session)) 0)))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
-(ert-deftest ghost-companion-test-follow-preserves-extended-prompt-when-scrolled-to-top ()
+(ert-deftest ghost-companion-test-follow-anchors-extended-prompt-and-ignores-reflow ()
   (ghost-companion-test--with
-    ;; Two-row scrolling window retaining only the extended prompt.
-    (let ((screen "previous\n$"))
-      (ghost-companion-follow 'two root (lambda () screen))
-      (setq screen "$ make\nbuild failed")
-      (ghost-companion-log 'note root "two-row scroll")
-      ;; Short baseline that fills a taller window with only the prompt left.
-      (setq screen "previous\n$")
-      (ghost-companion-log 'note root "reset")
-      (setq screen "$ make\nline 1\nline 2\nbuild failed")
-      (ghost-companion-log 'note root "taller scroll")
-      ;; Repeating the top command in a two-row window.
-      (setq screen "$ make\n$")
-      (ghost-companion-log 'note root "repeat setup")
-      (setq screen "$ make\nerr")
-      (ghost-companion-log 'note root "repeat scroll")
-      ;; Wider resize unwrapping the first line while the bottom stays put: nothing written.
+    ;; A single-line baseline extended with a command writes the command and output.
+    (let ((screen "$"))
+      (ghost-companion-follow 'term root (lambda () screen))
+      (setq screen "$ make\nbuild failed\n$")
+      (ghost-companion-log 'note root "from bare prompt")
+      ;; Scrolling window keeping at least one whole line before the extended prompt.
+      (setq screen "build failed\n$ ./a.out\n42\n$")
+      (ghost-companion-log 'note root "scrolled with anchor")
+      ;; Narrowing a screen so every earlier line reflows writes nothing and resets.
+      (setq screen "$ echo abcdef\nabcdef\n$")
+      (ghost-companion-log 'note root "narrow setup")
+      (setq screen "$ ech\no abc\ndef\nabcde\nf\n$")
+      (ghost-companion-log 'note root "narrowed resize")
+      ;; Widening a screen so the first line unwraps writes nothing and resets.
       (setq screen "$ long\ncmd\noutput\n$")
-      (ghost-companion-log 'note root "resize setup")
+      (ghost-companion-log 'note root "wide setup")
       (setq screen "$ long cmd\noutput\n$")
-      (ghost-companion-log 'note root "wider resize")
+      (ghost-companion-log 'note root "widened resize")
       (let ((outputs (seq-filter (lambda (e) (eq (ghost-log-entry-kind e) 'output))
                                  (ghost-session-log ghost-companion--session))))
         (should (equal (mapcar #'ghost-log-entry-text outputs)
-                       '("$ make\nbuild failed"
-                         "$ make\nline 1\nline 2\nbuild failed"
-                         "$ make\nerr")))))))
+                       '("$ make\nbuild failed\n$"
+                         "$ ./a.out\n42\n$")))))))
 
 (ert-deftest ghost-companion-test-follow-handles-repetitive-text-in-linear-time ()
   (let* ((half (make-list 5000 "same"))
