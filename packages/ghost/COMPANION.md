@@ -467,7 +467,7 @@ When it ends, it writes a `command` entry that asks for a look.
   and again each time changes are written. Local, inside the project, and
   not in a project nested in it. A change is placed where its file really
   is, as a look is, not where a link to it is: one that leads into a
-  nested project is dropped, and its file no longer followed.
+  nested project is dropped.
 - A path that leads elsewhere only in between is not noticed, and a batch
   that is made, whether out or to be sent again, is not judged again.
 - An entry of `ghost-companion-log` is placed by its DIR alone: an agent
