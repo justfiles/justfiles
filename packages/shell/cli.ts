@@ -13,7 +13,7 @@ import { requestOrigin, selection } from './selection.ts'
 
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
-  ghost context
+  ghost context [--from NAME] [--file PATH]
   ghost ask "<text>" [--from NAME] [--file PATH] [--context <text>] [--steer] [--json] [--reply-only]
   ghost observe [--from NAME] [--file PATH] [--json] [--id ID] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
@@ -252,7 +252,11 @@ async function run(argv: string[]): Promise<number> {
 			})
 			return 0
 		case 'context':
-			console.log(JSON.stringify(selected))
+			// `home` and `agent` select the conversation, in `runtime`; `origin` is where a request
+			// from here acts, as an ask or observation carries it.
+			console.log(
+				JSON.stringify({ ...selected, origin: requestOrigin(selected, process.cwd(), values) })
+			)
 			return 0
 		case 'name': {
 			console.log(await agentName(files(home), agent))

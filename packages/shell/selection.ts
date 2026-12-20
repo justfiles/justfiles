@@ -21,8 +21,12 @@ function directory(path: string) {
 	return real
 }
 
-/** Every CLI command, including watch and serve, makes the same selection.
- * A task has its own daemon, lock and database. Device configuration stays shared. */
+/**
+ * Every CLI command, including watch and serve, makes the same selection. The home and agent
+ * select the conversation: its daemon, lock, socket and database in `runtime`. The workspace
+ * and KB say where a request acts, its origin, and select nothing. Device configuration stays
+ * shared.
+ */
 export function selection(
 	options: Options = {},
 	env: NodeJS.ProcessEnv = process.env,
@@ -44,10 +48,9 @@ export function selection(
 			: undefined
 	const kb = key && key !== '-' ? directory(named ?? key) : undefined
 	const kbName = named ? key : options.kb === undefined && kb ? env.GHOST_KB_ID : undefined
-	const task = hash(root, kb)
-	// Include the resolved binding so a changed alias cannot redirect an old daemon.
-	const runtime = join(base, hash(home, agent, task))
-	return { base, home, agent, root, kb, kbName, task, runtime }
+	// A daemon of the older layout, one per workspace and KB, hashed a third part; never this.
+	const runtime = join(base, hash(home, agent))
+	return { base, home, agent, root, kb, kbName, runtime }
 }
 export type Selection = ReturnType<typeof selection>
 

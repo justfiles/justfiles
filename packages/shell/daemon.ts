@@ -27,22 +27,10 @@ export type Login = (
 ) => Promise<boolean>
 
 /**
- * The workspace and KB a daemon's tools reach: one of each, the KB's real directory or none,
- * until each turn binds its own.
- */
-export type Binding = { workspace: string; kb?: string }
-
-/** Why the daemon bound to `binding` cannot act where `origin` says, or undefined when it can. */
-export function misplaced(origin: Origin, binding: Binding): string | undefined {
-	const kb = (path: string | undefined) => (path === undefined ? 'no KB' : `the KB ${path}`)
-	if (origin.workspace !== binding.workspace || origin.kb?.path !== binding.kb)
-		return `this ghost serves ${binding.workspace} with ${kb(binding.kb)}, not ${origin.workspace} with ${kb(origin.kb?.path)}`
-}
-
-/**
  * Serve `ghost` on the Unix socket at `path` until it has stayed idle for `idleMs`,
  * `signal` aborts or a login asks for a restart, then close the ghost. Resolves once it
- * is closed. With a `binding`, an ask or observation from elsewhere is refused unadmitted.
+ * is closed. An ask or observation whose origin `refuse` gives a reason for is refused
+ * unadmitted, with that reason.
  */
 export async function serve(
 	ghost: Ghost,
@@ -52,7 +40,7 @@ export async function serve(
 		signal?: AbortSignal
 		login?: Login
 		quick?: Quick
-		binding?: Binding
+		refuse?: (origin: Origin) => string | undefined
 	} = {}
 ): Promise<void> {
 	const idleMs = opts.idleMs ?? IDLE_MS
@@ -77,8 +65,8 @@ export async function serve(
 		check()
 	})
 
-	function refuseMisplaced(origin: Origin) {
-		const refusal = opts.binding && misplaced(origin, opts.binding)
+	function admit(origin: Origin) {
+		const refusal = opts.refuse?.(origin)
 		if (refusal !== undefined) throw new Error(refusal)
 	}
 
@@ -86,14 +74,14 @@ export async function serve(
 		switch (request.type) {
 			case 'ask': {
 				const { id, text, origin, context, steer } = request
-				refuseMisplaced(origin)
+				admit(origin)
 				const whenBusy = steer ? 'steer' : 'queue'
 				const settled = await ghost.ask(text, { id, origin, context, whenBusy })
 				return send({ type: 'settled', ...settled })
 			}
 			case 'observe': {
 				const { id, text, origin } = request
-				refuseMisplaced(origin)
+				admit(origin)
 				return send({ type: 'observed', ...(await ghost.observe(text, { id, origin })) })
 			}
 			case 'quick': {

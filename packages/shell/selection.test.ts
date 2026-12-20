@@ -22,23 +22,25 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true })
 })
 
-it('pins all commands to the same state and separates changes of agent, KB or root', () => {
+it('pins every command of one home and agent to one conversation, wherever it acts', async () => {
 	const env = { GHOST_HOME: dir, GHOST_WORKSPACE: join(dir, 'app') }
 	const active = selection({}, env)
 	expect(active).toMatchObject({ agent: 'ada', kb: join(dir, 'work'), kbName: 'office' })
+	expect(active).not.toHaveProperty('task')
 	const resumed = selection({}, { ...env, GHOST_KB: active.kb, GHOST_KB_ID: active.kbName })
 	expect(resumed).toEqual(active)
 	expect(selection({ kb: 'office' }, env)).toEqual(active)
 	const detached = selection({ kb: '-' }, env)
 	expect(detached.kb).toBeUndefined()
+	// A change of workspace or KB is a change of origin: the same daemon and database.
+	const elsewhere = selection({ workspace: join(dir, 'other'), kb: 'office' }, env)
+	expect(new Set([active.runtime, detached.runtime, elsewhere.runtime]).size).toBe(1)
+	// Another agent or home is another conversation.
+	await mkdir(join(dir, 'second'))
+	const second = selection({}, { ...env, GHOST_HOME: join(dir, 'second') })
 	expect(
-		new Set([
-			active.runtime,
-			detached.runtime,
-			selection({ agent: 'alice' }, env).runtime,
-			selection({ workspace: join(dir, 'other'), kb: 'office' }, env).runtime
-		]).size
-	).toBe(4)
+		new Set([active.runtime, selection({ agent: 'alice' }, env).runtime, second.runtime]).size
+	).toBe(3)
 	expect(() => selection({ agent: '../oops' }, env)).toThrow()
 	expect(() => selection({ kb: join(dir, 'missing') }, env)).toThrow()
 })
