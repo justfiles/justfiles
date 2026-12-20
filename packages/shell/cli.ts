@@ -8,14 +8,14 @@ import { files } from './files.ts'
 import { withHtml } from './html.ts'
 import { main } from './main.ts'
 import { rulesFile, volumeCwd } from './paths.ts'
-import { OBSERVATION_LIMIT, type Reply, THINKING_LEVELS } from './protocol.ts'
-import { selection } from './selection.ts'
+import { OBSERVATION_LIMIT, type Origin, type Reply, THINKING_LEVELS } from './protocol.ts'
+import { requestOrigin, selection } from './selection.ts'
 
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
   ghost context
-  ghost ask "<text>" [--context <text>] [--steer] [--json] [--reply-only]
-  ghost observe [--json] [--id ID] < batch
+  ghost ask "<text>" [--from NAME] [--file PATH] [--context <text>] [--steer] [--json] [--reply-only]
+  ghost observe [--from NAME] [--file PATH] [--json] [--id ID] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
   ghost watch [--json [--html]]
   ghost new [--handoff <text>]
@@ -41,6 +41,8 @@ const OPTIONS = {
 	effort: { type: 'string' },
 	handoff: { type: 'string' },
 	context: { type: 'string' },
+	from: { type: 'string' },
+	file: { type: 'string' },
 	id: { type: 'string' },
 	device: { type: 'boolean' }
 } as const
@@ -82,7 +84,8 @@ async function run(argv: string[]): Promise<number> {
 				type: 'ask' as const,
 				id: randomUUID(),
 				text,
-				cwd: volumeCwd(here, root),
+				// Resolved here, once: a retry, the queue and the turn keep it.
+				origin: requestOrigin(selected, here, values),
 				...(context === '' ? {} : { context }),
 				...(values['reply-only'] ? { stream: false } : {}),
 				...(values.steer ? { steer: true } : {})
@@ -125,9 +128,9 @@ async function run(argv: string[]): Promise<number> {
 			})
 		}
 		case 'observe': {
-			// Only the selection, --json and --id apply; another option must not be silently dropped.
+			// Only the selection, the origin, --json and --id apply; another must not be silently dropped.
 			const options = Object.keys(values).filter(
-				(key) => !['agent', 'workspace', 'kb', 'json', 'id'].includes(key)
+				(key) => !['agent', 'workspace', 'kb', 'from', 'file', 'json', 'id'].includes(key)
 			)
 			// With --json every outcome is one line on stdout, a local refusal too.
 			const refuse = (message: string, code: number) => {
@@ -136,8 +139,14 @@ async function run(argv: string[]): Promise<number> {
 				return code
 			}
 			if (options.length > 0 || positionals.length > 0)
-				return refuse('observe takes only --json, --id and the selection flags', 2)
+				return refuse('observe takes only --from, --file, --json, --id and the selection flags', 2)
 			if (values.id === '') return refuse('--id names the batch; it cannot be empty', 2)
+			let origin: Origin
+			try {
+				origin = requestOrigin(selected, process.cwd(), values)
+			} catch (error) {
+				return refuse(error instanceof Error ? error.message : String(error), 2)
+			}
 			if (process.stdin.isTTY) return refuse('observe reads a batch of activity on stdin', 2)
 			const text = await stdin(OBSERVATION_LIMIT)
 			if (text === undefined) return refuse('an observation batch must be UTF-8', 2)
@@ -149,7 +158,7 @@ async function run(argv: string[]): Promise<number> {
 				// A client that sends a batch again itself names it, so it is still observed once.
 				id: values.id ?? randomUUID(),
 				text,
-				cwd: volumeCwd(process.cwd(), root)
+				origin
 			}
 			return retryLost(async () => {
 				let code = 1

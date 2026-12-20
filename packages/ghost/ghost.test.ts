@@ -135,8 +135,8 @@ describe('openGhost', () => {
 			if (event.type === 'status' && event.status.queued > 0) release()
 		})
 
-		const a = ghost.ask('A', { id: 'a', cwd: '/a' })
-		const b = ghost.ask('B', { id: 'b', cwd: '/b' })
+		const a = ghost.ask('A', { id: 'a', origin: { cwd: '/a' } })
+		const b = ghost.ask('B', { id: 'b', origin: { cwd: '/b' } })
 		await Promise.all([a, b])
 		await ghost.ask('C', { id: 'c' })
 
@@ -174,13 +174,14 @@ describe('openGhost', () => {
 		const where =
 			'From Emacs: /Users/me/code/repo/a.ts (on this machine, outside the Volume), line 42'
 
-		await ghost.ask('commit the staged', { id: 'c', cwd: '/', context: where })
+		await ghost.ask('commit the staged', { id: 'c', origin: { cwd: '/' }, context: where })
 		await ghost.ask('hello', { id: 'h' })
 
 		expect(sent).toMatchObject([
 			{
 				role: 'user',
 				content: [
+					{ type: 'text', text: '[/]\n' },
 					{ type: 'text', text: 'commit the staged' },
 					{ type: 'text', text: where }
 				]
@@ -192,7 +193,7 @@ describe('openGhost', () => {
 			.map((row) => JSON.parse(row.record))
 			.filter((entry) => entry.kind === 'ghost.ask')
 		expect(asks.map((entry) => entry.data)).toEqual([
-			{ id: 'c', cwd: '/', context: where },
+			{ id: 'c', origin: { cwd: '/' }, context: where },
 			{ id: 'h' }
 		])
 		const users = snapshotOf(ghost).transcript.entries.filter((entry) => entry.kind === 'user')

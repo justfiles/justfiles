@@ -110,7 +110,7 @@ describe('observations', () => {
 		await ghost.ask('I am learning C. Do not give me the implementation.', { id: 'a1' })
 		const remark = await ghost.observe('compile: ok\n$ ./count a.txt\n3\n$ wc -l a.txt\n3', {
 			id: 'o1',
-			cwd: '/counter'
+			origin: { cwd: '/counter' }
 		})
 		const why = await ghost.ask('Why?', { id: 'a2' })
 		const quiet = await ghost.observe('compile: ok, newline counting now deliberate', { id: 'o2' })
@@ -246,7 +246,7 @@ describe('observations', () => {
 		])
 
 		await ghost.observe('edited a.c', { id: 'o' })
-		const settled = await ghost.ask('Build it.', { id: 'a', cwd: '/counter' })
+		const settled = await ghost.ask('Build it.', { id: 'a', origin: { cwd: '/counter' } })
 
 		expect(settled).toEqual({ id: 'a', status: 'done', text: 'Built.' })
 		expect(bash.got).toEqual([{ params: { command: 'make' }, cwd: '/counter' }])
@@ -530,14 +530,14 @@ describe('observations', () => {
 		open.push(ghost)
 		faux.setResponses([silence()])
 
-		await ghost.observe('saved a.c', { id: 'o', cwd: '/counter' })
+		await ghost.observe('saved a.c', { id: 'o', origin: { cwd: '/counter' } })
 
 		const rows = await state.all<{ record: string }>('SELECT record FROM entries ORDER BY id')
 		const observed = rows
 			.map((row) => JSON.parse(row.record))
 			.filter((entry) => entry.kind === 'ghost.observe')
 		expect(observed).toMatchObject([
-			{ data: { id: 'o', cwd: '/counter' }, model: [{ role: 'user' }] }
+			{ data: { id: 'o', origin: { cwd: '/counter' } }, model: [{ role: 'user' }] }
 		])
 		expect(JSON.stringify(observed[0].model)).toContain('saved a.c')
 	})
@@ -614,7 +614,10 @@ describe('observations', () => {
 					return silence()
 				}
 			])
-			const observed = await ghost.observe('diff: count.c', { id: crypto.randomUUID(), cwd })
+			const observed = await ghost.observe('diff: count.c', {
+				id: crypto.randomUUID(),
+				...(cwd && { origin: { cwd } })
+			})
 			expect(observed.status).toBe('silent')
 			return results
 		}
@@ -642,8 +645,11 @@ describe('observations', () => {
 				}
 			])
 
-			await ghost.ask('I am writing a counter.', { id: 'a', cwd: '/other' })
-			const remark = await ghost.observe('@@ -40,2 +40,3 @@ count.c', { id: 'o1', cwd: '/counter' })
+			await ghost.ask('I am writing a counter.', { id: 'a', origin: { cwd: '/other' } })
+			const remark = await ghost.observe('@@ -40,2 +40,3 @@ count.c', {
+				id: 'o1',
+				origin: { cwd: '/counter' }
+			})
 
 			expect(remark).toEqual({ id: 'o1', status: 'remark', text: 'Line 41 never runs.' })
 			expect(read).toHaveLength(1)
@@ -1060,8 +1066,8 @@ describe('observations', () => {
 				fauxAssistantMessage('Still a.')
 			])
 
-			await ghost.observe('diff: a.c', { id: 'o1', cwd: '/counter' })
-			const settled = await ghost.ask('What is in a.c?', { id: 'a1', cwd: '/counter' })
+			await ghost.observe('diff: a.c', { id: 'o1', origin: { cwd: '/counter' } })
+			const settled = await ghost.ask('What is in a.c?', { id: 'a1', origin: { cwd: '/counter' } })
 
 			expect(settled).toEqual({ id: 'a1', status: 'done', text: 'It declares a.' })
 			expect(toolResults(ghost)).toMatchObject([
@@ -1072,9 +1078,13 @@ describe('observations', () => {
 			ghost.watch((event) => {
 				if (event.type === 'status' && event.status.observing) release()
 			})
-			const observed = ghost.observe('diff: a.c', { id: 'o2', cwd: '/counter' })
+			const observed = ghost.observe('diff: a.c', { id: 'o2', origin: { cwd: '/counter' } })
 			await held
-			const steered = await ghost.ask('And now?', { id: 'a2', whenBusy: 'steer' })
+			const steered = await ghost.ask('And now?', {
+				id: 'a2',
+				whenBusy: 'steer',
+				origin: { cwd: '/counter' }
+			})
 
 			expect(steered).toEqual({ id: 'a2', status: 'done', text: 'Still a.' })
 			expect(await observed).toMatchObject({ status: 'remark', text: 'Still a.' })
@@ -1130,7 +1140,7 @@ describe('observations', () => {
 			const first = await openGhost(await deps(dying))
 			open.push(first)
 			const cut = expect(
-				first.observe('diff: count.c', { id: 'o', cwd: '/counter' })
+				first.observe('diff: count.c', { id: 'o', origin: { cwd: '/counter' } })
 			).rejects.toThrow()
 			await started
 			const closing = first.close()
@@ -1140,7 +1150,10 @@ describe('observations', () => {
 
 			const second = await openGhost(await deps(world))
 			open.push(second)
-			const observed = await second.observe('diff: count.c', { id: 'o', cwd: '/counter' })
+			const observed = await second.observe('diff: count.c', {
+				id: 'o',
+				origin: { cwd: '/counter' }
+			})
 
 			expect(observed).toEqual({ id: 'o', status: 'remark', text: 'main returns nothing.' })
 			expect(results.map(({ name, isError }) => ({ name, isError }))).toEqual([

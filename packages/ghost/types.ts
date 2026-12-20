@@ -35,7 +35,27 @@ export interface GhostDeps {
 	tools?: Tool[]
 	/** Volume paths excluded from built-in file tools. The host enforces its own shell policy. */
 	deny?: readonly string[]
+	/** The user's home directory on the host's device: a workspace under it reads from `~`. */
+	userHome?: string
 	settings?: GhostSettings
+}
+
+/**
+ * Where an ask or observation comes from, resolved by its sender and kept with it: the place
+ * its turn acts in, also when it waits in the queue, is retried or resumes after a restart. A
+ * host with a single Volume can give `cwd` alone.
+ */
+export type Origin = {
+	/** The workspace, as the host names it: the path of its root on the host's device. */
+	workspace?: string
+	/** The working directory: a normalized Volume path in the workspace. */
+	cwd: string
+	/** The KB the input may consult; `null` for none, a detached one included. */
+	kb?: { path: string; name?: string } | null
+	/** What sent it, as the model reads it: `Emacs`, `Build`. */
+	from?: string
+	/** The file it is about, a normalized Volume path. */
+	file?: string
 }
 
 /** This shell: a device running the ghost, with its own conversation and state. */
@@ -91,8 +111,11 @@ export interface Tool<P = unknown> {
 	name: string
 	description: string
 	parameters: JsonSchema
-	/** `cwd` is the asking client's directory, a Volume path. Throwing is an error result. */
-	execute(params: P, ctx: { signal: AbortSignal; cwd: string }): Promise<ToolResult>
+	/**
+	 * `origin` is where the input the turn answers came from, and `cwd` its directory, a Volume
+	 * path: the same for every call of a turn. Throwing is an error result.
+	 */
+	execute(params: P, ctx: { signal: AbortSignal; cwd: string; origin: Origin }): Promise<ToolResult>
 }
 
 export interface ToolResult {
@@ -104,22 +127,24 @@ export interface Ghost {
 	/**
 	 * Settles when the input is answered or fails, and rejects when the ghost closes first. A
 	 * retry with the same `id`, also after reopening, waits for the same input instead of
-	 * submitting it again. `context` says where the user asked from; the model reads it beside
-	 * `text`, and the transcript keeps it apart.
+	 * submitting it again, and is refused when it comes from elsewhere. `origin` says where it was
+	 * asked from, and the model reads it in a line above `text`; `context` says more, such as the
+	 * editor's place and the rules there, and the model reads it beside `text` while the
+	 * transcript keeps it apart. A steer joins the running turn only from where that turn acts.
 	 */
 	ask(
 		text: string,
-		opts: { id: string; whenBusy?: 'queue' | 'steer'; cwd?: string; context?: string }
+		opts: { id: string; whenBusy?: 'queue' | 'steer'; origin?: Origin; context?: string }
 	): Promise<Settled>
 	/**
 	 * Show the agent `batch`, an account of what the user did, in the same conversation as
 	 * their asks. It is not their words: the model reads it as data, may use no tool but
 	 * `stay_silent` and `read_source`, which reads a few bounded excerpts of workspace files
-	 * from `cwd`, and either remarks or ends silently. Admitted only while idle, never
+	 * from its `origin`, and either remarks or ends silently. Admitted only while idle, never
 	 * queued; a retry with the same `id` waits for the same observation. The transcript shows
 	 * only a remark, as an ordinary answer.
 	 */
-	observe(batch: string, opts: { id: string; cwd?: string }): Promise<Observed>
+	observe(batch: string, opts: { id: string; origin?: Origin }): Promise<Observed>
 	abort(): Promise<void>
 	/**
 	 * Start a new context; the model no longer sees older entries. Notes on the old one go to

@@ -371,9 +371,13 @@ describe('transcript mirror, shell record and transcript tool', () => {
 				fauxAssistantMessage('Fresh.')
 			])
 			const first = await openHome(path, home)
-			await first.ask('Look here.', { id: 'a', cwd: '/ken', context: 'From Emacs: /ken/build.log' })
+			await first.ask('Look here.', {
+				id: 'a',
+				origin: { cwd: '/ken' },
+				context: 'From Emacs: /ken/build.log'
+			})
 			vi.setSystemTime(new Date(NOW.getTime() + 60_000))
-			await first.ask('And there?', { id: 'b', cwd: '/justfiles' })
+			await first.ask('And there?', { id: 'b', origin: { cwd: '/justfiles' } })
 			await first.close()
 			const second = await openHome(path, home)
 			await second.ask('Once more.', { id: 'c' })
@@ -467,7 +471,7 @@ describe('transcript mirror, shell record and transcript tool', () => {
 
 			const found = await tool.execute(
 				{ action: 'search', query: 'fern', since: '2026-12-21' },
-				{ signal, cwd: '/' }
+				{ signal, cwd: '/', origin: { cwd: '/' } }
 			)
 
 			expect(found.text).toBe('Times in UTC.\nlaptop 2026-12-20T235900 #2 00:01 user: Early fern.')

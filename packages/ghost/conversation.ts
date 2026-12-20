@@ -14,9 +14,18 @@ import {
 import { classifyFailure } from './failure.ts'
 import type { Session } from './ghost.ts'
 import { observation, observedOf } from './observe.ts'
+import {
+	demoteSteersElsewhere,
+	describeOrigin,
+	invalidOrigin,
+	locationHeader,
+	sameBinding,
+	steerRefusal,
+	submittedOrigin
+} from './origin.ts'
 import { REQUESTS_KEPT, type Request, recalledRequest } from './rotation.ts'
 import { ASK, OBSERVE, text } from './transcript.ts'
-import type { Ghost, GhostDeps, Observed, Settled, TranscriptEvent } from './types.ts'
+import type { Ghost, GhostDeps, Observed, Origin, Settled, TranscriptEvent } from './types.ts'
 
 type Listener = (event: TranscriptEvent) => void
 type Input<K = typeof ASK | typeof OBSERVE> = InputSubmissionDraft & {
@@ -32,7 +41,7 @@ export function hasReset(inbox?: InboxState) {
 }
 
 export async function conversation(
-	{ state: db, bash }: GhostDeps,
+	{ state: db, bash, userHome }: GhostDeps,
 	start: (emit: Listener) => Promise<Session>
 ): Promise<Ghost> {
 	const listeners = new Set<Listener>()
@@ -51,7 +60,10 @@ export async function conversation(
 	let closed = false
 	let admissions = Promise.resolve()
 	let pending = 0
-	const running = new Map<string, { kind: string; outcome: Promise<Outcome> }>()
+	const running = new Map<
+		string,
+		{ kind: string; origin: Origin | undefined; outcome: Promise<Outcome> }
+	>()
 
 	function exclusive<T>(admit: () => Promise<T>) {
 		pending++
@@ -76,31 +88,45 @@ export async function conversation(
 		return { busy, resetting: hasReset(inbox) }
 	}
 
-	async function recalled(id: string, kind: string) {
+	async function recalled(id: string, kind: string, origin: Origin | undefined) {
 		const retired = await recalledRequest(db, id)
 		if (retired && retired.kind !== kind) throw named(id, kind)
+		if (retired?.origin && !sameBinding(retired.origin, origin)) throw moved(id, retired.origin)
 		return retired?.outcome
 	}
 
-	async function admit(draft: Input) {
+	async function admit(draft: Input, origin: Origin | undefined) {
 		const {
 			requestId: id,
 			entry: { kind }
 		} = draft
-		const retired = await recalled(id, kind)
+		const retired = await recalled(id, kind, origin)
 		if (retired) return { outcome: Promise.resolve(retired) }
-		const { known, busy, resetting } = await root.commit(async (tx) => {
-			const known = await submissionKind(tx, await tx.submissionByRequest(root.id, id))
-			return { known, ...(!known && (await activity(tx))) }
+		const { known, from, busy, resetting } = await root.commit(async (tx) => {
+			const record = await tx.submissionByRequest(root.id, id)
+			const known = await submissionKind(tx, record)
+			const from = record && (await submittedOrigin(tx, root.id, record))
+			return { known, from, ...(!known && (await activity(tx))) }
 		}, context)
 		if (busy && kind === OBSERVE) return
 		if (known !== undefined && known !== kind) throw named(id, kind)
+		// An input withdrawn from the queue leaves no origin to hold a retry to; it waits for nothing new.
+		if (known !== undefined && from !== undefined && !sameBinding(from, origin))
+			throw moved(id, from)
+		// Its own commit: pi reads the queue for a boundary before a commit's first write.
+		if (!known && kind === ASK && draft.whenBusy !== 'steer')
+			await root.commit((tx) => demoteSteersElsewhere(tx, root.id, origin), context)
 		if (!known && !resetting && draft.whenBusy !== 'steer' && (await session.newDay())) {
 			const { finished } = await session.reset()
 			if (!busy) await finished
 		}
 		const submitted = await root.commit(async (tx) => {
 			if (!known && kind === OBSERVE && (await activity(tx)).busy) return
+			if (!known && draft.whenBusy === 'steer') {
+				// Checked where it is admitted, so no turn can start or end in between.
+				const refusal = await steerRefusal(tx, root.id, origin)
+				if (refusal !== undefined) throw new Error(refusal)
+			}
 			try {
 				return await root.admit(tx, draft)
 			} catch (error) {
@@ -121,9 +147,9 @@ export async function conversation(
 		return { outcome }
 	}
 
-	function submit(draft: Input<typeof ASK>): Promise<Settled>
-	function submit(draft: Input<typeof OBSERVE>): Promise<Observed>
-	async function submit(draft: Input): Promise<Outcome> {
+	function submit(draft: Input<typeof ASK>, origin?: Origin): Promise<Settled>
+	function submit(draft: Input<typeof OBSERVE>, origin?: Origin): Promise<Observed>
+	async function submit(draft: Input, origin?: Origin): Promise<Outcome> {
 		const {
 			requestId: id,
 			entry: { kind }
@@ -131,16 +157,17 @@ export async function conversation(
 		const joined = running.get(id)
 		if (joined) {
 			if (joined.kind !== kind) throw named(id, kind)
+			if (!sameBinding(joined.origin, origin)) throw moved(id, joined.origin)
 			return joined.outcome
 		}
 		if (pending && kind === OBSERVE) {
 			if (!(await root.commit((tx) => tx.submissionByRequest(root.id, id), context)))
-				return (await recalled(id, kind)) ?? { id, status: 'busy' }
+				return (await recalled(id, kind, origin)) ?? { id, status: 'busy' }
 		}
-		const outcome = exclusive(() => admit(draft)).then(
+		const outcome = exclusive(() => admit(draft, origin)).then(
 			(result) => result?.outcome ?? { id, status: 'busy' as const }
 		)
-		running.set(id, { kind, outcome })
+		running.set(id, { kind, origin, outcome })
 		try {
 			return await outcome
 		} finally {
@@ -148,34 +175,50 @@ export async function conversation(
 		}
 	}
 
+	/** The line above an input that says where it is from, on a line of its own. */
+	const header = (origin: Origin) => `${locationHeader(origin, userHome)}\n`
+
 	return {
-		ask(input, { id, cwd, context: about, whenBusy }) {
-			return submit({
-				type: 'input',
-				requestId: id,
-				content:
-					about === undefined
-						? input
-						: [
-								{ type: 'text', text: input },
-								{ type: 'text', text: about }
-							],
-				entry: {
-					kind: ASK,
-					data: { id, ...(cwd && { cwd }), ...(about === undefined ? {} : { context: about }) }
+		async ask(input, { id, origin: given, context: about, whenBusy }) {
+			const origin = checked(given)
+			const steer = whenBusy === 'steer'
+			const content = [
+				...(origin === undefined ? [] : [{ type: 'text', text: header(origin) } as const]),
+				{ type: 'text', text: input } as const,
+				...(about === undefined ? [] : [{ type: 'text', text: about } as const])
+			]
+			return submit(
+				{
+					type: 'input',
+					requestId: id,
+					content: content.length === 1 ? input : content,
+					entry: {
+						kind: ASK,
+						data: {
+							id,
+							...(origin && { origin }),
+							...(about === undefined ? {} : { context: about }),
+							...(steer && { steer })
+						}
+					},
+					whenBusy: steer ? 'steer' : 'followUp'
 				},
-				whenBusy: whenBusy === 'steer' ? 'steer' : 'followUp'
-			})
+				origin
+			)
 		},
-		async observe(batch, { id, cwd }) {
+		async observe(batch, { id, origin: given }) {
 			if (!batch.trim()) throw new Error('an observation needs something observed')
-			return submit({
-				type: 'input',
-				requestId: id,
-				content: observation(batch),
-				entry: { kind: OBSERVE, data: { id, ...(cwd && { cwd }) } },
-				whenBusy: 'reject'
-			})
+			const origin = checked(given)
+			return submit(
+				{
+					type: 'input',
+					requestId: id,
+					content: observation(batch, origin && header(origin)),
+					entry: { kind: OBSERVE, data: { id, ...(origin && { origin }) } },
+					whenBusy: 'reject'
+				},
+				origin
+			)
 		},
 		abort: () => root.abort(context),
 		newSession: (handoff) =>
@@ -200,6 +243,21 @@ export async function conversation(
 	}
 }
 
+/** `origin` as JSON keeps it, or undefined without one; refused before admission when invalid. */
+function checked(origin: Origin | undefined): Origin | undefined {
+	if (origin === undefined) return undefined
+	const invalid = invalidOrigin(origin)
+	if (invalid !== undefined) throw new Error(`Not admitted: ${invalid}`)
+	return JSON.parse(JSON.stringify(origin))
+}
+
+/** Why `id` cannot be retried from another place: it was sent from `from`. */
+function moved(id: string, from: Origin | undefined): Error {
+	return new Error(
+		`request ${id} was sent from ${describeOrigin(from)}; a retry keeps its origin, so send it from there or under a new id`
+	)
+}
+
 async function submissionKind(tx: Tx, record?: SubmissionRecord) {
 	if (record === undefined) return undefined
 	if (record.type !== 'input') return record.type
@@ -214,7 +272,7 @@ function named(id: string, kind: string): Error {
 }
 
 /**
- * How the newest asks and observations on `conversationId` settled, newest first, up to
+ * How the newest asks and observations on `conversationId` settled, and where from, newest first, up to
  * `REQUESTS_KEPT` of each kind; those still waiting left out. Submission ids count on from `idsBefore`.
  */
 export async function settledRequests(
@@ -241,7 +299,8 @@ export async function settledRequests(
 			if ((kind !== ASK && kind !== OBSERVE) || seen[kind]++ >= REQUESTS_KEPT) continue
 			const outcome =
 				kind === ASK ? await settledOf(tx, id, record) : await observedOf(tx, id, record)
-			requests.push({ id, kind, outcome, seq: idsBefore + record.id })
+			const origin = await submittedOrigin(tx, conversationId, record)
+			requests.push({ id, kind, outcome, ...(origin && { origin }), seq: idsBefore + record.id })
 		}
 		cursor = seen[ASK] < REQUESTS_KEPT || seen[OBSERVE] < REQUESTS_KEPT ? page.next : undefined
 	} while (cursor !== undefined)

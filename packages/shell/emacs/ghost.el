@@ -523,15 +523,23 @@ HOW is `ask', `steer', or a function called with the answer."
   (let* ((selection ghost--selection)
          (region (and (use-region-p) (ghost--region-context)))
          (context (ghost--join (ghost-context) (cdr region)))
-         (dir default-directory))
+         (dir default-directory)
+         (file (ghost--source-file)))
     (deactivate-mark)
     (ghost--ensure-watch)
     (if compose
-        (ghost--compose (car region) context dir how)
+        (ghost--compose (car region) context dir how file)
       (let ((text (ghost--read-ask (ghost--prompt (car region) how))))
         (when (string-blank-p text) (user-error "Nothing to ask"))
         (ghost--restore selection)
-        (ghost--ask text dir how context)))))
+        (ghost--ask text dir how context file)))))
+
+(defun ghost--source-file ()
+  "The file this buffer visits, when it is in the workspace, else nil.
+An ask names it so the ghost reads where it was asked from."
+  (when-let* ((file (buffer-file-name))
+              ((ghost--volume-path file)))
+    (file-truename file)))
 
 (defun ghost--prompt-window ()
   "Return the narrow transcript window on the selected graphical frame."
@@ -731,8 +739,9 @@ TEXT is a header line and a fenced block."
           ((string-prefix-p root true)
            (concat "/" (substring true (length root)))))))
 
-(defun ghost--ask (text dir how &optional context)
+(defun ghost--ask (text dir how &optional context file)
   "Send TEXT from DIR as HOW says, with CONTEXT beside it; see `ghost--start'.
+FILE, when non-nil, is the file in the workspace it was asked about.
 Only the answer's `settled' and errors are read here: `*ghost*' draws the
 rest from the watch, which may have ended while the ask was written."
   (ghost--ensure-watch)
@@ -742,7 +751,8 @@ rest from the watch, which may have ended while the ask was written."
         (process-environment (ghost--environment ghost--selection)))
     (make-process
      :name "ghost-ask"
-     :command `(,ghost-program "ask" "--json" "--reply-only"
+     :command `(,ghost-program "ask" "--json" "--reply-only" "--from=Emacs"
+                               ,@(and file (list (concat "--file=" file)))
                                ,@(and (eq how 'steer) '("--steer"))
                                ,@(and context (list (concat "--context=" context)))
                                "--" ,text)
@@ -858,7 +868,7 @@ An error in FN is reported and skips only its line."
 ;;;; Composing
 
 (defvar-local ghost--compose-args nil
-  "In a compose buffer, the directory it asks from, how it sends, and the context.")
+  "In a compose buffer, the directory it asks from, how it sends, the context and file.")
 
 (defvar-keymap ghost-compose-mode-map
   "C-c C-c" #'ghost-compose-send
@@ -869,15 +879,16 @@ An error in FN is reported and skips only its line."
 \\[ghost-compose-send] sends it, \\[ghost-compose-cancel] throws it away."
   :lighter " Ghost-Compose")
 
-(defun ghost--compose (label context dir how)
+(defun ghost--compose (label context dir how &optional file)
   "Open a buffer to write an ask in, sent from DIR as HOW says, with CONTEXT.
-The header line names LABEL, the region, when non-nil."
+FILE is the file it is about.  The header line names LABEL, the region,
+when non-nil."
   (let ((buffer (generate-new-buffer "*ghost compose*")))
     (with-current-buffer buffer
       (if (fboundp 'markdown-mode) (markdown-mode) (text-mode))
       (ghost-compose-mode)
       (setq ghost--draft-selection ghost--selection
-            ghost--compose-args (list dir how context))
+            ghost--compose-args (list dir how context file))
       (setq header-line-format
             (substitute-command-keys
              (concat (if (eq how 'steer) "Steer " "Ask ") (ghost--selection-label)

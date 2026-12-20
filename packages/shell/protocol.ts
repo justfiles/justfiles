@@ -1,14 +1,30 @@
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
-import type { Observed, Settled, TranscriptEvent } from '@justfiles/ghost'
+import {
+	type Origin as GhostOrigin,
+	invalidOrigin,
+	isVolumePath,
+	type Observed,
+	type Settled,
+	type TranscriptEvent
+} from '@justfiles/ghost'
+
+/**
+ * Where an ask or observation comes from, resolved by its client: the workspace's real root on
+ * this machine, the directory in it as a Volume path, the KB's real directory or `null` for none,
+ * and optionally what sent it and the file it is about, a Volume path.
+ */
+export type Origin = Required<Pick<GhostOrigin, 'workspace' | 'cwd'>> & {
+	kb: { path: string; name?: string } | null
+} & Pick<GhostOrigin, 'from' | 'file'>
 
 export type Request =
 	| { type: 'watch' }
-	/** `context` says where the user asked from; the model reads it beside `text`. */
+	/** `context` says more of where the user asked from; the model reads it beside `text`. */
 	| {
 			type: 'ask'
 			id: string
 			text: string
-			cwd: string
+			origin: Origin
 			context?: string
 			steer?: boolean
 			stream?: boolean
@@ -17,7 +33,7 @@ export type Request =
 	 * One batch of the user's activity, at most `OBSERVATION_LIMIT` characters, for the agent to
 	 * remark on or pass over in silence. Never an ask: a daemon without it refuses the request.
 	 */
-	| { type: 'observe'; id: string; text: string; cwd: string }
+	| { type: 'observe'; id: string; text: string; origin: Origin }
 	/**
 	 * One completion outside the conversation: no transcript, tools or memory. `model` is an
 	 * id on the provider in use, the ghost's model without; `effort` a thinking level.
@@ -80,16 +96,24 @@ export function decoder(
 /** The most characters one observation's batch holds. */
 export const OBSERVATION_LIMIT = 64 * 1024
 
-/** A normalized absolute Volume path, as `volumeCwd` makes: `/`, or `/a/b` with no `.` or `..`. */
-function isVolumePath(path: unknown): boolean {
+const ORIGIN_FIELDS = new Set(['workspace', 'cwd', 'kb', 'from', 'file'])
+
+/**
+ * Whether `origin` is one, and nothing else: real paths are absolute and normalized as Volume
+ * paths are, which the client's `realpath` makes them.
+ */
+function isOrigin(origin: unknown): origin is Origin {
+	if (typeof origin !== 'object' || origin === null) return false
+	const o = origin as Record<string, unknown>
+	const kb = o.kb as Record<string, unknown> | null
 	return (
-		typeof path === 'string' &&
-		(path === '/' ||
-			(path.startsWith('/') &&
-				path
-					.slice(1)
-					.split('/')
-					.every((part) => part !== '' && part !== '.' && part !== '..')))
+		Object.keys(o).every((key) => ORIGIN_FIELDS.has(key)) &&
+		isVolumePath(o.workspace) &&
+		(kb === null ||
+			(typeof kb === 'object' &&
+				Object.keys(kb).every((key) => key === 'path' || key === 'name') &&
+				isVolumePath(kb.path))) &&
+		invalidOrigin(o as Origin) === undefined
 	)
 }
 
@@ -103,7 +127,7 @@ export const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	'max'
 ]
 
-const OBSERVE_FIELDS = new Set(['type', 'id', 'text', 'cwd'])
+const OBSERVE_FIELDS = new Set(['type', 'id', 'text', 'origin'])
 
 /** `message` as a request, or undefined when it is not one. */
 export function asRequest(message: unknown): Request | undefined {
@@ -114,7 +138,7 @@ export function asRequest(message: unknown): Request | undefined {
 		case 'ask':
 			return typeof m.id === 'string' &&
 				typeof m.text === 'string' &&
-				typeof m.cwd === 'string' &&
+				isOrigin(m.origin) &&
 				optional('context', 'string') &&
 				optional('steer', 'boolean') &&
 				optional('stream', 'boolean')
@@ -128,7 +152,7 @@ export function asRequest(message: unknown): Request | undefined {
 				typeof m.text === 'string' &&
 				m.text.trim() !== '' &&
 				m.text.length <= OBSERVATION_LIMIT &&
-				isVolumePath(m.cwd)
+				isOrigin(m.origin)
 				? (m as Request)
 				: undefined
 		case 'quick':

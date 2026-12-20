@@ -182,10 +182,14 @@ describe('the shell journal', () => {
 		const ghost = await start(home)
 		answering()
 		const before = faux.state.callCount
-		await ghost.ask('In ken.', { id: '1', cwd: '/ken', context: 'Workspace: ken' })
+		await ghost.ask('In ken.', {
+			id: '1',
+			origin: { cwd: '/ken' },
+			context: 'Workspace: ken'
+		})
 		await ghost.ask('In justfiles.', {
 			id: '2',
-			cwd: '/justfiles',
+			origin: { cwd: '/justfiles' },
 			context: 'Workspace: justfiles'
 		})
 		expect(faux.state.callCount - before).toBe(2)

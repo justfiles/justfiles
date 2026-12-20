@@ -54,6 +54,10 @@ The CLI defaults to the current directory. A KB can be a configured name,
 a directory, or `-` for none. A workspace default overrides the optional
 global `kb` setting. Use absolute or home-relative paths in settings.
 Unreachable directories fail selection. Detach an offline KB with `--kb -`.
+An ask or observation also carries `--from NAME`, a short label such as
+`Emacs`, and `--file PATH`, the file in the workspace it is about. The
+model reads them above the input with the workspace and directory, as
+`[Emacs · ~/dev/justfiles · packages/ghost/ghost.ts]`.
 
 Add the [Emacs directory](../shell/emacs) to `load-path` and load `ghost`.
 Keep the Emacs modules, CLI and daemon on the same version. Emacs uses
@@ -292,7 +296,9 @@ A custom tool with the same name replaces a built-in.
    environment against that origin, including after queueing, retry or
    recovery. Never mutate a shared working directory to switch turns.
    A steer cannot rebind a running turn. Refuse an incompatible steer
-   and let the user send a follow-up. If a required location disappears,
+   and let the user send a follow-up. A steer still queued when a
+   follow-up from elsewhere arrives becomes a follow-up itself, so the
+   two never share a turn. If a required location disappears,
    report it and never substitute the current buffer's directory.
 4. Keep one Emacs watch and transcript as locations change. Show the
    agent and current location. Open a source link relative to the entry

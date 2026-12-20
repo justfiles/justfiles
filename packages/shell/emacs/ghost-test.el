@@ -1122,9 +1122,34 @@
                           (insert-file-contents (expand-file-name "ask.args" dir))
                           (split-string (buffer-string) "\n" t))
                         (list (directory-file-name (file-truename dir))
-			      "ask" "--json" "--reply-only"
+			      "ask" "--json" "--reply-only" "--from=Emacs"
                               "--context=From Emacs: the buffer x, line 1"
                               "--" "-not an option"))))
+      (delete-directory dir t))))
+
+(ert-deftest ghost-test-names-the-file-an-ask-is-from ()
+  (let* ((dir (file-name-as-directory (make-temp-file "ghost-bin" t)))
+         (ghost-program (ghost-test--program dir))
+         (ghost-root dir)
+         (file (expand-file-name "a.c" dir))
+         (outside (make-temp-file "ghost-outside" nil ".c")))
+    (unwind-protect
+        (ghost-test--with-transcript
+         (write-region "int a;\n" nil file)
+         (with-current-buffer (find-file-noselect file)
+           (unwind-protect
+               (let ((source (ghost--source-file)))
+                 (should (equal source (file-truename file)))
+                 (ghost--ask "hi" dir #'ignore nil source)
+                 (while (> ghost--asks 0) (accept-process-output nil 0.05))
+                 (should (member (concat "--file=" (file-truename file))
+                                 (split-string (ghost-test--args dir "ask") "\n"))))
+             (kill-buffer)))
+         ;; Outside the workspace, or no file at all: the directory says where.
+         (with-current-buffer (find-file-noselect outside)
+           (unwind-protect (should-not (ghost--source-file)) (kill-buffer)))
+         (with-temp-buffer (should-not (ghost--source-file))))
+      (delete-file outside)
       (delete-directory dir t))))
 
 (defun ghost-test--args (dir command)
@@ -1183,7 +1208,7 @@
              (ghost-test-explain t)
              (while (> ghost--asks 0) (accept-process-output nil 0.05))
              (should (equal (ghost-test--args dir "ask")
-			    (concat "ask\n--json\n--reply-only\n--context=From Emacs: the buffer "
+			    (concat "ask\n--json\n--reply-only\n--from=Emacs\n--context=From Emacs: the buffer "
                                     (buffer-name) ", line 1\n--\nExplain it.\n\nan"))))))
       (fmakunbound 'ghost-test-explain)
       (when (get-buffer "*ghost quick*") (kill-buffer "*ghost quick*"))

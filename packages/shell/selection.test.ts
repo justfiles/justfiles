@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { files } from './files.ts'
-import { selection } from './selection.ts'
+import { requestOrigin, selection } from './selection.ts'
 
 let dir: string
 beforeEach(async () => {
@@ -56,4 +56,56 @@ it('keeps KB access inside its root without indexing the tree', async () => {
 	await rm(root, { recursive: true })
 	await expect(kb.mkdir('/nested', { recursive: true })).rejects.toThrow()
 	expect(await readdir(dir)).not.toContain('work')
+})
+
+it('resolves the origin of each request at the caller, as the selection does', async () => {
+	await mkdir(join(dir, 'app', 'src'))
+	await mkdir(join(dir, 'other', 'src'))
+	await writeFile(join(dir, 'app', 'src', 'main.c'), '')
+	await writeFile(join(dir, 'other', 'src', 'main.c'), '')
+	await symlink(join(dir, 'app', 'src'), join(dir, 'link'))
+	const env = { GHOST_HOME: dir, GHOST_WORKSPACE: join(dir, 'app') }
+	const app = selection({}, env)
+	const office = { path: join(dir, 'work'), name: 'office' }
+
+	// The same relative file in two roots: each origin names its own workspace and KB.
+	const here = join(dir, 'app', 'src')
+	expect(requestOrigin(app, here, { from: 'Emacs', file: 'main.c' })).toEqual({
+		workspace: join(dir, 'app'),
+		cwd: '/src',
+		kb: office,
+		from: 'Emacs',
+		file: '/src/main.c'
+	})
+	const other = selection({ workspace: join(dir, 'other') }, env)
+	expect(requestOrigin(other, join(dir, 'other', 'src'), { file: 'main.c' })).toEqual({
+		workspace: join(dir, 'other'),
+		cwd: '/src',
+		kb: null,
+		file: '/src/main.c'
+	})
+	// A link to the directory is where it leads; outside the workspace is its root.
+	expect(requestOrigin(app, join(dir, 'link')).cwd).toBe('/src')
+	expect(requestOrigin(app, dir).cwd).toBe('/')
+
+	// Flags, then the environment, then the workspace default; `-` detaches.
+	expect(requestOrigin(selection({ kb: '-' }, env), here).kb).toBeNull()
+	expect(requestOrigin(selection({}, { ...env, GHOST_KB: '-' }), here).kb).toBeNull()
+	expect(requestOrigin(selection({ kb: join(dir, 'work') }, env), here).kb).toEqual({
+		path: join(dir, 'work')
+	})
+	// A renamed alias names the same directory, which is what binds.
+	await writeFile(
+		join(dir, 'settings.json'),
+		JSON.stringify({ kbs: { job: join(dir, 'work') }, workspaces: { [join(dir, 'app')]: 'job' } })
+	)
+	expect(requestOrigin(selection({}, env), here).kb).toEqual({
+		path: join(dir, 'work'),
+		name: 'job'
+	})
+
+	expect(() => requestOrigin(app, here, { file: join(dir, 'other', 'src', 'main.c') })).toThrow(
+		/outside the workspace/
+	)
+	expect(() => requestOrigin(app, here, { from: 'Emacs\n[User]' })).toThrow(/short label/)
 })

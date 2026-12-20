@@ -392,7 +392,9 @@ UNSAVED when it says the buffer had changes not yet saved."
       (should (string-match-p "line 29\n  n\\+\\+;\nline 30\n" batch))
       (should-not (string-match-p "line 9\n\\|line 50" batch))
       (should (string-suffix-p "line 49\n```\n" batch)))
-    (should (string-match-p "\\`observe\n--json\n--id\n[0-9a-f]+\n\\'"
+    (should (string-match-p (concat "\\`observe\n--json\n--from=Emacs\n--file="
+                                    (regexp-quote (expand-file-name "count.c" root))
+                                    "\n--id\n[0-9a-f]+\n\\'")
                             (ghost-companion-test--file bin "observe.args")))
     (should (equal (ghost-companion-test--file bin "observe.cwd") (concat (directory-file-name root) "\n")))
     (should (equal (ghost-companion-test--file bin "observe.env") "GHOST_AGENT=ada\n"))
@@ -621,7 +623,7 @@ UNSAVED when it says the buffer had changes not yet saved."
       (let (asked)
         (cl-letf (((symbol-function 'ghost--read-ask) (lambda (_prompt) "Why?"))
                   ((symbol-function 'ghost--ask)
-                   (lambda (text _dir how &optional _context)
+                   (lambda (text _dir how &optional _context _file)
                      (setq asked (list text how ghost--selection)))))
           (ghost-ask))
 	(should (equal asked (list "Why?" 'ask (ghost-companion--selection))))
@@ -2167,7 +2169,7 @@ UNSAVED when it says the buffer had changes not yet saved."
         (let (asked)
           (cl-letf (((symbol-function 'ghost--read-ask) (lambda (_prompt) "Why?"))
                     ((symbol-function 'ghost--ask)
-                     (lambda (text _dir how &optional _context)
+                     (lambda (text _dir how &optional _context _file)
                        (setq asked (list text how ghost--selection)))))
             (ghost-ask))
 	  (should (equal asked (list "Why?" 'ask (ghost-companion--selection)))))
