@@ -7,10 +7,11 @@ uses the [activity log](#the-activity-log) for changes to files, followed
 texts, [builds](#builds) and [looks](#looks). The
 [terminal glue](#optional-terminal-source) lives outside Justfiles.
 
-**Design target.** Today a change of workspace or KB selects a different
-conversation and dismisses the companion. [One conversation per agent on
-a shell](DESIGN.md#conversation-state) changes that behavior. The rules
-below describe the target, including [what a summon covers](#what-the-user-controls).
+**Across Emacs.** With [one conversation per agent on a
+shell](DESIGN.md#conversation-state), a change of workspace or KB keeps
+the conversation and the summon. Each activity carries the workspace and
+KB of its source, as [what a summon covers](#what-the-user-controls)
+describes; the trial of the whole flow is still to come.
 
 Enable the companion once. It follows the work you do in Emacs across
 repositories, worktrees and loose files. Switching buffers alone sends
