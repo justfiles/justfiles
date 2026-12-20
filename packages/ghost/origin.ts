@@ -10,10 +10,14 @@ import type { Origin } from './types.ts'
 /** What an ask's or observation's entry holds of where it came from, and whether it steered. */
 type Placed = { origin?: Origin; cwd?: string; steer?: true } | undefined
 
-/** The origin in an input's entry data; one from before origins holds only its cwd. */
+/**
+ * The origin in an input's entry data; one from before origins holds only its cwd. A copy, so
+ * it outlives the commit it was read in, also from a queued input's document.
+ */
 export function originOf(data: unknown): Origin | undefined {
 	const placed = data as Placed
-	return placed?.origin ?? (placed?.cwd === undefined ? undefined : { cwd: placed.cwd })
+	const origin = placed?.origin ?? (placed?.cwd === undefined ? undefined : { cwd: placed.cwd })
+	return origin && JSON.parse(JSON.stringify(origin))
 }
 
 /** A normalized absolute path: `/`, or `/a/b` with no empty, `.` or `..` part. */

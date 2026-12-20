@@ -63,7 +63,7 @@ restriction into the next ask. Preserve ordinary asks and tool use.
 ## `ghost observe`
 
 ```sh
-ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] [--id ID] < batch
+ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--from NAME] [--file PATH] [--json] [--id ID] < batch
 ```
 
 - **Input.** One batch of activity as UTF-8 on stdin, at most 65,536
@@ -71,9 +71,12 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] [--id ID
   one, bytes that are not UTF-8, extra arguments or a terminal on stdin
   exit 2 without contacting the daemon.
 - **Binding.** The selection is resolved as for `ghost ask`. The request
-  carries its original workspace, KB selection, working directory as a
-  Volume path and a fresh request ID. A retry after the daemon goes away
-  reuses the ID and origin, so an accepted batch is
+  carries its origin, resolved once: the workspace's real root, the
+  working directory as a Volume path, the KB's real directory or none,
+  and with `--from` and `--file` a short label and the file it is about.
+  The model reads them in one line under the observation's first, as
+  `[Build · ~/c/ken · src/]`. A fresh request ID goes with it. A retry
+  after the daemon goes away reuses the ID and origin, so an accepted batch is
   observed once, also across a restart and a move to a fresh store; a
   retry never reports `busy` for its own batch. Of the batches before
   the latest move to a fresh store, the ghost remembers the newest 50, as
@@ -93,10 +96,11 @@ ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] observe [--json] [--id ID
   `{"type":"observed","id":…,"status":"remark","text":…}`, `"silent"`,
   `"busy"`, `"failed"` with `failure: {kind, message}`, or
   `{"type":"error","message":…}`, also for a refused batch and an
-  unreachable daemon. The request's `cwd` must be a normalized Volume
-  path within its recorded workspace. Validate the origin alongside
-  `type`, `id`, `text` and `cwd`. Reject options belonging to ask or quick
-  and reject incompatible clients before admission.
+  unreachable daemon. The origin's paths must be normalized, its `cwd`
+  and `file` Volume paths within its workspace. Validate the origin
+  alongside `type`, `id` and `text`. Reject options belonging to ask or
+  quick, a retry from another origin and incompatible clients before
+  admission.
 - **Watchers.** Every `ghost watch` gets a remark as one ordinary assistant
   entry and nothing else of the observation. While it runs, status has
   `busy: true` for scheduling and `observing: true`, so a client draws no

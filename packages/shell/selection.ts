@@ -10,7 +10,8 @@ import { readSettings } from './settings.ts'
 type Options = { agent?: string; workspace?: string; kb?: string }
 const hash = (...parts: (string | undefined)[]) =>
 	createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)
-const expand = (path: string) => resolve(path.replace(/^~(?=\/|$)/, homedir()))
+const tilde = (path: string) => path.replace(/^~(?=\/|$)/, homedir())
+const expand = (path: string) => resolve(tilde(path))
 function canonical(path: string): string {
 	return existsSync(path) ? realpathSync(path) : join(canonical(dirname(path)), basename(path))
 }
@@ -61,7 +62,7 @@ export function requestOrigin(
 	here: string,
 	{ from, file }: { from?: string; file?: string } = {}
 ): Origin {
-	const path = file === undefined ? undefined : canonical(resolve(here, expand(file)))
+	const path = file === undefined ? undefined : canonical(resolve(here, tilde(file)))
 	const inside = path === undefined ? undefined : volumeCwd(path, root)
 	if (inside === '/' && path !== root) throw new Error(`${file} is outside the workspace ${root}`)
 	const origin: Origin = {
