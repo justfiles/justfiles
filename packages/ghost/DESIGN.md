@@ -11,8 +11,10 @@ database by home, agent, workspace and KB. It also partitions notes by
 workspace and KB. A home given without a task already writes the shell
 journal below; the shell keeps passing one until the shared daemon lands.
 Transcripts already follow the layout below, a file per session in the
-shell's directory; the transcript tool reads those and the older
-task-scoped day files. The sections below describe the change to make.
+shell's directory. Recall already reads the shell journal across shells,
+with each task's older notes in place, and the transcript tool searches
+every session file and task-scoped day file, citing a passage by its file
+and entry numbers. The sections below describe the change to make.
 Enable [companion mode](COMPANION.md#what-the-user-controls)
 once to follow activity across Emacs. A workspace change needs no
 second summon and causes no inference on its own.

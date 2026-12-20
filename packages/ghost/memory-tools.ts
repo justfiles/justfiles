@@ -1,7 +1,7 @@
 import { bounded, fits, limits } from './budget.ts'
 import { compactMemory, MAX_DAYS } from './consolidation.ts'
 import { names, readText } from './files.ts'
-import { journalEntry, noteId, sourceId, sources } from './journal.ts'
+import { journalEntry, noteId, searchNotes, sourceId, sources } from './journal.ts'
 import type { Layout } from './paths.ts'
 import { DEFAULT_TIMEZONE, dayBefore, dayInTz } from './timezone.ts'
 import type { GhostDeps, Tool } from './types.ts'
@@ -83,21 +83,29 @@ export function memoryTools(
 			}
 		)
 
-	register<{ scope: string; path?: string }>(
+	register<{ scope: string; path?: string; query?: string }>(
 		'recall',
 		paths.journal
-			? 'Read a skill by its catalogue path, list or read your journal (/<shell>/YYYY-MM-DD.md), or browse the KB. Omit path to list the root.'
-			: 'Read a skill by its catalogue path, list or read this task’s daily notes, or browse the KB. Omit path to list the root.',
+			? 'Read a skill by its catalogue path, list or read your journal across shells (/<shell>/YYYY-MM-DD.md, with older task notes of that day after it), or browse the KB. Omit path to list the root. With scope daily, query finds the journal lines holding every word.'
+			: 'Read a skill by its catalogue path, list or read this task’s daily notes, or browse the KB. Omit path to list the root. With scope daily, query finds the note lines holding every word.',
 		schema(
-			{ scope: { type: 'string', enum: ['skill', 'daily', ...(kb ? ['kb'] : [])] }, path: string },
+			{
+				scope: { type: 'string', enum: ['skill', 'daily', ...(kb ? ['kb'] : [])] },
+				path: string,
+				query: string
+			},
 			'scope'
 		),
-		async ({ scope, path = '/' }) => {
+		async ({ scope, path = '/', query }) => {
 			const file = absolute(path)
 			if (scope === 'kb' && !kb) throw new Error('No KB attached')
 			if (scope === 'skill' && !paths.skills.some((dir) => file.startsWith(`${dir}/`)))
 				throw new Error('Use a listed skill path')
 			if (!['skill', 'daily', 'kb'].includes(scope)) throw new Error('Unknown scope')
+			if (query !== undefined) {
+				if (scope !== 'daily') throw new Error('query searches daily notes only')
+				return bounded(await searchNotes(home, paths, query, 30), 4000, scope).text
+			}
 			if (scope === 'daily' && paths.journal)
 				return bounded(await journalEntry(home, paths, file), 4000, scope).text
 			const target = scope === 'kb' && kb ? kb : home

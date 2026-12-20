@@ -146,7 +146,7 @@ describe('transcript mirror, shell record and transcript tool', () => {
 		faux.setResponses([
 			...calls(
 				['transcript', { action: 'search', query: 'fern' }],
-				['transcript', { action: 'show', shell: 'laptop', date: '2026-10-18' }]
+				['transcript', { action: 'show', file: 'transcripts/laptop/2026-10-18.jsonl' }]
 			),
 			fauxAssistantMessage('done')
 		])
@@ -155,13 +155,19 @@ describe('transcript mirror, shell record and transcript tool', () => {
 		await ghost.ask('What about the fern?', { id: '1' })
 
 		const [search, show] = toolResults(ghost)
-		expect(search?.text).toBe('Times in UTC.\nlaptop 2026-10-18 #1 10:00 user: Repot the fern?')
+		expect(search?.text).toBe(
+			[
+				'Times in UTC.',
+				'transcripts/laptop/2026-10-18.jsonl (shell laptop):',
+				'#1 2026-10-18 10:00 user: Repot the fern?'
+			].join('\n')
+		)
 		expect(show?.text).toBe(
 			[
-				'Shell laptop, 2026-10-18, times in UTC.',
-				'#1 10:00 user: Repot the fern?',
-				`#2 10:00 → read {"path":"/docs/${'a'.repeat(105)}…`,
-				'#3 10:00 assistant: Yes.'
+				'transcripts/laptop/2026-10-18.jsonl, shell laptop, entries 1-3 of 3, times in UTC.',
+				'#1 2026-10-18 10:00 user: Repot the fern?',
+				`#2 2026-10-18 10:00 → read {"path":"/docs/${'a'.repeat(105)}…`,
+				'#3 2026-10-18 10:00 assistant: Yes.'
 			].join('\n')
 		)
 		expect(show?.text).not.toContain('hunter2')
@@ -304,7 +310,7 @@ describe('transcript mirror, shell record and transcript tool', () => {
 		faux.setResponses([
 			...calls(
 				['transcript', { action: 'search', query: 'FERN repot' }],
-				['transcript', { action: 'show', shell: 'laptop', date: '2026-10-20', range: '2' }]
+				['transcript', { action: 'show', file: 'transcripts/laptop/2026-10-20.jsonl', range: '2' }]
 			),
 			(context) => {
 				found = JSON.stringify(context.messages)
@@ -323,10 +329,17 @@ describe('transcript mirror, shell record and transcript tool', () => {
 		expect(settled).toMatchObject({ text: 'You were repotting the fern on the laptop.' })
 		const [search, show] = toolResults(second)
 		expect(search?.text).toBe(
-			'Times in Pacific/Auckland.\nlaptop 2026-10-20 #1 01:00 user: How do I repot the fern?'
+			[
+				'Times in Pacific/Auckland.',
+				'transcripts/laptop/2026-10-20.jsonl (shell laptop):',
+				'#1 2026-10-20 01:00 user: How do I repot the fern?'
+			].join('\n')
 		)
 		expect(show?.text).toBe(
-			'Shell laptop, 2026-10-20, times in Pacific/Auckland.\n#2 01:00 assistant: Pot it in peat-free compost.'
+			[
+				'transcripts/laptop/2026-10-20.jsonl, shell laptop, entries 2-2 of 2, times in Pacific/Auckland.',
+				'#2 2026-10-20 01:00 assistant: Pot it in peat-free compost.'
+			].join('\n')
 		)
 		expect(found).toContain('Pot it in peat-free compost.')
 	})
@@ -474,7 +487,13 @@ describe('transcript mirror, shell record and transcript tool', () => {
 				{ signal, cwd: '/', origin: { cwd: '/' } }
 			)
 
-			expect(found.text).toBe('Times in UTC.\nlaptop 2026-12-20T235900 #2 00:01 user: Early fern.')
+			expect(found.text).toBe(
+				[
+					'Times in UTC.',
+					'shells/laptop/2026-12-20T235900.jsonl (shell laptop):',
+					'#2 2026-12-21 00:01 user: Early fern.'
+				].join('\n')
+			)
 		})
 
 		it("finds and shows another shell's session", async () => {
@@ -487,7 +506,7 @@ describe('transcript mirror, shell record and transcript tool', () => {
 			faux.setResponses([
 				...calls(
 					['transcript', { action: 'search', query: 'fern' }],
-					['transcript', { action: 'show', shell: 'laptop', date: '2026-10-19T120000' }]
+					['transcript', { action: 'show', file: 'shells/laptop/2026-10-19T120000.jsonl' }]
 				),
 				fauxAssistantMessage('done')
 			])
@@ -496,13 +515,17 @@ describe('transcript mirror, shell record and transcript tool', () => {
 
 			const [search, show] = toolResults(desk)
 			expect(search?.text).toBe(
-				'Times in UTC.\nlaptop 2026-10-19T120000 #1 12:00 user: How do I repot the fern?'
+				[
+					'Times in UTC.',
+					'shells/laptop/2026-10-19T120000.jsonl (shell laptop):',
+					'#1 2026-10-19 12:00 user: How do I repot the fern?'
+				].join('\n')
 			)
 			expect(show?.text).toBe(
 				[
-					'Shell laptop, 2026-10-19T120000, times in UTC.',
-					'#1 12:00 user: How do I repot the fern?',
-					'#2 12:00 assistant: Pot it in peat-free compost.'
+					'shells/laptop/2026-10-19T120000.jsonl, shell laptop, entries 1-2 of 2, times in UTC.',
+					'#1 2026-10-19 12:00 user: How do I repot the fern?',
+					'#2 2026-10-19 12:00 assistant: Pot it in peat-free compost.'
 				].join('\n')
 			)
 		})

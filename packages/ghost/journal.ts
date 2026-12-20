@@ -107,25 +107,100 @@ export function sourceId(paths: Layout, path: string): string {
 	return path.startsWith(`${paths.dir}/`) ? path.slice(paths.dir.length + 1) : path
 }
 
+/** A day of notes as `recall` reads it: where it shows it, its day, and the file on the Volume. */
+interface DayFile {
+	shell: string
+	day: string
+	path: string
+	/** The task-scoped notes this day was read from in place, as a receipt names them. */
+	legacy?: string
+}
+
+/**
+ * Every day of notes `recall` reads: in a journal each shell's days and, in place, every task's
+ * daily files, under the shell that wrote them; otherwise this task's daily files.
+ */
+async function dayFiles(volume: Volume, paths: Layout): Promise<DayFile[]> {
+	const found: DayFile[] = []
+	if (paths.journal)
+		for (const shell of await shells(volume, paths))
+			for (const name of await names(volume, `${paths.shellsDir}/${shell}`))
+				if (JOURNAL_DAY.test(name))
+					found.push({ shell, day: name.slice(0, 10), path: `${paths.shellsDir}/${shell}/${name}` })
+	const dirs = paths.legacyDaily
+		? (await names(volume, paths.legacyDaily)).map((task) => `${paths.legacyDaily}/${task}`)
+		: [paths.dailyDir]
+	for (const dir of dirs)
+		for (const name of await names(volume, dir)) {
+			const match = name.match(/^(\d{4}-\d{2}-\d{2})\.(.+)\.md$/)
+			if (!match) continue
+			const path = `${dir}/${name}`
+			found.push({
+				shell: match[2] as string,
+				day: match[1] as string,
+				path,
+				...(paths.journal ? { legacy: sourceId(paths, path) } : {})
+			})
+		}
+	return found
+}
+
 /**
  * The journal as `recall` shows it: the shells at `/`, a shell's days at `/<shell>`, and a
- * day's notes at `/<shell>/YYYY-MM-DD.md`. Shell records, transcripts and receipts stay out.
+ * day's notes at `/<shell>/YYYY-MM-DD.md`, with each task's notes of that day after its own.
+ * Shell records, transcripts and receipts stay out.
  */
 export async function journalEntry(volume: Volume, paths: Layout, path: string): Promise<string> {
 	const [shell, day, ...rest] = path.split('/').filter(Boolean)
-	if (shell === undefined) return (await shells(volume, paths)).join('\n')
-	if (rest.length === 0 && !shell.endsWith('.json')) {
-		if (day === undefined) {
-			const days = (await names(volume, `${paths.shellsDir}/${shell}`)).filter((name) =>
-				JOURNAL_DAY.test(name)
-			)
-			if (days.length > 0) return days.join('\n')
-		} else if (JOURNAL_DAY.test(day)) {
-			const text = await readText(volume, paths.daily(day.slice(0, -'.md'.length), shell))
-			if (text !== undefined) return text
+	const files = await dayFiles(volume, paths)
+	if (shell === undefined) return [...new Set(files.map((file) => file.shell))].sort().join('\n')
+	const own = files.filter((file) => file.shell === shell)
+	if (rest.length === 0 && own.length > 0) {
+		if (day === undefined)
+			return [...new Set(own.map((file) => `${file.day}.md`))].sort().join('\n')
+		const parts: string[] = []
+		for (const file of own.filter((file) => `${file.day}.md` === day)) {
+			const text = (await readText(volume, file.path)) ?? ''
+			parts.push(file.legacy ? `From the task notes ${file.legacy}:\n${text}` : text)
 		}
+		if (parts.length > 0) return parts.join('\n\n')
 	}
 	throw new Error('No such entry')
+}
+
+/**
+ * The newest `limit` lines of notes holding every word of `query`, any case, oldest first,
+ * each after the path `recall` reads its day at.
+ */
+export async function searchNotes(
+	volume: Volume,
+	paths: Layout,
+	query: string,
+	limit: number
+): Promise<string> {
+	const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+	if (terms.length === 0) throw new Error('Give words to search for')
+	const hits: string[] = []
+	const files = (await dayFiles(volume, paths)).sort(
+		(a, b) => a.day.localeCompare(b.day) || a.path.localeCompare(b.path)
+	)
+	for (const file of files) {
+		const at = paths.journal
+			? `/${file.shell}/${file.day}.md`
+			: file.path.slice(paths.dailyDir.length)
+		const from = file.legacy ? ` (from ${file.legacy})` : ''
+		for (const line of ((await readText(volume, file.path)) ?? '').split('\n')) {
+			const flat = line.replace(/\s+/g, ' ').trim()
+			if (flat && terms.every((term) => flat.toLowerCase().includes(term)))
+				hits.push(`${at}${from}: ${flat.length > 300 ? `${flat.slice(0, 300)}…` : flat}`)
+		}
+	}
+	if (hits.length === 0) return 'No matches.'
+	const older = hits.length - limit
+	return [
+		...(older > 0 ? [`${older} older matches not shown; use more words.`] : []),
+		...hits.slice(-limit)
+	].join('\n')
 }
 
 /** `lines` without a heading that no longer heads anything. */
