@@ -614,6 +614,12 @@ written and the baseline starts again from the text as it is.  An
   "Non-nil when ORIGIN and OTHER are the same workspace and KB."
   (and origin other (equal (ghost-companion--key origin) (ghost-companion--key other))))
 
+(defun ghost-companion--same-root-p (origin other)
+  "Non-nil when ORIGIN and OTHER are of the same workspace, whatever their KB.
+What a source's path leads to tells whether it is still where it was: a
+KB chosen since does not move it."
+  (and origin other (equal (alist-get 'root origin) (alist-get 'root other))))
+
 (defun ghost-companion--origin (place)
   "The origin of activity at PLACE, an absolute file or directory name, or nil.
 A selection whose workspace is the real local project root of PLACE, a
@@ -669,13 +675,14 @@ were; nil when it fails, or names another conversation or root."
        cache))))
 
 (defun ghost-companion--still-p (entries origin)
-  "ENTRIES whose directory is still of ORIGIN; the others changed identity."
+  "ENTRIES whose directory is still of ORIGIN's workspace; the others moved.
+They keep the KB they were written with."
   (let ((cache (make-hash-table :test #'equal)))
     (seq-filter (lambda (entry)
                   (let* ((dir (ghost-log-entry-dir entry))
                          (hit (gethash dir cache 'miss)))
                     (if (eq hit 'miss)
-                        (puthash dir (and (ghost-companion--same-p
+                        (puthash dir (and (ghost-companion--same-root-p
                                            (ghost-companion--origin dir) origin)
                                           t)
                                  cache)
@@ -813,17 +820,18 @@ One file and all the copies together have their bounds."
             (ghost-companion--file-at entry) beg
             (ghost-companion--file-buffer entry) (current-buffer)))))
 
-(defun ghost-companion--followed-p (file entry)
-  "Non-nil while FILE is still of the origin of its ENTRY and of the conversation.
-Not one that now leads elsewhere, as into another project or one nested
-since, nor one whose buffer `ghost-ask' now answers in another
-conversation."
-  (and (ghost-companion--same-p (ghost-companion--origin file)
-                                (ghost-companion--file-origin entry))
-       (let ((buffer (get-file-buffer file)))
-         (or (not buffer)
-             (with-current-buffer buffer
-               (ignore-errors (ghost-companion--here-p)))))))
+(defun ghost-companion--followed (file entry)
+  "The origin of FILE now, while it is still of its ENTRY's workspace, else nil.
+Nil for one that now leads elsewhere, as into another project or one
+nested since, and one whose buffer `ghost-ask' now answers in another
+conversation.  The KB is the one chosen now."
+  (when-let* ((origin (ghost-companion--origin file))
+              ((ghost-companion--same-root-p origin (ghost-companion--file-origin entry)))
+              ((let ((buffer (get-file-buffer file)))
+                 (or (not buffer)
+                     (with-current-buffer buffer
+                       (ignore-errors (ghost-companion--here-p)))))))
+    origin))
 
 (defun ghost-companion--write-changes ()
   "Write `change' entries for edited files and `output' entries for followed texts.
@@ -841,7 +849,8 @@ baseline."
 
 (defun ghost-companion--write-file-changes (session)
   "Write a `change' entry for each followed file of SESSION that changed.
-Each at the origin of the file's baseline."
+Each in the workspace of the file's baseline, with the KB chosen now; a
+file that leads elsewhere now loses its baseline."
   (when-let* ((files (ghost-session-files session)))
     (let (followed)
       (maphash (lambda (file entry)
@@ -851,8 +860,10 @@ Each at the origin of the file's baseline."
       (pcase-dolist (`(,file . ,entry)
                      (sort followed (lambda (a b) (string< (car a) (car b)))))
         (when (eq session ghost-companion--session)
-          (if (not (ghost-companion--followed-p file entry))
-              (remhash file files)
+          (if-let* ((origin (ghost-companion--followed file entry)))
+              (setf (ghost-companion--file-origin entry) origin)
+            (remhash file files))
+          (when (ghost-companion--file-p (gethash file files))
             ;; Closed or written elsewhere, maybe with edits the log showed
             ;; and nobody saved, or written by another program since:
             ;; compare what was saved.
@@ -979,8 +990,8 @@ written and the baseline starts again from what was read."
                                       (ghost-companion--follow-order (cdr b))))))
         (when (eq session ghost-companion--session)
           (let ((dir (ghost-companion--follow-dir item)))
-            (if (not (ghost-companion--same-p (ghost-companion--origin dir)
-                                              (ghost-companion--follow-origin item)))
+            (if (not (ghost-companion--same-root-p (ghost-companion--origin dir)
+                                                   (ghost-companion--follow-origin item)))
                 (remhash key table)
               (pcase (ghost-companion--read-text (ghost-companion--follow-read item))
                 ((guard (not (eq session ghost-companion--session))) nil)
