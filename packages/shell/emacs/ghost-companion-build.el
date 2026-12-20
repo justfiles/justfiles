@@ -6,7 +6,6 @@
 
 (declare-function ghost-companion--selection "ghost-companion")
 (defvar ghost-companion--entry-limit)
-(defvar ghost-companion--summon)
 (declare-function ghost-companion--cut "ghost-companion")
 (declare-function ghost-companion--append "ghost-companion")
 (declare-function ghost-companion--write-changes "ghost-companion")
@@ -76,7 +75,7 @@ build in."
   "Note the build that starts in this buffer: where it runs, and whose it is."
   (with-demoted-errors "ghost: %S"
     (let ((dir (expand-file-name default-directory)))
-      (when-let* (((and ghost-companion--summon (eq major-mode 'compilation-mode)))
+      (when-let* (((eq major-mode 'compilation-mode))
 		  (session ghost-companion--session)
 		  (origin (ghost-companion--origin dir)))
 	(pcase-let ((`(,conversation ,origin . ,from) (ghost-companion--whose origin)))

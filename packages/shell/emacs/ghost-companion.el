@@ -166,10 +166,6 @@ What is over is omitted, and said to be.")
 (defconst ghost-companion--retry-delay 5
   "Seconds before a batch that may or may not have arrived is sent again.")
 
-(defvar ghost-companion--summon nil
-  "Identity of the current summon, nil while dismissed.
-Unchanged across a session reset; replaced on a new summon.")
-
 (cl-defstruct (ghost-session (:copier nil))
   "What the companion collected in one session of the conversation.
 SELECTION is the conversation's, as summoned.  FLOOR is the last
@@ -266,7 +262,6 @@ calling `ghost-companion-log' with a look flag send activity once quiet."
   "Follow activity for the conversation of `ghost--selection', and watch builds.
 The watch runs for as long, hidden or not: it tells of a reset of the
 session when it happens, before a batch of what came before it goes."
-  (setq ghost-companion--summon (list t))
   (ghost-companion--forget t)
   (add-hook 'ghost-selection-change-hook #'ghost-companion--selection-changed)
   (add-hook 'ghost-snapshot-functions #'ghost-companion--snapshot)
@@ -283,8 +278,7 @@ A batch in flight stays with the conversation it was sent to."
   (remove-hook 'ghost-keep-watch-functions #'ghost-companion--summoned-p)
   (remove-hook 'before-change-functions #'ghost-companion--before-change)
   (ghost-companion--stop-builds)
-  (setq ghost-companion--summon nil
-        ghost-companion--process nil)
+  (setq ghost-companion--process nil)
   (ghost-companion--forget nil))
 
 (defun ghost-companion--forget (again &optional keep-log)
@@ -674,7 +668,7 @@ were; nil when it fails, or names another conversation or root."
          (error nil))
        cache))))
 
-(defun ghost-companion--still-p (entries origin)
+(defun ghost-companion--unmoved (entries origin)
   "ENTRIES whose directory is still of ORIGIN's workspace; the others moved.
 They keep the KB they were written with."
   (let ((cache (make-hash-table :test #'equal)))
@@ -715,7 +709,7 @@ them are not missed."
                                           key)))
                             (ghost-session-log session))))
     (when after
-      (list (ghost-companion--still-p after origin)
+      (list (ghost-companion--unmoved after origin)
             (ghost-log-entry-seq (car (last after)))
             (cl-count-if (lambda (seq) (> seq pos))
                          (gethash key (ghost-session-lost session)))))))

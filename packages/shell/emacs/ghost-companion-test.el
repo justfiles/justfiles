@@ -91,7 +91,6 @@ directory.  Its clock is fake: `ghost-companion-test--at' moves it."
           (process-environment (copy-sequence process-environment))
           (ghost-companion-mode nil)
           (ghost-companion--session nil)
-          (ghost-companion--summon nil)
           (ghost-companion--process nil)
           (ghost-companion-quiet-period 3)
           (ghost-companion-look-interval 10)
