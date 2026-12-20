@@ -25,13 +25,14 @@ export const OBSERVE = 'ghost.observe'
 type Content = readonly { type: string; text?: string }[] | string
 
 /**
- * Entries in id order, and whether the entries before the first answer an observation:
- * the context can begin after the observation it is still answering.
+ * Entries in id order, whether the entries before the first answer an observation, and the
+ * workspace of the input they answer: the context can begin after the input it still answers.
  */
 export interface Loaded {
 	records: readonly EntryRecord[]
 	reset?: number
 	observing: boolean
+	place?: string
 }
 
 /**
@@ -66,12 +67,17 @@ export function isRemark(record: EntryRecord) {
  * The workspace of the input the entries from `record` on answer, given `place`, that of those
  * before it: an ask's or observation's origin names it, and other input or a reset none.
  */
-function placeOf(record: EntryRecord, place: string | undefined) {
+export function placeOf(record: EntryRecord, place: string | undefined) {
 	if (record.kind === ASK || record.kind === OBSERVE) {
 		const origin = (record.data as { origin?: { workspace?: unknown } } | undefined)?.origin
 		return typeof origin?.workspace === 'string' ? origin.workspace : undefined
 	}
 	return record.kind === 'pi.user' || record.kind === 'pi.reset' ? undefined : place
+}
+
+interface Seed {
+	observing: boolean
+	place: string | undefined
 }
 
 function placed(entry: TranscriptEntry, place: string | undefined): TranscriptEntry {
@@ -80,11 +86,11 @@ function placed(entry: TranscriptEntry, place: string | undefined): TranscriptEn
 
 /**
  * What people see of `records`, whether the newest answers an observation, and the workspace
- * of the input it answers, unknown for those before the first input in `records`.
+ * of the input it answers, given both for the entries before the first.
  */
-function fold(records: readonly EntryRecord[], observing: boolean) {
+function fold(records: readonly EntryRecord[], seed: Seed) {
 	const entries: TranscriptEntry[] = []
-	let place: string | undefined
+	let { observing, place } = seed
 	for (const record of records) {
 		const next = step(record, observing)
 		observing = next.observing
@@ -104,8 +110,9 @@ export function createTranscript(
 ) {
 	let reset = initial.reset ?? 0
 	let records = [...initial.records]
-	// Whether the entries before the first record answer an observation, and whether the newest does.
-	let seed = initial.observing
+	// Whether the entries before the first record answer an observation, and in which
+	// workspace; and the same of the newest.
+	let seed: Seed = { observing: initial.observing, place: initial.place }
 	let { observing, place } = fold(records, seed)
 	let newest = view.entries.at(-1)?.id ?? view.before ?? 0
 	let live = view.docs['pi.live'] as LiveState | undefined
@@ -146,7 +153,7 @@ export function createTranscript(
 			const loaded = await loadAt(at)
 			reset = loaded.reset ?? 0
 			records = [...loaded.records]
-			seed = loaded.observing
+			seed = { observing: loaded.observing, place: loaded.place }
 			;({ observing, place } = fold(records, seed))
 			newest = at
 			live = next.docs['pi.live'] as LiveState | undefined
@@ -172,10 +179,11 @@ export function createTranscript(
 			if (record.head !== undefined) {
 				const head = record.head
 				// What the entries the new context keeps answer, from those it drops.
-				seed = fold(
+				const { observing: dropped, place: from } = fold(
 					records.filter((r) => r.head === undefined && r.id < head),
 					seed
-				).observing
+				)
+				seed = { observing: dropped, place: from }
 				records = [record, ...records.filter((r) => r.head === undefined && r.id >= head)]
 				status = { ...status, ...lastInput(records) }
 				snapshot = true
