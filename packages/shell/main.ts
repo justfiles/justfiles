@@ -11,14 +11,14 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
 import { openGhost, type ShellRecord } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
-import { deviceBinding } from './binding.ts'
+import { deviceBinding, refuseCredentials } from './binding.ts'
 import { volumeCredentials } from './credentials.ts'
 import { type Login, serve } from './daemon.ts'
 import { files } from './files.ts'
 import { lock } from './lock.ts'
 import { socketPath } from './paths.ts'
 import { createQuick } from './quick.ts'
-import type { Selection } from './selection.ts'
+import type { Conversation } from './selection.ts'
 import { readSettings, volumeRoot } from './settings.ts'
 import { loadCustomTools, withCustomTools } from './tools/custom.ts'
 import { emacsTool } from './tools/emacs.ts'
@@ -28,16 +28,15 @@ import { openTool } from './tools/open.ts'
 // these imports put them in it.
 registerBunOAuthFlows()
 
-/** Run the daemon until it goes idle. Returns at once when another daemon holds the lock. */
-export async function main({
-	base,
-	home,
-	agent,
-	root,
-	kb,
-	task,
-	runtime: dir
-}: Selection): Promise<void> {
+/**
+ * Run the daemon of one home and agent on this shell until it goes idle: one conversation,
+ * whatever workspace and KB each request comes from. Returns at once when another daemon holds
+ * the lock.
+ */
+export async function main({ base, home, agent, runtime: dir }: Conversation): Promise<void> {
+	// The client that started the daemon chose a workspace and KB for its own requests. Each
+	// request carries its own, so neither may reach a process a later turn's tools start.
+	for (const name of ['GHOST_WORKSPACE', 'GHOST_KB', 'GHOST_KB_ID']) delete process.env[name]
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const release = lock(join(dir, 'lock'))
 	if (release === undefined) return
@@ -63,8 +62,8 @@ export async function main({
 			: join(base, 'private')
 		await mkdir(storage, { recursive: true, mode: 0o700 })
 		const privateRoot = await realpath(storage)
-		if ([home, root, kb].some((p) => p && (p === privateRoot || p.startsWith(`${privateRoot}/`))))
-			throw new Error('Cannot use credential storage as a root')
+		const refusal = refuseCredentials(privateRoot, home)
+		if (refusal !== undefined) throw new Error(refusal)
 		const homeFiles = files(home, privateRoot)
 		await homeFiles.mkdir(`/agents/${agent}`, { recursive: true })
 		const models = createModels({
@@ -86,7 +85,8 @@ export async function main({
 		const ghost = await openGhost({
 			// Each turn opens the workspace and KB its input names, and frees them when it ends.
 			bind: deviceBinding(privateRoot),
-			home: { volume: homeFiles, agent, task },
+			// Without a task, notes from every workspace go to this shell's journal.
+			home: { volume: homeFiles, agent },
 			withMemoryLock: exclusive(join(base, 'memory.lock')),
 			userHome: homedir(),
 			state: await openNodeSqliteState(join(dir, 'state.sqlite')),
@@ -118,8 +118,7 @@ export async function main({
 				signal: stop.signal,
 				login,
 				quick: createQuick(models, provider, modelId, effort),
-				// Until each turn binds its own, the selection routes a request to its daemon.
-				binding: { workspace: root, kb }
+				refuse: ({ workspace, kb }) => refuseCredentials(privateRoot, workspace, kb?.path)
 			})
 		} finally {
 			for (const signal of signals) process.off(signal, shutdown)

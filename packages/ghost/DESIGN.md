@@ -6,15 +6,13 @@ while talking. A workspace tells Ghost where to act on this request.
 A knowledge base (KB) tells it where to look up and record established
 facts. Neither selects a conversation.
 
-**Today** the [shell](../shell/selection.ts) still selects a daemon and
-database by home, agent, workspace and KB. It also partitions notes by
-workspace and KB. Each turn already binds its tools to its own origin. A home given without a task already writes the shell
-journal below; the shell keeps passing one until the shared daemon lands.
-Transcripts already follow the layout below, a file per session in the
-shell's directory. Recall already reads the shell journal across shells,
-with each task's older notes in place, and the transcript tool searches
-every session file and task-scoped day file, citing a passage by its file
-and entry numbers. The sections below describe the change to make.
+**Today** the [shell](../shell/selection.ts) selects one daemon and
+database by home and agent. Each request carries its workspace and KB as
+its origin, and each turn binds its tools to that origin. Notes go to the
+shell journal below, and transcripts to a file per session in the shell's
+directory. Recall reads the shell journal across shells, with each task's
+older notes in place, and the transcript tool searches every session file
+and task-scoped day file, citing a passage by its file and entry numbers.
 Enable [companion mode](COMPANION.md#what-the-user-controls)
 once to follow activity across Emacs. A workspace change needs no
 second summon and causes no inference on its own.
@@ -49,9 +47,12 @@ provider default. A quick command can override either setting with
 `ghost-quick-effort`, which in turn overrides the daemon setting.
 
 Run `ghost context` to inspect the resolved selection without starting a daemon.
-Use `ghost --agent ada --workspace ~/src/justfiles --kb work ask "What did we decide?"`
-to choose explicitly. The same options apply to watch, status, abort and other
-commands. Flags override `GHOST_AGENT`, `GHOST_WORKSPACE` and `GHOST_KB`.
+Its `home` and `agent` select the conversation, kept in `runtime`; its
+`origin` is where an ask or observation from here acts. Use
+`ghost --agent ada --workspace ~/src/justfiles --kb work ask "What did we decide?"`
+to choose explicitly. `--agent` and `GHOST_AGENT` choose the conversation
+for every command. `--workspace` and `--kb` only change an ask's or
+observation's origin. Flags override `GHOST_AGENT`, `GHOST_WORKSPACE` and `GHOST_KB`.
 The CLI defaults to the current directory. A KB can be a configured name,
 a directory, or `-` for none. A workspace default overrides the optional
 global `kb` setting. Use absolute or home-relative paths in settings.
@@ -135,6 +136,30 @@ Write new entries only to the shell layout below. A restart or an
 interrupted upgrade must neither duplicate an entry nor make an older file
 unreadable. Explain the broader recall scope before upgrading a home that
 previously relied on workspace separation.
+
+**What becomes visible.** Before the upgrade, an agent recalled only the
+notes and transcripts of the workspace and KB it was asked from. After it,
+the agent's recall and transcript tools read every older task's notes and
+transcripts of that agent and home, from every shell, and the live
+conversation carries what was said in one workspace into the next ask from
+another. Detaching a KB, choosing another workspace or `ghost new` does
+not hide them. Keep histories that must stay apart in separate homes or
+agents before upgrading, or move their files out of the home.
+
+**Upgrade sequence.**
+
+1. Let running asks finish. An older daemon keeps serving its own clients
+   until it goes idle, then exits.
+2. Update the CLI, the daemon and the Emacs modules together. A client
+   without an origin in its asks and observations is refused, never sent
+   to a guessed workspace.
+3. The first command of the new version starts the agent's daemon in a new
+   runtime directory, named by home and agent, with an empty database.
+   That is the fresh session. Every later start, a second upgrade
+   included, resumes it.
+4. The old runtime directories, their databases, queued work and the
+   task-scoped files in the home stay as they were. Nothing reads the old
+   databases. Remove them by hand once nothing older runs.
 
 ## What changes when you switch buffers?
 

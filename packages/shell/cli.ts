@@ -9,11 +9,11 @@ import { withHtml } from './html.ts'
 import { main } from './main.ts'
 import { rulesFile, volumeCwd } from './paths.ts'
 import { OBSERVATION_LIMIT, type Origin, type Reply, THINKING_LEVELS } from './protocol.ts'
-import { requestOrigin, selection } from './selection.ts'
+import { conversation, requestOrigin, selection } from './selection.ts'
 
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
-  ghost context
+  ghost context [--from NAME] [--file PATH]
   ghost ask "<text>" [--from NAME] [--file PATH] [--context <text>] [--steer] [--json] [--reply-only]
   ghost observe [--from NAME] [--file PATH] [--json] [--id ID] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
@@ -56,15 +56,16 @@ async function run(argv: string[]): Promise<number> {
 		allowPositionals: true,
 		options: OPTIONS
 	})
+	// The daemon serves every workspace and KB; a stale default of either must not stop it.
+	if (command === 'serve') {
+		await main(conversation(values))
+		return 0
+	}
 	const selected = selection(values)
 	const { runtime: dir, home, agent, root } = selected
-	// Keep serve on the same selection when the client supplied flags.
+	// Keep serve on the same conversation when the client supplied flags.
 	process.env.GHOST_HOME = home
 	process.env.GHOST_AGENT = agent
-	process.env.GHOST_WORKSPACE = root
-	process.env.GHOST_KB = selected.kb ?? '-'
-	if (selected.kbName) process.env.GHOST_KB_ID = selected.kbName
-	else delete process.env.GHOST_KB_ID
 	// With --html, each answer also comes as HTML, for a client that draws it.
 	const print = (reply: Reply) => json(values.html ? withHtml(reply) : reply)
 	switch (command) {
@@ -252,15 +253,16 @@ async function run(argv: string[]): Promise<number> {
 			})
 			return 0
 		case 'context':
-			console.log(JSON.stringify(selected))
+			// `home` and `agent` select the conversation, in `runtime`; `origin` is where a request
+			// from here acts, as an ask or observation carries it.
+			console.log(
+				JSON.stringify({ ...selected, origin: requestOrigin(selected, process.cwd(), values) })
+			)
 			return 0
 		case 'name': {
 			console.log(await agentName(files(home), agent))
 			return 0
 		}
-		case 'serve':
-			await main(selected)
-			return 0
 	}
 	console.error(USAGE)
 	return 2

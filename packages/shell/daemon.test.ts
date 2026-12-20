@@ -14,11 +14,11 @@ import { openGhost } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connect, exchange, Lost } from './client.ts'
-import { idle, misplaced, serve } from './daemon.ts'
+import { idle, serve } from './daemon.ts'
 import { socketPath } from './paths.ts'
 import type { Origin, Reply, Request } from './protocol.ts'
 
-/** An origin in the workspace these daemons serve, from `cwd`. */
+/** An origin in the workspace `/w`, from `cwd`. */
 const at = (cwd: string): Origin => ({ workspace: '/w', cwd, kb: null })
 
 describe('idle', () => {
@@ -337,44 +337,44 @@ describe('serve', () => {
 		await served
 	})
 
-	it('refuses an ask or observation from a workspace or KB it does not serve, unadmitted', async () => {
+	it('refuses an ask or observation from an origin it may not serve, unadmitted, and admits any other', async () => {
 		faux.setResponses([fauxAssistantMessage('Paris')])
 		const stop = new AbortController()
 		const served = serve(await ghost(), socketPath(dir), {
 			signal: stop.signal,
-			binding: { workspace: '/w', kb: '/kb' }
+			refuse: ({ workspace, kb }) =>
+				[workspace, kb?.path].includes('/private') ? 'not the credentials' : undefined
 		})
-		const kb = { path: '/kb', name: 'work' }
 
-		const elsewhere: Request = {
+		const refused: Request = {
 			type: 'ask',
 			id: 'q',
 			text: 'Capital?',
-			origin: { ...at('/'), workspace: '/other', kb }
+			origin: { ...at('/'), workspace: '/private' }
 		}
-		expect(await one(dir, elsewhere, 'settled')).toEqual({
+		expect(await one(dir, refused, 'settled')).toEqual({
 			type: 'error',
-			message: 'this ghost serves /w with the KB /kb, not /other with the KB /kb'
+			message: 'not the credentials'
 		})
-		const detached: Request = { type: 'observe', id: 'o', text: 'saved', origin: at('/') }
-		expect(await one(dir, detached, 'observed')).toMatchObject({
+		const viaKb: Request = {
+			type: 'observe',
+			id: 'o',
+			text: 'saved',
+			origin: { ...at('/'), kb: { path: '/private' } }
+		}
+		expect(await one(dir, viaKb, 'observed')).toEqual({
 			type: 'error',
-			message: expect.stringContaining('not /w with no KB')
+			message: 'not the credentials'
 		})
 		expect(faux.state.callCount).toBe(0)
-		// The same id from where it serves is a new request, admitted.
-		const ask: Request = { ...elsewhere, origin: { ...at('/src'), kb } }
+		// The same id from another workspace and KB is a new request, admitted to the one conversation.
+		const ask: Request = {
+			...refused,
+			origin: { ...at('/src'), workspace: '/other', kb: { path: '/kb', name: 'work' } }
+		}
 		expect(await one(dir, ask, 'settled')).toMatchObject({ status: 'done', text: 'Paris' })
 		stop.abort()
 		await served
-	})
-
-	it('serves the KB by its directory, whatever its alias', () => {
-		const binding = { workspace: '/w', kb: '/kb' }
-		expect(misplaced({ ...at('/'), kb: { path: '/kb', name: 'job' } }, binding)).toBeUndefined()
-		expect(misplaced({ ...at('/'), kb: { path: '/kb' } }, binding)).toBeUndefined()
-		expect(misplaced(at('/'), { workspace: '/w' })).toBeUndefined()
-		expect(misplaced({ ...at('/'), kb: { path: '/kb2' } }, binding)).toBeDefined()
 	})
 
 	it('turns an observation away while an ask is answered, and refuses a malformed one', async () => {

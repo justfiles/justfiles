@@ -107,7 +107,7 @@ export interface GhostSettings {
 	/** Names the day of the daily notes and the time in the prompt. Default `UTC`. */
 	timeZone?: string
 	/**
-	 * Consolidation of this task's daily notes into agent memory, once a day in `timeZone` after
+	 * Consolidation of the agent's notes into its memory, once a day in `timeZone` after
 	 * an ask; on unless `false`. One shell per Volume has it on.
 	 */
 	consolidate?: boolean

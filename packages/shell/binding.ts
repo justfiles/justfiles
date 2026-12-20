@@ -8,6 +8,19 @@ import { volumeCwd } from './paths.ts'
 import { deviceShell } from './tools/bash.ts'
 
 /**
+ * The refusal of `roots` when one of them is the credential storage in `privateRoot` or inside
+ * it, else undefined. Every tool of a request, Emacs and custom ones too, acts from its roots.
+ */
+export function refuseCredentials(
+	privateRoot: string,
+	...roots: (string | undefined)[]
+): string | undefined {
+	for (const root of roots)
+		if (root && (root === privateRoot || root.startsWith(`${privateRoot}/`)))
+			return 'Cannot use credential storage as a root'
+}
+
+/**
  * Opens a turn's workspace and KB on this device, from the paths its origin names: the
  * workspace's index and, on macOS, its Bash, both freed again when the turn ends. Each turn has
  * its own; nothing in the process changes. Credentials in `privateRoot` stay out of reach.
@@ -21,9 +34,8 @@ export function deviceBinding(privateRoot: string): NonNullable<GhostDeps['bind'
 			const real = await realpath(root).catch(() => undefined)
 			if (real !== root || !(await stat(root)).isDirectory())
 				throw new Error(`The workspace ${root} is not there.`)
-			for (const path of [root, kb?.path])
-				if (path && (path === privateRoot || path.startsWith(`${privateRoot}/`)))
-					throw new Error('Cannot use credential storage as a root')
+			const refusal = refuseCredentials(privateRoot, root, kb?.path)
+			if (refusal !== undefined) throw new Error(refusal)
 			const denied = volumeCwd(privateRoot, root)
 			const store = fsStore(root, {
 				mounts: denied === '/private' ? ['private'] : [],
