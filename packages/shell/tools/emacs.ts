@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import type { Origin, Tool } from '@justfiles/ghost'
 import { devicePath } from '../paths.ts'
@@ -55,7 +55,9 @@ export function emacsTool(): Tool<{ expression: string }> {
 export async function inDirectory(expression: string, origin: Origin): Promise<string> {
 	if (origin.workspace === undefined) return expression
 	const dir = devicePath(origin.cwd, origin.workspace)
-	if (!(await stat(dir).catch(() => undefined))?.isDirectory())
+	// Its real path, as the sender resolved it: one moved, or replaced by a link, is not there.
+	const real = await realpath(dir).catch(() => undefined)
+	if (real !== dir || !(await stat(dir)).isDirectory())
 		throw new Error(`The directory ${dir} is not there.`)
 	// A JSON string reads as the same Lisp string; the line break ends a trailing comment.
 	return `(let ((default-directory ${JSON.stringify(`${dir}/`)}))\n${expression}\n)`

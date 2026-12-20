@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -30,6 +30,16 @@ describe('inDirectory', () => {
 	it('refuses a directory that is gone', async () => {
 		await expect(inDirectory('(pwd)', { workspace: root, cwd: '/gone' })).rejects.toThrow(
 			`The directory ${root}/gone is not there.`
+		)
+	})
+
+	it('refuses a directory replaced by a link to another', async () => {
+		await mkdir(join(root, 'docs'))
+		await mkdir(join(root, 'elsewhere'))
+		await rename(join(root, 'docs'), join(root, 'docs-old'))
+		await symlink(join(root, 'elsewhere'), join(root, 'docs'))
+		await expect(inDirectory('(pwd)', { workspace: root, cwd: '/docs' })).rejects.toThrow(
+			`The directory ${root}/docs is not there.`
 		)
 	})
 })
