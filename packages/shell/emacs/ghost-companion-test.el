@@ -1262,6 +1262,30 @@ UNSAVED when it says the buffer had changes not yet saved."
       (should (string-search (format excerpt " (includes changes not yet saved)")
                              (ghost-companion-test--batch 43))))))
 
+(ert-deftest ghost-companion-test-shows-where-an-edit-was-that-is-thrown-away ()
+  (ghost-companion-test--with
+    (let ((ghost-companion--baseline-limit 100)
+          (file (expand-file-name "rows.c" root)))
+      (write-region (mapconcat (lambda (n) (format "row %d\n" n)) (number-sequence 1 60) "")
+                    nil file)
+      ;; Told with a change far into a file too long for a copy, which
+      ;; is then thrown away with the buffer.
+      (with-current-buffer (find-file-noselect file)
+        (forward-line 49)
+        (ghost-companion-test--type 0 "edit ")
+        (ghost-companion-log 'note root "typed")
+        (set-buffer-modified-p nil)
+        (kill-buffer))
+      (ghost-companion-log 'note root "closed")
+      (pcase-let ((`(,typed ,_ ,closed ,_)
+                   (mapcar #'ghost-log-entry-text
+                           (ghost-session-log ghost-companion--session))))
+        (should (string-search "From /rows.c, lines 30-60:" typed))
+        (should (string-search "\nedit row 50\n" typed))
+        ;; The lines as they were saved, where the change was.
+        (should (string-search "From /rows.c, lines 30-60:" closed))
+        (should (string-search "\nrow 50\n" closed))))))
+
 (ert-deftest ghost-companion-test-tells-a-closed-file-only-when-it-is-not-as-the-log-has-it ()
   (ghost-companion-test--with
     (let* ((ghost-companion--baseline-limit 100)

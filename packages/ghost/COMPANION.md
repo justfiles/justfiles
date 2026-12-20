@@ -477,6 +477,11 @@ When it ends, it writes a `command` entry that asks for a look.
 - A build in a mode of its own, as of a package for one language, is no
   build here: log it with `ghost-companion-log`.
 
+A file is followed by its edits in Emacs, and no further. What another
+program writes to one is told when its buffer takes that up, as on a
+revert, or once when the buffer closes: not while the buffer shows the
+older text, nor after it is gone.
+
 ### What it gives up
 
 - **A build tied to the text it found.** The log has one baseline for each

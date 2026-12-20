@@ -173,11 +173,11 @@ It ended without an outcome, so it may or may not have arrived.")
   "A followed file.
 TEXT is its baseline: its text before the first change, then what the
 log last showed of it; nil when there is no room for a copy, and DIGEST
-tells it then, to know an edit taken back.  CHANGED is where it last
-changed since the baseline, or nil.  BUFFER is where it was last seen:
-when that no longer visits it, what the log showed of it may never have
-been saved."
-  text changed buffer digest)
+tells it then, to know an edit taken back.  CHANGED is non-nil when it
+may no longer be as the baseline, and AT is where it last changed, kept
+for an excerpt.  BUFFER is where it was last seen: when that no longer
+visits it, what the log showed of it may never have been saved."
+  text changed at buffer digest)
 
 ;;;###autoload
 (define-minor-mode ghost-companion-mode
@@ -610,7 +610,8 @@ One file and all the copies together have their bounds."
   ;; An error in a change hook empties the hook.
   (ignore-errors
     (when-let* ((entry (ghost-companion--entry)))
-      (setf (ghost-companion--file-changed entry) beg
+      (setf (ghost-companion--file-changed entry) t
+            (ghost-companion--file-at entry) beg
             (ghost-companion--file-buffer entry) (current-buffer)))))
 
 (defun ghost-companion--followed-p (file)
@@ -649,9 +650,8 @@ entry is dropped there is no longer followed either."
           (when-let* ((buffer (ghost-companion--file-buffer entry))
                       ((not (and (buffer-live-p buffer)
                                  (equal (buffer-file-name buffer) file)))))
-            (setf (ghost-companion--file-buffer entry) nil)
-            (unless (ghost-companion--file-changed entry)
-              (setf (ghost-companion--file-changed entry) 1)))
+            (setf (ghost-companion--file-buffer entry) nil
+                  (ghost-companion--file-changed entry) t))
           (when-let* (((ghost-companion--file-changed entry))
                       (text (ghost-companion--visit
                              file (lambda () (ghost-companion--change file entry))))
@@ -711,7 +711,7 @@ taken back."
                        (save-excursion
                          (save-restriction
                            (widen)
-                           (goto-char (min (ghost-companion--file-changed entry)
+                           (goto-char (min (ghost-companion--file-at entry)
                                            (point-max)))
                            (ghost-companion--lines nil ghost-companion--diff-limit)))))))))
     (unless same
