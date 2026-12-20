@@ -173,9 +173,9 @@ export async function conversation(
 
 	return {
 		async ask(input, { id, origin: given, context: about, whenBusy }) {
-			const origin = placed(given)
+			const origin = checked(given)
 			const steer = whenBusy === 'steer'
-			const words = [
+			const content = [
 				...(origin === undefined ? [] : [{ type: 'text', text: header(origin) } as const]),
 				{ type: 'text', text: input } as const,
 				...(about === undefined ? [] : [{ type: 'text', text: about } as const])
@@ -184,7 +184,7 @@ export async function conversation(
 				{
 					type: 'input',
 					requestId: id,
-					content: words.length === 1 ? input : words,
+					content: content.length === 1 ? input : content,
 					entry: {
 						kind: ASK,
 						data: {
@@ -201,7 +201,7 @@ export async function conversation(
 		},
 		async observe(batch, { id, origin: given }) {
 			if (!batch.trim()) throw new Error('an observation needs something observed')
-			const origin = placed(given)
+			const origin = checked(given)
 			return submit(
 				{
 					type: 'input',
@@ -237,7 +237,7 @@ export async function conversation(
 }
 
 /** `origin` as JSON keeps it, or undefined without one; refused before admission when invalid. */
-function placed(origin: Origin | undefined): Origin | undefined {
+function checked(origin: Origin | undefined): Origin | undefined {
 	if (origin === undefined) return undefined
 	const invalid = invalidOrigin(origin)
 	if (invalid !== undefined) throw new Error(`Not admitted: ${invalid}`)

@@ -8,15 +8,15 @@ import {
 import type { Origin } from './types.ts'
 
 /** What an ask's or observation's entry holds of where it came from, and whether it steered. */
-type Placed = { origin?: Origin; cwd?: string; steer?: true } | undefined
+type InputData = { origin?: Origin; cwd?: string; steer?: true } | undefined
 
 /**
  * The origin in an input's entry data; one from before origins holds only its cwd. A copy, so
  * it outlives the commit it was read in, also from a queued input's document.
  */
 export function originOf(data: unknown): Origin | undefined {
-	const placed = data as Placed
-	const origin = placed?.origin ?? (placed?.cwd === undefined ? undefined : { cwd: placed.cwd })
+	const input = data as InputData
+	const origin = input?.origin ?? (input?.cwd === undefined ? undefined : { cwd: input.cwd })
 	return origin && JSON.parse(JSON.stringify(origin))
 }
 
@@ -94,13 +94,13 @@ export function locationHeader(origin: Origin, home?: string): string {
  */
 export async function turnOrigin(tx: Tx, conversationId: ConversationId): Promise<Origin> {
 	const live = await tx.doc(LiveDoc, conversationId)
-	const placed: Placed[] = []
+	const inputs: InputData[] = []
 	for (const id of live.run?.inputs ?? []) {
 		const input = await tx.submission(id)
-		if (input?.entry) placed.push((await tx.entry(input.entry))?.data as Placed)
+		if (input?.entry) inputs.push((await tx.entry(input.entry))?.data as InputData)
 	}
-	if (placed.length === 0) throw new Error('Missing active input')
-	return originOf(placed.findLast((data) => !data?.steer) ?? placed[0]) ?? { cwd: '/' }
+	if (inputs.length === 0) throw new Error('Missing active input')
+	return originOf(inputs.findLast((data) => !data?.steer) ?? inputs[0]) ?? { cwd: '/' }
 }
 
 /**
@@ -132,5 +132,5 @@ export async function submittedOrigin(
 	const queued = (await tx.doc(InboxDoc, conversationId)).items.find(
 		(item) => item.id === record.id
 	)
-	return queued === undefined || queued.mode === 'write' ? undefined : originOf(queued.entry?.data)
+	return queued?.mode === 'write' ? undefined : originOf(queued?.entry?.data)
 }
