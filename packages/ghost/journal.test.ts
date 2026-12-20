@@ -380,7 +380,9 @@ describe('the shell journal', () => {
 			'- Task note.\n'
 		)
 		expect(await home.exists('/agents/ada/shells/mac.json')).toBe(true)
-		expect(await home.exists('/agents/ada/shells/mac')).toBe(false)
+		// The shell's directory holds the session transcripts, but no journal or record.
+		const kept = (await home.readdir('/agents/ada/shells/mac')).map(({ name }) => name)
+		expect(kept.every((name) => name.endsWith('.jsonl'))).toBe(true)
 
 		await expect(start(home, { shell: { ...MAC, id: '../mac' } })).rejects.toThrow(
 			'cannot name a journal directory'
