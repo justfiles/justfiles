@@ -180,6 +180,59 @@ describe('transcript across shells, sessions and task-scoped mirrors', () => {
 		expect(wide.text.split('\n').at(-1)).toBe('More: range 4-5.')
 	})
 
+	it('filters by when an entry was said, not by a file name dated in another zone', async () => {
+		const home = volume(memStore())
+		// Begun at 00:30 on 20 December in Auckland, 11:30 on 19 December in UTC.
+		await put(
+			home,
+			'/agents/ada/shells/phone/2026-12-20T003000.jsonl',
+			lines(['2026-12-19T11:30', 'user', 'Late fern.'])
+		)
+		// Mirrored by day in Honolulu on 18 December; said on 19 December in UTC.
+		await put(
+			home,
+			'/agents/ada/transcripts/abc123/phone/2026-12-18.jsonl',
+			lines(['2026-12-19T05:00', 'user', 'Evening fern.'])
+		)
+		const tool = transcriptTool(home, layout({ agent: 'ada' }), 'UTC')
+		const hits = async (params: object) =>
+			(await tool.execute({ action: 'search', query: 'fern', ...params }, call)).text
+				.split('\n')
+				.filter((line) => line.startsWith('#'))
+
+		const both = ['#1 2026-12-19 05:00 user: Evening fern.', '#1 2026-12-19 11:30 user: Late fern.']
+		expect(await hits({ date: '2026-12-19' })).toEqual(both)
+		expect(await hits({ since: '2026-12-19' })).toEqual(both)
+	})
+
+	it('shows an entry too long for one passage in parts, the words near its end too', async () => {
+		const home = volume(memStore())
+		const long = `${'x'.repeat(19_000)} the needle`
+		await put(
+			home,
+			'/agents/ada/shells/mac/2026-12-19T100000.jsonl',
+			lines(['2026-12-19T10:00', 'user', long], ['2026-12-19T10:01', 'assistant', 'Short.'])
+		)
+		const tool = transcriptTool(home, layout({ agent: 'ada' }), 'UTC')
+		const file = 'shells/mac/2026-12-19T100000.jsonl'
+		const show = async (part?: number) =>
+			(await tool.execute({ action: 'show', file, range: '1-2', part }, call)).text.split('\n')
+
+		expect(
+			(await tool.execute({ action: 'search', query: 'needle' }, call)).text.split('\n')[1]
+		).toBe(`${file} (shell mac):`)
+		const one = await show()
+		expect(one[0]).toBe(`${file}, shell mac, entries 1-1 of 2, part 1 of 3, times in UTC.`)
+		expect(one.at(-1)).toBe('More: range 1, part 2.')
+		expect((await show(2)).at(-1)).toBe('More: range 1, part 3.')
+		const three = await show(3)
+		expect(three[0]).toBe(`${file}, shell mac, entries 1-2 of 2, part 3 of 3, times in UTC.`)
+		expect(three[1]).toMatch(/x the needle$/)
+		expect(three[2]).toBe('#2 2026-12-19 10:01 assistant: Short.')
+		await expect(show(4)).rejects.toThrow('#1 has 3 parts, none from 4.')
+		await expect(show(0)).rejects.toThrow('part is not a whole number from 1')
+	})
+
 	it("refuses a path outside the agent's transcripts, and says when one is missing", async () => {
 		for (const file of [
 			'../bob/shells/mac/2026-12-19T091500.jsonl',

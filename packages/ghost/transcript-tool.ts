@@ -10,7 +10,7 @@ const SEARCH_LIMIT = 30
 const LINE_LIMIT = 200
 /** A shown passage holds at most this many entries, */
 const SHOW_ENTRIES = 40
-/** and this many characters, past its first entry. */
+/** and this many characters. */
 const SHOW_CHARS = 8000
 
 interface Params {
@@ -21,6 +21,7 @@ interface Params {
 	date?: string
 	file?: string
 	range?: string
+	part?: number
 }
 
 /** A transcript file: its shell, and where it is relative to the agent's directory, as cited. */
@@ -28,8 +29,6 @@ interface File {
 	shell: string
 	ref: string
 	path: string
-	/** Its name without the extension: a day's, YYYY-MM-DD, or when a session began. */
-	name: string
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
@@ -45,7 +44,7 @@ export function transcriptTool(volume: Volume, paths: Layout, timeZone: string):
 		name: 'transcript',
 		description: `Read the conversations of every shell, this one included, from their mirrored transcripts: a file per session, or per day for older ones. Entries are numbered within their file.
 - search: the newest ${SEARCH_LIMIT} entries holding every word of \`query\`, oldest first, under their file, optionally only from \`shell\`, from \`since\` on, or said on \`date\` (YYYY-MM-DD).
-- show: a passage of one \`file\` as search prints it, optionally a \`range\` of its entry numbers, "12" or "12-30"; at most ${SHOW_ENTRIES} entries at a time.
+- show: a passage of one \`file\` as search prints it, optionally a \`range\` of its entry numbers, "12" or "12-30"; at most ${SHOW_ENTRIES} entries at a time, and an entry too long to show at once in parts, by \`part\`.
 Cite an exchange by its file and entry numbers. Each tool call is one line, its name and the start of its input; what a tool returned is not kept, and neither is work done unseen. A missing file means the original exchange is unavailable.`,
 		parameters: {
 			type: 'object',
@@ -59,7 +58,11 @@ Cite an exchange by its file and entry numbers. Each tool call is one line, its 
 				since: { type: 'string', description: 'search: the oldest day to look in, YYYY-MM-DD.' },
 				date: { type: 'string', description: 'search: the one day to look in, YYYY-MM-DD.' },
 				file: { type: 'string', description: 'show: the transcript file as search prints it.' },
-				range: { type: 'string', description: 'show: entry numbers, "12" or "12-30".' }
+				range: { type: 'string', description: 'show: entry numbers, "12" or "12-30".' },
+				part: {
+					type: 'integer',
+					description: 'show: which part, from 1, of a first entry too long to show at once.'
+				}
 			},
 			required: ['action']
 		},
@@ -75,13 +78,9 @@ Cite an exchange by its file and entry numbers. Each tool call is one line, its 
 		for (const [name, day] of Object.entries({ since, date }))
 			if (day !== undefined && !DAY.test(day)) throw new Error(`${name} is not YYYY-MM-DD: ${day}`)
 		const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
-		const floor = date ?? since
 		const matches: { file: File; n: number; entry: MirroredEntry }[] = []
+		// Every file is read: its name is dated in the zone of the shell that wrote it.
 		for (const file of await files(shell)) {
-			// A day's file holds no entry from after its day; a session's none from before it began.
-			const { name } = file
-			if (floor !== undefined && DAY.test(name) && name < floor) continue
-			if (date !== undefined && SESSION.test(name) && name.slice(0, 10) > date) continue
 			const entries = parseLines((await readText(volume, file.path)) ?? '')
 			entries.forEach((entry, i) => {
 				const day = dayInTz(new Date(entry.at), timeZone)
@@ -108,7 +107,7 @@ Cite an exchange by its file and entry numbers. Each tool call is one line, its 
 		return lines.join('\n')
 	}
 
-	async function show({ file: ref, range }: Params): Promise<string> {
+	async function show({ file: ref, range, part = 1 }: Params): Promise<string> {
 		if (ref === undefined) throw new Error('show needs a file as search prints it.')
 		if (ref.startsWith('/') || ref.includes('\\') || ref.split('/').includes('..'))
 			throw new Error(`Not a transcript file: ${ref}`)
@@ -120,23 +119,33 @@ Cite an exchange by its file and entry numbers. Each tool call is one line, its 
 		const total = entries.length
 		const [from, until] = bounds(range)
 		if (from > total) throw new Error(`${ref} has ${total} entries, none from ${from}.`)
+		if (!Number.isInteger(part) || part < 1)
+			throw new Error(`part is not a whole number from 1: ${part}`)
 		const to = Math.min(until, total, from + SHOW_ENTRIES - 1)
-		const lines: string[] = []
-		let size = 0
-		let last = from - 1
-		for (let n = from; n <= to; n++) {
-			const rendered = render(entries[n - 1] as MirroredEntry, n)
-			const length = rendered.join('\n').length
-			if (n > from && size + length > SHOW_CHARS) break
-			lines.push(...rendered.map((line) => clip(line, SHOW_CHARS)))
-			size += length
+		// The first entry comes in parts when it is too long to show at once.
+		const first = render(entries[from - 1] as MirroredEntry, from).join('\n')
+		const parts = Math.ceil(first.length / SHOW_CHARS)
+		if (part > parts) throw new Error(`#${from} has ${parts} parts, none from ${part}.`)
+		const lines = [first.slice((part - 1) * SHOW_CHARS, part * SHOW_CHARS)]
+		let size = lines[0]?.length ?? 0
+		let last = from
+		for (let n = from + 1; part === parts && n <= to; n++) {
+			const text = render(entries[n - 1] as MirroredEntry, n).join('\n')
+			if (size + text.length > SHOW_CHARS) break
+			lines.push(text)
+			size += text.length
 			last = n
 		}
+		const of = parts > 1 ? `, part ${part} of ${parts}` : ''
 		const more = Math.min(until, total)
 		return [
-			`${ref}, shell ${file.shell}, entries ${from}-${last} of ${total}, times in ${timeZone}.`,
+			`${ref}, shell ${file.shell}, entries ${from}-${last} of ${total}${of}, times in ${timeZone}.`,
 			...lines,
-			...(last < more ? [`More: range ${last + 1}-${more}.`] : [])
+			...(part < parts
+				? [`More: range ${from}, part ${part + 1}.`]
+				: last < more
+					? [`More: range ${last + 1}-${more}.`]
+					: [])
 		].join('\n')
 	}
 
@@ -149,10 +158,9 @@ Cite an exchange by its file and entry numbers. Each tool call is one line, its 
 		const found: File[] = []
 		const add = async (dir: string, id: string, kind: RegExp) => {
 			for (const file of await names(volume, `${dir}/${id}`)) {
-				const name = file.slice(0, -'.jsonl'.length)
-				if (!file.endsWith('.jsonl') || !kind.test(name)) continue
+				if (!file.endsWith('.jsonl') || !kind.test(file.slice(0, -'.jsonl'.length))) continue
 				const path = `${dir}/${id}/${file}`
-				found.push({ shell: id, ref: path.slice(paths.dir.length + 1), path, name })
+				found.push({ shell: id, ref: path.slice(paths.dir.length + 1), path })
 			}
 		}
 		const legacy = paths.journal
@@ -214,9 +222,6 @@ function bounds(range: string | undefined): [number, number] {
 }
 
 function collapse(line: string): string {
-	return clip(line.replace(/\s+/g, ' ').trim(), LINE_LIMIT)
-}
-
-function clip(line: string, limit: number): string {
-	return line.length > limit ? `${line.slice(0, limit)}…` : line
+	const flat = line.replace(/\s+/g, ' ').trim()
+	return flat.length > LINE_LIMIT ? `${flat.slice(0, LINE_LIMIT)}…` : flat
 }
