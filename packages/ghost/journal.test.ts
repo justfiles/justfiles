@@ -192,7 +192,7 @@ describe('the shell journal', () => {
 		await ghost.newSession()
 		expect(await home.exists('/agents/ada/shells/mac/2026-10-20.md')).toBe(false)
 
-		answering('- The user moved house.', '- The user moved house.\n\n')
+		answering('- The user moved house.', 'The user moved house.\n\n')
 		await ghost.ask('one', { id: '3' })
 		await ghost.newSession()
 		at('19T12:05:00')
@@ -249,6 +249,9 @@ describe('the shell journal', () => {
 		const text = 'The team chose SQLite.'
 		await put(home, '/agents/ada/shells/mac/2026-10-20.md', `### 00:30, remembered\n\n- ${text}`)
 		await put(home, '/agents/ada/daily/t1/2026-10-19.mac.md', `- ${text}\n- Unrelated.`)
+		// The oldest day consolidation can still take, and a day before it.
+		await put(home, '/agents/ada/shells/mac/2026-10-13.md', `- ${text}`)
+		await put(home, '/agents/ada/shells/mac/2026-10-12.md', `- ${text}`)
 		const ghost = await start(home, { kb })
 		faux.setResponses([
 			...calls(['recordFact', { path: 'db.md', text, source: 'Decision 12' }]),
@@ -257,7 +260,7 @@ describe('the shell journal', () => {
 		await ghost.ask('Record it.', { id: '1' })
 		const id = await noteId(text)
 		expect(dec(await home.readFile('/agents/ada/shells/mac/promoted'))).toBe(
-			`${id} shells/mac/2026-10-20.md\n${id} daily/t1/2026-10-19.mac.md\n`
+			`${id} shells/mac/2026-10-13.md\n${id} shells/mac/2026-10-20.md\n${id} daily/t1/2026-10-19.mac.md\n`
 		)
 		expect(dec(await home.readFile('/agents/ada/daily/t1/2026-10-19.mac.md'))).toContain(text)
 		expect(await home.exists('/agents/ada/daily/t1/promoted')).toBe(false)

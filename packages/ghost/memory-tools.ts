@@ -1,5 +1,5 @@
 import { bounded, fits, limits } from './budget.ts'
-import { compactMemory } from './consolidation.ts'
+import { compactMemory, MAX_DAYS } from './consolidation.ts'
 import { names, readText } from './files.ts'
 import { journalEntry, noteId, sourceId, sources } from './journal.ts'
 import type { Layout } from './paths.ts'
@@ -152,12 +152,12 @@ export function memoryTools(
 	return tools
 
 	/**
-	 * The files of notes of the last week holding `match` as a line, as receipts name them: the
-	 * ones recent notes and consolidation can still read it from.
+	 * The files of notes holding `match` as a line, as receipts name them: of today and of every
+	 * finished day consolidation can still take.
 	 */
 	async function promotedFrom(match: string): Promise<string[]> {
 		const days = [dayInTz(new Date(), deps.settings?.timeZone ?? DEFAULT_TIMEZONE)]
-		while (days.length < 7) days.unshift(dayBefore(days[0] as string))
+		while (days.length <= MAX_DAYS) days.unshift(dayBefore(days[0] as string))
 		const found: string[] = []
 		for (const { path } of await sources(home, paths, days)) {
 			const text = (await readText(home, path)) ?? ''

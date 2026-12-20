@@ -101,10 +101,12 @@ function freshParagraphs(existing: string, notes: string): string | undefined {
  * last heading is the same; undefined when no note is left. Blank runs become one blank line.
  */
 function journalEntry(existing: string, notes: string, heading: string): string | undefined {
-	const seen = new Set(existing.split('\n').map((line) => line.trim()))
+	// A note is its words, with or without a bullet, as a promotion receipt names it.
+	const words = (line: string) => line.trim().replace(/^- /, '')
+	const seen = new Set(existing.split('\n').map(words))
 	const lines: string[] = []
 	for (const line of notes.split('\n')) {
-		const said = line.trim()
+		const said = words(line)
 		if (said === '') {
 			if (lines.length > 0 && lines.at(-1) !== '') lines.push('')
 			continue

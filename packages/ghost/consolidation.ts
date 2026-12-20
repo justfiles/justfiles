@@ -19,7 +19,7 @@ import type { GhostDeps, GhostStatus, MemoryVolume as Volume } from './types.ts'
 /** The task's kind in the state database. */
 const KIND = 'ghost.consolidation'
 /** At most this many days of notes go into one consolidation; older ones stay on disk only. */
-const MAX_DAYS = 7
+export const MAX_DAYS = 7
 
 /**
  * `from` is the first day whose notes are not in core.md yet. A `write` holds the rewrite of
