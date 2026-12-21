@@ -369,14 +369,11 @@ async function openOn(
 				: observingThrough((after - idsBefore) as EntryId)
 	})
 	// The shell record is written at open and at each turn's start and end, one write at a time.
-	let recording = Promise.resolve()
-	const record = () => {
-		recording = recording
-			.then(() => writeShellRecord(volume, paths, deps.shell, capabilities))
-			.catch(() => {})
-		return recording
-	}
-	await record()
+	const publishShell = () => writeShellRecord(volume, paths, deps.shell, capabilities)
+	let recording = publishShell()
+	// An installation must own its history before the mirror or a turn can write it.
+	if (!deps.shell.uuid || !paths.journal) recording = recording.catch(() => {})
+	await recording
 
 	// One pi stream feeds every watcher; each starts from the transcript's current snapshot.
 	// Before resume, seed the whole active context. The watch only holds a recent window.
@@ -413,7 +410,7 @@ async function openOn(
 			const status = event.type === 'status' || event.type === 'snapshot' ? event.status : undefined
 			if (status !== undefined && status.busy !== busy) {
 				busy = status.busy
-				void record()
+				recording = recording.then(publishShell).catch(() => {})
 			}
 		}
 		emit(changes)

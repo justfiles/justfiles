@@ -34,7 +34,7 @@ export interface GhostDeps {
 	/**
 	 * Fixed for the life of this conversation and its state database. With a `task`, daily notes
 	 * and transcripts stay that task's. Without one, notes go to the agent's journal for this
-	 * shell, beside the shell record, and recent notes come from every shell and task.
+	 * shell, and recent notes come from every shell and task.
 	 */
 	home?: { volume: MemoryVolume; agent: string; task?: string }
 	/** Optional, independent knowledge base, beside `volume`. */
@@ -95,6 +95,8 @@ export type Origin = {
 /** This shell: a device running the ghost, with its own conversation and state. */
 export interface ShellRecord {
 	id: string
+	/** Installation identity when a readable id alone cannot distinguish two owners. */
+	uuid?: string
 	name: string
 	kind: string
 }

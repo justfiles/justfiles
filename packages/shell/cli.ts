@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
 import { agentName, type TranscriptEntry } from '@justfiles/ghost'
 import { connectOrStart, exchange, retryLost } from './client.ts'
 import { files } from './files.ts'
 import { withHtml } from './html.ts'
+import { initialize, readIdentity } from './identity.ts'
 import { main } from './main.ts'
-import { rulesFile, volumeCwd } from './paths.ts'
+import { rulesFile, shellDir, volumeCwd } from './paths.ts'
 import { OBSERVATION_LIMIT, type Origin, type Reply, THINKING_LEVELS } from './protocol.ts'
 import { conversation, requestOrigin, selection } from './selection.ts'
 
@@ -23,6 +25,8 @@ const USAGE = `usage:
   ghost status
   ghost name
   ghost login [--device]
+  ghost init [--id ID] [--name NAME]
+  ghost shell
   ghost serve`
 
 /** The exit status of an observation turned away because the ghost was busy. */
@@ -44,6 +48,7 @@ const OPTIONS = {
 	from: { type: 'string' },
 	file: { type: 'string' },
 	id: { type: 'string' },
+	name: { type: 'string' },
 	device: { type: 'boolean' }
 } as const
 
@@ -56,6 +61,23 @@ async function run(argv: string[]): Promise<number> {
 		allowPositionals: true,
 		options: OPTIONS
 	})
+	if (command === 'shell' || command === 'init') {
+		const flags = command === 'init' ? ['agent', 'id', 'name'] : []
+		if (positionals.length || Object.keys(values).some((key) => !flags.includes(key))) {
+			console.error(USAGE)
+			return 2
+		}
+		const base = shellDir()
+		const path = join(base, 'shell.json')
+		const options = { id: values.id, name: values.name, interactive: process.stdin.isTTY }
+		const shell =
+			command === 'shell'
+				? await readIdentity(base)
+				: (await initialize(conversation(values), options)).shell
+		if (!shell) throw new Error(`No identity at ${path}. Run ghost init to choose a shell ID.`)
+		json({ ...shell, path })
+		return 0
+	}
 	// The daemon serves every workspace and KB; a stale default of either must not stop it.
 	if (command === 'serve') {
 		await main(conversation(values))
@@ -252,13 +274,19 @@ async function run(argv: string[]): Promise<number> {
 				return true
 			})
 			return 0
-		case 'context':
+		case 'context': {
+			const shellId = (await readIdentity(selected.base))?.id ?? null
+			const historyDir = shellId && join(home, 'agents', agent, 'shells', shellId)
 			// `home` and `agent` select the conversation, in `runtime`; `origin` is where a request
 			// from here acts, as an ask or observation carries it.
-			console.log(
-				JSON.stringify({ ...selected, origin: requestOrigin(selected, process.cwd(), values) })
-			)
+			json({
+				...selected,
+				shellId,
+				historyDir,
+				origin: requestOrigin(selected, process.cwd(), values)
+			})
 			return 0
+		}
 		case 'name': {
 			console.log(await agentName(files(home), agent))
 			return 0

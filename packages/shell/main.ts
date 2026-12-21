@@ -1,25 +1,24 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { homedir, hostname } from 'node:os'
+import { mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { type AuthPrompt, createModels, type Models } from '@earendil-works/pi-ai'
 import { registerBunOAuthFlows } from '@earendil-works/pi-ai/bun-oauth'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
-import { openGhost, type ShellRecord } from '@justfiles/ghost'
+import { openGhost } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
 import { deviceBinding, refuseCredentials } from './binding.ts'
 import { volumeCredentials } from './credentials.ts'
 import { type Login, serve } from './daemon.ts'
 import { files } from './files.ts'
-import { lock } from './lock.ts'
+import { initialize } from './identity.ts'
+import { exclusive, lock } from './lock.ts'
 import { socketPath } from './paths.ts'
 import { createQuick } from './quick.ts'
 import type { Conversation } from './selection.ts'
-import { readSettings, volumeRoot } from './settings.ts'
+import { readSettings } from './settings.ts'
 import { loadCustomTools, withCustomTools } from './tools/custom.ts'
 import { emacsTool } from './tools/emacs.ts'
 import { openTool } from './tools/open.ts'
@@ -43,10 +42,6 @@ export async function main({ base, home, agent, runtime: dir }: Conversation): P
 	try {
 		const path = await loginPath()
 		if (path !== undefined) process.env.PATH = path
-		await mkdir(home, { recursive: true, mode: 0o700 })
-		const shell = await exclusive(join(base, 'identity.lock'))(() =>
-			shellRecord(join(base, 'shell.json'))
-		)
 		const settings = { ...readSettings(base), ...readSettings(home) }
 		const {
 			model: modelId = DEFAULT_MODEL,
@@ -55,17 +50,7 @@ export async function main({ base, home, agent, runtime: dir }: Conversation): P
 			timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 			dayBoundary
 		} = settings
-		// Reuse existing sign-ins without moving or copying any credentials.
-		const legacy = join(volumeRoot(readSettings(base)), 'private')
-		const storage = existsSync(join(legacy, 'ghost', 'credentials.json'))
-			? legacy
-			: join(base, 'private')
-		await mkdir(storage, { recursive: true, mode: 0o700 })
-		const privateRoot = await realpath(storage)
-		const refusal = refuseCredentials(privateRoot, home)
-		if (refusal !== undefined) throw new Error(refusal)
-		const homeFiles = files(home, privateRoot)
-		await homeFiles.mkdir(`/agents/${agent}`, { recursive: true })
+		const { shell, volume, privateRoot } = await initialize({ base, home, agent })
 		const models = createModels({
 			credentials: volumeCredentials(
 				files(privateRoot),
@@ -86,7 +71,7 @@ export async function main({ base, home, agent, runtime: dir }: Conversation): P
 			// Each turn opens the workspace and KB its input names, and frees them when it ends.
 			bind: deviceBinding(privateRoot),
 			// Without a task, notes from every workspace go to this shell's journal.
-			home: { volume: homeFiles, agent },
+			home: { volume, agent },
 			withMemoryLock: exclusive(join(base, 'memory.lock')),
 			userHome: homedir(),
 			state: await openNodeSqliteState(join(dir, 'state.sqlite')),
@@ -172,44 +157,4 @@ async function answer(prompt: AuthPrompt): Promise<string> {
 	if (prompt.type === 'manual_code' && signal !== undefined)
 		await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
 	throw new Error(`cannot answer "${prompt.message}"`)
-}
-
-/** This shell's record, created with a fresh id on first run. */
-async function shellRecord(path: string): Promise<ShellRecord> {
-	const saved = await readJson<ShellRecord>(path)
-	if (saved !== undefined) return saved
-	const record: ShellRecord = {
-		id: randomUUID(),
-		name: hostname(),
-		kind: process.platform === 'darwin' ? 'mac' : process.platform
-	}
-	await writeFile(path, `${JSON.stringify(record, null, '\t')}\n`, { flag: 'wx' })
-	return record
-}
-
-/** The JSON in the file at `path`, or undefined when there is none. */
-async function readJson<T>(path: string): Promise<T | undefined> {
-	try {
-		return JSON.parse(await readFile(path, 'utf8'))
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-	}
-}
-
-/** Queue within the process before taking the cross-process SQLite lock. */
-function exclusive(path: string) {
-	let last: Promise<unknown> = Promise.resolve()
-	return <T>(fn: () => Promise<T>): Promise<T> => {
-		const next = last.then(async () => {
-			const release = lock(path, 10_000)
-			if (!release) throw new Error('Shared file busy, retry')
-			try {
-				return await fn()
-			} finally {
-				release()
-			}
-		})
-		last = next.catch(() => {})
-		return next
-	}
 }
