@@ -1161,6 +1161,7 @@
              "printf '%s\\n' \"$(pwd -P)\" \"$@\" > \"$(dirname \"$0\")/$1.args\"\n"
              "[ \"$1\" = context ] && printf '{\"runtime\":\"/test\",\"agent\":\"main\",\"root\":\"%s\",\"home\":\"/test\"}\\n' \"$GHOST_WORKSPACE\" && exit\n"
              "[ \"$1\" = name ] && echo ghost && exit\n"
+	     "[ \"$1\" = journal ] && echo \"$GHOST_AGENT $@\" && exit\n"
              "echo '{\"type\":\"snapshot\",\"transcript\":{\"entries\":[]},"
              "\"status\":{\"busy\":true,\"queued\":0}}'\n"
              "echo 'ghost: a line on stderr' >&2\n"
@@ -1512,6 +1513,84 @@
                (should (equal (alist-get 'agent ghost--selection) "ada")))
              (should (equal ghost-agent "alice"))
              (should (equal ghost-kb "personal")))))
+      (delete-directory dir t))))
+
+(ert-deftest ghost-test-open-history-resolves-again-after-setup-and-switches ()
+  (let* ((dir (file-name-as-directory (make-temp-file "ghost-history" t)))
+	 (ghost-home dir)
+	 (ghost-agent "ada")
+	 (ghost--pinned dir)
+	 (process-environment (copy-sequence process-environment))
+	 (ghost--selection nil) (ghost--selection-key nil)
+	 shell)
+    (setenv "GHOST_SHELL_DIR" (concat dir "local"))
+    (unwind-protect
+	(cl-letf (((symbol-function 'dired) #'identity)
+		  ((symbol-function 'call-process)
+		   (lambda (_program _in _out _display command)
+		     (should (equal command "context"))
+		     (should (equal (getenv "GHOST_SHELL_DIR") (concat dir "local")))
+		     (let ((path (and shell (concat (getenv "GHOST_HOME") "agents/"
+						    (getenv "GHOST_AGENT") "/shells/" shell))))
+		       (insert (json-encode `((historyDir . ,(or path :null)))))
+		       0))))
+	  (let ((cached '((runtime . "/old") (historyDir))))
+	    (setq ghost--selection-key (let* ((ghost-root (file-truename dir))
+					     (process-environment (ghost--environment)))
+					(ghost--context-key))
+		  ghost--selection cached)
+	    (should-error (ghost-open-history) :type 'user-error)
+	    (setq shell "mbp")
+	    (let ((first (concat dir "agents/ada/shells/mbp")))
+	      (should-error (ghost-open-history) :type 'user-error)
+	      (should-not (file-exists-p first))
+	      (make-directory first t)
+	      (should (equal (ghost-open-history) first))
+	      (setq ghost--pinned first)
+	      (should (equal (ghost-open-history) first)))
+	    (setq ghost-home (concat dir "other/") ghost-agent "bo")
+	    (let ((next (concat ghost-home "agents/bo/shells/mbp")))
+	      (make-directory next t)
+	      (should (equal (ghost-open-history) next)))
+	    (should (eq ghost--selection cached))))
+      (delete-directory dir t))))
+
+(ert-deftest ghost-test-inspect-honors-the-draft-and-transcript ()
+  (let ((ghost-agent "bo")
+	(ghost-home "/new")
+	(ghost--selection `((agent . "ada") (home . "/home") (base . "/shell")
+			    (root . ,default-directory))))
+    (cl-letf (((symbol-function 'call-process)
+	       (lambda (&rest _)
+		 (insert (getenv "GHOST_HOME") " " (getenv "GHOST_AGENT") " " (getenv "GHOST_SHELL_DIR"))
+		 0)))
+      (with-temp-buffer
+	(setq major-mode 'ghost-transcript-mode)
+	(should (equal (ghost--inspect "context") "/home ada /shell")))
+      (let ((ghost--draft-selection (cons '(agent . "pip") ghost--selection)))
+	(should (equal (ghost--inspect "journal") "/home pip /shell"))))))
+
+(ert-deftest ghost-test-journal-follows-the-agent-without-switching-the-transcript ()
+  (let* ((dir (make-temp-file "ghost-journal" t))
+	 (ghost-program (ghost-test--program dir))
+	 (ghost--pinned dir)
+	 (ghost-agent "ada")
+	 (ghost--selection '((agent . "pip")))
+	 (ghost-selection-change-hook (list (lambda () (ert-fail "Switched conversation")))))
+    (unwind-protect
+	(save-window-excursion
+	  (call-interactively #'ghost-journal)
+	  (with-current-buffer "*Ghost journal*"
+	    (should buffer-read-only)
+	    (should (equal (buffer-string) "ada journal --\n")))
+	  (setq ghost-agent "bo")
+	  (let ((current-prefix-arg '(4)))
+	    (cl-letf (((symbol-function 'read-string) (lambda (_) "2026-01-01 2026-01-07")))
+	      (call-interactively #'ghost-journal)))
+	  (with-current-buffer "*Ghost journal*"
+	    (should (equal (buffer-string) "bo journal -- 2026-01-01 2026-01-07\n")))
+	  (should (equal (alist-get 'agent ghost--selection) "pip")))
+      (when (get-buffer "*Ghost journal*") (kill-buffer "*Ghost journal*"))
       (delete-directory dir t))))
 
 (ert-deftest ghost-test-resets-view-on-workspace-change ()

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
-import { agentName, type TranscriptEntry } from '@justfiles/ghost'
+import { agentName, dayInTz, readJournal, type TranscriptEntry } from '@justfiles/ghost'
 import { connectOrStart, exchange, retryLost } from './client.ts'
 import { files } from './files.ts'
 import { withHtml } from './html.ts'
@@ -12,10 +12,12 @@ import { main } from './main.ts'
 import { rulesFile, shellDir, volumeCwd } from './paths.ts'
 import { OBSERVATION_LIMIT, type Origin, type Reply, THINKING_LEVELS } from './protocol.ts'
 import { conversation, requestOrigin, selection } from './selection.ts'
+import { readSettings } from './settings.ts'
 
 const USAGE = `usage:
   ghost [--agent ID] [--workspace DIR] [--kb NAME|DIR|-] COMMAND
   ghost context [--from NAME] [--file PATH]
+  ghost journal [YYYY-MM-DD [YYYY-MM-DD]]
   ghost ask "<text>" [--from NAME] [--file PATH] [--context <text>] [--steer] [--json] [--reply-only]
   ghost observe [--from NAME] [--file PATH] [--json] [--id ID] < batch
   ghost quick "<text>" [--system <text>] [--model <id>] [--effort <level>] [--json [--html]]
@@ -81,6 +83,28 @@ async function run(argv: string[]): Promise<number> {
 	// The daemon serves every workspace and KB; a stale default of either must not stop it.
 	if (command === 'serve') {
 		await main(conversation(values))
+		return 0
+	}
+	if (command === 'journal') {
+		if (positionals.length > 2) throw new Error('Usage: ghost journal [YYYY-MM-DD [YYYY-MM-DD]]')
+		const { home, agent, base, settings } = conversation(values)
+		const from =
+			positionals[0] ??
+			dayInTz(
+				new Date(),
+				settings.timeZone ??
+					readSettings(base).timeZone ??
+					Intl.DateTimeFormat().resolvedOptions().timeZone
+			)
+		const entries = await readJournal(files(home), agent, from, positionals[1])
+		const parts: string[] = []
+		let previous: string | undefined
+		for (const { day, time, name, origin, text } of entries) {
+			if (day !== previous) parts.push(`## ${day}`)
+			previous = day
+			parts.push(`### ${[time, name, origin].filter(Boolean).join(' · ')}`, text)
+		}
+		console.log(parts.length ? parts.join('\n\n') : 'No journal entries.')
 		return 0
 	}
 	const selected = selection(values)
