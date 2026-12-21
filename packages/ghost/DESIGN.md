@@ -13,12 +13,11 @@ afternoon's Linux build as one day. Each shell runs its own tools and
 keeps its live conversation local. Sensei can look up a past exchange
 from either machine once the files sync.
 
-**Today** the [shell](../shell/selection.ts) selects one daemon and
+The [shell](../shell/selection.ts) selects one daemon and
 database per home and agent on this device. Every turn binds its tools to
-the request's origin. Ghost already reads notes from all shells, grouped
-by day and shell ID. It writes notes beside the session transcripts.
-The [shell setup](#shell-setup) and [daily journal](#daily-journal) below
-describe the next changes. The existing session and transcript formats stay.
+the request's origin. Each [shell](#shell-setup) writes its own part of
+the agent's [daily journal](#daily-journal). Ghost reads the contributions
+in chronological order and keeps session transcripts on their original paths.
 Embedders supplying a single `Volume` keep the existing `/.ghost` layout
 and shared consolidation.
 
@@ -219,19 +218,19 @@ On macOS the record is `~/Library/Application Support/ghost/shell.json`.
 The copies in agent directories describe machines that wrote history.
 Never choose the local identity by searching those copies.
 
-**Proposed first run.** Keep automatic setup silent. A user who wants a
-specific ID can run `ghost init` before first use. Offer defaults for the
-ID and display name interactively and accept both as flags for scripts.
+The first daemon start sets up the shell silently. To choose an ID before
+then, run `ghost init` in a terminal and accept or edit the suggested ID
+and display name. Supplying either flag skips both prompts.
 
 ```sh
 ghost init --id mbp --name "Work MacBook Pro"
 ghost shell
 ```
 
-- Generate a readable device prefix and six random lowercase hex digits
-  by default, for example `mbp-a3f921` or `linux-b937ac`. Fall back to the
-  platform when the model is unknown. An explicit ID such as `mbp` stands
-  on its own. Require a safe, portable filename component.
+- The default ID combines the platform with six random lowercase hex digits,
+  for example `mac-a3f921` or `linux-b937ac`. An explicit ID such as `mbp`
+  stands on its own. Use ASCII letters, digits, underscores, hyphens or
+  single internal dots. Reserved device names such as `NUL` are invalid.
 - The ID is permanent. Initialization and concurrent first starts share
   one locked creation path. Repeating setup shows the saved identity.
   Reject an attempt to replace its ID. **No ID rename or migration.**
@@ -254,7 +253,7 @@ The shell resolves `GHOST_HOME`, defaulting to `~/.ghost`. The user can put
 it on a synced volume. Ghost requires no particular workspace or KB layout
 and no longer needs `~/files` as a common parent.
 
-**Proposed layout for Sensei on two machines**
+**Sensei on two machines**
 
 ```text
 ~/.ghost/
@@ -288,12 +287,12 @@ own skills. Keep live SQLite state, locks, sockets and credentials local,
 outside the portable home. Reading another shell's history grants no access
 to its machine or tools.
 
-**Finding this shell.** Extend `ghost context` with `shellId` and
+**Finding this shell.** `ghost context` reports `shellId` and
 `historyDir`. For Sensei on `mbp`, the latter is the absolute path to
-`agents/sensei/shells/mbp` in the selected home. Return null for both
-before setup. Inspection must leave first-run choices open. In Emacs,
+`agents/sensei/shells/mbp` in the selected home. Both are null before
+setup. Inspection leaves first-run choices open. In Emacs,
 `M-x ghost-open-history` opens that directory in Dired for the selected
-home and agent. Resolve it locally, without a synced `current` symlink.
+home and agent. It needs no synced `current` symlink.
 
 ### Daily journal
 
@@ -304,11 +303,11 @@ Create it on the first useful note. The filename records the source once.
 For example, `2026-12-20.mbp.md` might contain
 
 ```markdown
-### 09:15:00 +13:00
+### 09:15:00 +13:00, remembered
 
 Configured Emacs on the MacBook.
 
-### 21:30:00 +13:00
+### 21:30:00 +13:00, at a new session
 
 Decided to run a clean build on both machines.
 ```
@@ -335,11 +334,13 @@ Generate this view on demand. Keep the Markdown as the only diary on disk.
 Use the same ordering for recent context, recall and consolidation, retaining
 the original file and position for citations and promotion receipts. Apply
 the recent-notes budget after merging, keeping the newest entries in chronological order.
-Preserve undated passages under their file's day with no invented time.
+Passages without an offset, including old headings, appear first within
+their day in source order. Ghost preserves the original text.
 
-The proposed `ghost journal` reads today, `ghost journal 2026-01-02` reads
+`ghost journal` reads today, `ghost journal 2026-01-02` reads
 one day and `ghost journal 2026-01-01 2026-01-07` reads an inclusive range.
-`M-x ghost-journal` displays the same view for the selected agent.
+`M-x ghost-journal` displays today for the selected agent in a read-only
+buffer. Use `C-u M-x ghost-journal` and enter one or two space-separated dates.
 These reads need no model call. Plain globbing such as
 `daily/2026-01-0[1-7].*.md` selects the same week's new files for inspection.
 
@@ -456,6 +457,23 @@ KB tool reports a missing one.
 
 Device Bash can reach beyond the workspace. The host must enforce any
 required isolation at the tool and filesystem boundaries.
+
+### Checks for a shared diary
+
+The December 2026 trial used the built CLI and Emacs 31.1 in batch mode
+on macOS 27.2.1 with Node 26.14.0 and pnpm 11.24.0. Two local daemons
+used separate SQLite databases and offline copies of a home. A scripted
+model and controlled clock produced three interleaved notes. After two
+rounds of copying contributions both ways and restarting, the CLI, Emacs
+and the next turn's recent notes agreed on their order. Each shell resumed
+its own conversation and opened its own history in Dired. The second shell
+searched and read the first shell's transcript by citation after a name edit.
+
+A conflicting ID failed without replacing its owner. A UUID installation
+kept its old task notes, shell days and promotion receipts intact through
+same-day retries. Tests also covered inclusive ranges and repeated clock
+hours. Live model responses, physical devices and conflict resolution by
+a sync service were outside this trial.
 
 ### Checks for a continuous conversation
 

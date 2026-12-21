@@ -283,11 +283,12 @@ describe('recall across journal days and task notes', () => {
 		expect(await read({ scope: 'daily', path: '/mac' })).toBe('2026-12-18.md\n2026-12-19.md')
 		expect(await read({ scope: 'daily', path: '/mac/2026-12-19.md' })).toBe(
 			[
-				'- Repotted the fern.',
-				'',
-				'',
-				'From the task notes daily/abc123/2026-12-19.mac.md:',
+				'From daily/abc123/2026-12-19.mac.md:',
 				'- The fern pot is blue.',
+				'',
+				'',
+				'From shells/mac/2026-12-19.md:',
+				'- Repotted the fern.',
 				''
 			].join('\n')
 		)
@@ -303,10 +304,10 @@ describe('recall across journal days and task notes', () => {
 		const read = await recall(await notes())
 		expect(await read({ scope: 'daily', query: 'FERN' })).toBe(
 			[
-				'/mac/2026-12-18.md (from daily/abc123/2026-12-18.mac.md): - Bought a fern.',
-				'/mac/2026-12-19.md (from daily/abc123/2026-12-19.mac.md): - The fern pot is blue.',
-				'/mac/2026-12-19.md: - Repotted the fern.',
-				'/phone/2026-12-20.md: - The fern looks better.'
+				'/mac/2026-12-18.md (from daily/abc123/2026-12-18.mac.md, line 1): - Bought a fern.',
+				'/mac/2026-12-19.md (from daily/abc123/2026-12-19.mac.md, line 1): - The fern pot is blue.',
+				'/mac/2026-12-19.md (from shells/mac/2026-12-19.md, line 1): - Repotted the fern.',
+				'/phone/2026-12-20.md (from shells/phone/2026-12-20.md, line 1): - The fern looks better.'
 			].join('\n')
 		)
 		expect(await read({ scope: 'daily', query: 'shade' })).toBe('No matches.')

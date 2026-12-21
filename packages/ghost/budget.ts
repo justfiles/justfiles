@@ -14,6 +14,10 @@ const tokens = (text: string) => encode(text, { disallowedSpecial: new Set<strin
 export const tokenCount = (text: string) => tokens(text).length
 export const fits = (text: string, limit: number) => tokenCount(text) <= limit
 
+export function newestTokens(text: string, count: number) {
+	return count > 0 ? decode(tokens(text).slice(-count)).replace(/^�+/, '') : ''
+}
+
 /** Hard ceiling even after manual edits. Warn in the prompt and on the host. */
 export function bounded(text: string, limit: number, section: string, warn = console.warn) {
 	const ids = tokens(text)

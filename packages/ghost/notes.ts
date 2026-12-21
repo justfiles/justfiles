@@ -1,9 +1,10 @@
 import type { Message, Models } from '@earendil-works/pi-ai'
 import { readText } from './files.ts'
+import { sources } from './journal.ts'
 import { OBSERVATION_HEADER } from './observe.ts'
 import type { Layout } from './paths.ts'
 import { NOTE_TAKING_PROMPT } from './prompts.ts'
-import { dayInTz, formatInTimezone } from './timezone.ts'
+import { formatInTimezone } from './timezone.ts'
 import { text } from './transcript.ts'
 import type { MemoryVolume as Volume } from './types.ts'
 
@@ -64,16 +65,21 @@ export function createNotes({ volume, paths, models, model, shellId, timeZone }:
 	}
 
 	async function appendNew(notes: string, origin: NoteOrigin): Promise<void> {
-		const now = new Date()
-		const path = paths.daily(dayInTz(now, timeZone), shellId)
+		if (!notes.trim()) return
+		const now = formatInTimezone(new Date(), timeZone).replace(/Z$/, '+00:00')
+		const day = now.slice(0, 10)
+		const path = paths.daily(day, shellId)
 		const existing = (await readText(volume, path)) ?? ''
-		const entry = paths.journal
-			? journalEntry(
-					existing,
-					notes,
-					`### ${formatInTimezone(now, timeZone).slice(11, 16)}, ${HEADINGS[origin]}`
-				)
-			: freshParagraphs(existing, notes)
+		let entry: string | undefined
+		if (paths.journal) {
+			// A retry on the day of an upgrade may already be in an older file.
+			const prior = []
+			for (const file of await sources(volume, paths, [day]))
+				if (file.shell === shellId && file.path !== path)
+					prior.push(await readText(volume, file.path))
+			const heading = `### ${now.slice(11, 19)} ${now.slice(19)}, ${HEADINGS[origin]}`
+			entry = journalEntry(existing, notes, heading, prior.join('\n'))
+		} else entry = freshParagraphs(existing, notes)
 		if (entry === undefined) return
 		await volume.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true })
 		const separator = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
@@ -100,10 +106,15 @@ function freshParagraphs(existing: string, notes: string): string | undefined {
  * The lines of `notes` that `existing` does not hold yet, under `heading` unless the journal's
  * last heading is the same; undefined when no note is left. Blank runs become one blank line.
  */
-function journalEntry(existing: string, notes: string, heading: string): string | undefined {
+function journalEntry(
+	existing: string,
+	notes: string,
+	heading: string,
+	prior: string
+): string | undefined {
 	// A note is its words, with or without a bullet, as a promotion receipt names it.
 	const words = (line: string) => line.trim().replace(/^- /, '')
-	const seen = new Set(existing.split('\n').map(words))
+	const seen = new Set(`${prior}\n${existing}`.split('\n').map(words))
 	const lines: string[] = []
 	for (const line of notes.split('\n')) {
 		const said = words(line)

@@ -19,6 +19,8 @@
 ;;   `ghost-switch-kb'    choose a KB or detach it with -.
 ;;   `ghost-pin-workspace' override the current project or directory.
 ;;   `ghost-open-agent', `ghost-open-workspace', `ghost-open-kb' visit each.
+;;   `ghost-open-history' browse this shell's transcripts in Dired.
+;;   `ghost-journal'      read the selected agent's diary across shells.
 ;;   `ghost-ask'          ask from any buffer; with an active region, the ask
 ;;                        carries it.  With C-u, compose it in a buffer.
 ;;   `ghost-ask-insert'   the same, with the answer inserted at point.
@@ -485,6 +487,47 @@ Outstanding asks are never aborted."
     (let ((dir (expand-file-name (concat "agents/" .agent) .home)))
       (make-directory dir t)
       (dired dir))))
+
+(defun ghost--inspect (&rest args)
+  "Read fresh CLI output for ARGS without switching the live conversation."
+  (let* ((selection (or ghost--draft-selection
+			(and (derived-mode-p 'ghost-transcript-mode) ghost--selection)))
+	 (ghost-root (file-truename (ghost--workspace)))
+	 (default-directory (file-name-as-directory ghost-root))
+	 (process-environment (ghost--environment selection)))
+    (with-temp-buffer
+      (unless (equal 0 (apply #'call-process ghost-program nil t nil args))
+	(user-error "%s" (string-trim (buffer-string))))
+      (buffer-string))))
+
+;;;###autoload
+(defun ghost-open-history ()
+  "Open this shell's transcripts for the selected agent in Dired."
+  (interactive)
+  ;; A shell may have been set up since the last selection.
+  (let ((dir (alist-get 'historyDir (ghost--parse (ghost--inspect "context")))))
+    (unless dir (user-error "Ghost shell is not initialized. Run `ghost init' first"))
+    (unless (file-directory-p dir) (user-error "No Ghost history directory yet at %s" dir))
+    (dired dir)))
+
+;;;###autoload
+(defun ghost-journal (&rest dates)
+  "Show the selected agent's diary across shells, by default for today.
+With a prefix, read one or two YYYY-MM-DD DATES separated by a space.
+With two dates, show the inclusive range."
+  (interactive
+   (when current-prefix-arg
+     (split-string (read-string "Journal dates (YYYY-MM-DD [YYYY-MM-DD]): "))))
+  (let ((text (apply #'ghost--inspect "journal" "--" dates)))
+    (with-current-buffer (get-buffer-create "*Ghost journal*")
+      (special-mode)
+      (buffer-disable-undo)
+      (let ((inhibit-read-only t))
+	(erase-buffer)
+	(insert text)
+	(set-buffer-modified-p nil)
+	(goto-char (point-min)))
+      (display-buffer (current-buffer)))))
 
 ;;;###autoload
 (defun ghost-open-kb ()

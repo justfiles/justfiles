@@ -6,7 +6,7 @@ import {
 	type SubmissionId,
 	section
 } from '@earendil-works/pi-durable'
-import { bounded, limits, tokenCount } from './budget.ts'
+import { bounded, limits, newestTokens, tokenCount } from './budget.ts'
 import { names, readText } from './files.ts'
 import { dailyNotes, type Note } from './journal.ts'
 import { type Layout, layout } from './paths.ts'
@@ -188,20 +188,23 @@ const OMITTED = 'Older notes are left out for space; recall reads them.'
 
 /**
  * `preamble` and `notes`, oldest first, within the recent-notes budget: past it the oldest
- * paragraphs give way, and a line says so. A newest paragraph too long on its own is left to
- * the section's cap.
+ * paragraphs give way, and a line says so. Keep the timestamp with a partial section.
  */
 function newestWithin(heading: string, preamble: string, notes: readonly Note[]): string {
 	// Each separator is about a token; the margin covers the rest of the estimate.
 	let room = limits.recent - tokenCount(`${heading}\n\n${preamble}\n\n${OMITTED}`) - 20
 	const blocks: string[] = []
 	let cut = false
-	for (const { day, shell, text } of [...notes].reverse()) {
-		const title = `## ${day}, shell ${shell}`
+	for (const { day, shell, text, time } of [...notes].reverse()) {
+		const stamp = time ? text.split('\n', 1)[0] : ''
+		const title = `## ${day}, shell ${shell}${stamp ? `\n\n${stamp}` : ''}`
+		const body = text.slice(stamp.length).replace(/^\n+/, '')
 		const kept: string[] = []
-		for (const paragraph of text.split(/\n\s*\n/).reverse()) {
-			const cost = tokenCount(paragraph) + 1 + (kept.length === 0 ? tokenCount(title) + 1 : 0)
-			if (cost > room && (kept.length > 0 || blocks.length > 0)) {
+		room -= tokenCount(title) + 1
+		for (const paragraph of body.split(/\n\s*\n/).reverse()) {
+			const cost = tokenCount(paragraph) + 1
+			if (cost > room) {
+				if (!kept.length && !blocks.length) kept.push(newestTokens(paragraph, room - 1))
 				cut = true
 				break
 			}

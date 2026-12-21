@@ -97,7 +97,7 @@ export function memoryTools(
 	register<{ scope: string; path?: string; query?: string }>(
 		'recall',
 		paths.journal
-			? 'Read a skill by its catalogue path, list or read your journal across shells (/<shell>/YYYY-MM-DD.md, with older task notes of that day after it), or browse the KB. Omit path to list the root. With scope daily, query finds the journal lines holding every word.'
+			? 'Read a skill by its catalogue path, list or read your journal across shells (/YYYY-MM-DD.md, /<shell>/YYYY-MM-DD.md or the cited source path), or browse the KB. Omit path to list the root. With scope daily, query finds the journal lines holding every word.'
 			: 'Read a skill by its catalogue path, list or read this task’s daily notes, or browse the KB. Omit path to list the root. With scope daily, query finds the note lines holding every word.',
 		schema(
 			{

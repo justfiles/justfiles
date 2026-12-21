@@ -1,12 +1,14 @@
+import { FileType } from '@justfiles/fs/types'
 import { names, readText } from './files.ts'
-import type { Layout } from './paths.ts'
+import { isId, type Layout, layout } from './paths.ts'
+import { chronological, type Section, sections } from './timeline.ts'
 import type { MemoryVolume as Volume } from './types.ts'
 
-/** One shell's notes of one day, promoted lines left out. */
-export interface Note {
-	day: string
-	shell: string
-	text: string
+export type Note = Pick<Section, 'day' | 'shell' | 'text' | 'time'>
+
+/** A section for display, with the original time and offset only when recorded. */
+export interface JournalEntry extends Omit<Section, 'instant'> {
+	name: string
 }
 
 /** A file of notes: a shell's journal day, or a task's daily file read in place. */
@@ -14,83 +16,151 @@ interface Source {
 	day: string
 	shell: string
 	path: string
-	/** A task's own receipts: bare note ids, which hide only that task's lines. */
-	taskReceipts?: Set<string>
+	/** Task folder, if any. Its bare note IDs hide only this task's lines. */
+	task?: string
 }
 
 const JOURNAL_DAY = /^\d{4}-\d{2}-\d{2}\.md$/
 
-/**
- * Every shell's notes for `days`, oldest first, lines promoted to a KB and empty files left
- * out. A journal also reads every task's daily notes of those days, in place, with their own
- * receipts; a shell's notes of one day from several places come as one.
- */
+function validDay(day: string) {
+	return (
+		/^\d{4}-\d{2}-\d{2}$/.test(day) &&
+		Number.isFinite(Date.parse(day)) &&
+		new Date(day).toISOString().slice(0, 10) === day
+	)
+}
+
+/** Read an inclusive range of calendar days. History includes notes promoted out of memory. */
+export async function readJournal(
+	volume: Volume,
+	agent: string,
+	from: string,
+	to = from
+): Promise<JournalEntry[]> {
+	for (const day of [from, to])
+		if (!validDay(day)) throw new Error(`Invalid journal date: ${day} (expected YYYY-MM-DD)`)
+	if (from > to) throw new Error('Journal dates must be in chronological order')
+	const paths = layout({ agent })
+	const files = (await sources(volume, paths, from === to ? [from] : undefined)).filter(
+		({ day }) => day >= from && day <= to && validDay(day)
+	)
+	const labels = new Map<string, string>()
+	const entries: JournalEntry[] = []
+	for (const { instant, ...part } of await timeline(volume, paths, files)) {
+		const { shell } = part
+		const name = labels.get(shell) ?? (await displayName(volume, paths, shell))
+		labels.set(shell, name)
+		const body = part.time ? part.text.replace(/^[^\n]*\n?/, '') : part.text
+		const text = body.replace(/^\n+|\n+$/g, '')
+		entries.push({ ...part, name, text })
+	}
+	return entries
+}
+
+async function displayName(volume: Volume, paths: Layout, shell: string) {
+	const record =
+		(await readText(volume, paths.shellFile(shell))) ??
+		(await readText(volume, `${paths.shellsDir}/${shell}.json`))
+	if (record) {
+		try {
+			const name = JSON.parse(record)?.name
+			if (typeof name === 'string' && name.trim() && !/[\r\n]/.test(name)) return name.trim()
+		} catch {
+			// A shell record may be incomplete while syncing.
+		}
+	}
+	return shell
+}
+
+/** Read sections in one order for display, recall and active memory. */
+async function timeline(
+	volume: Volume,
+	paths: Layout,
+	files: Source[],
+	active = false
+): Promise<Section[]> {
+	const receipts =
+		active && paths.journal ? await journalReceipts(volume, paths) : new Set<string>()
+	const tasks = new Map<string, Set<string>>()
+	const notes: Section[] = []
+	for (const { day, shell, path, task } of files) {
+		const text = await readText(volume, path)
+		if (!text?.trim()) continue
+		const source = sourceId(paths, path)
+		const parts: Section[] = paths.journal
+			? sections(day, shell, source, text)
+			: [{ day, shell, source, line: 1, text }]
+		if (active && task && !tasks.has(task))
+			tasks.set(task, new Set((await readText(volume, `${task}/promoted`))?.split('\n')))
+		const hidden = task ? tasks.get(task) : undefined
+		for (const part of parts) {
+			if (receipts.size || hidden?.size) {
+				const kept: string[] = []
+				const lines = part.text.split('\n')
+				for (const line of lines) {
+					const id = await noteId(line)
+					if (!hidden?.has(id) && !receipts.has(`${id} ${source}`)) kept.push(line)
+				}
+				if (kept.length < lines.length) part.text = withoutEmptyHeadings(kept).join('\n')
+			}
+			if (active) part.text = part.text.trim()
+			if (part.text) notes.push(part)
+		}
+	}
+	return notes.sort(chronological)
+}
+
+/** Recent context and consolidation omit promoted lines. */
 export async function dailyNotes(
 	volume: Volume,
 	paths: Layout,
 	days: readonly string[]
 ): Promise<Note[]> {
-	const receipts = paths.journal ? await journalReceipts(volume, paths) : new Set<string>()
-	const notes: Note[] = []
-	for (const source of await sources(volume, paths, days)) {
-		const text = (await readText(volume, source.path))?.trim()
-		if (!text) continue
-		let active = text
-		const hidden = source.taskReceipts ?? new Set()
-		if (receipts.size > 0 || hidden.size > 0) {
-			const from = sourceId(paths, source.path)
-			const kept: string[] = []
-			for (const line of text.split('\n')) {
-				const id = await noteId(line)
-				if (!hidden.has(id) && !receipts.has(`${id} ${from}`)) kept.push(line)
-			}
-			active = withoutEmptyHeadings(kept).join('\n').trim()
-		}
-		if (!active) continue
-		const same = notes.find((note) => note.day === source.day && note.shell === source.shell)
-		if (same) same.text = `${same.text}\n\n${active}`
-		else notes.push({ day: source.day, shell: source.shell, text: active })
-	}
-	return notes.sort((a, b) => a.day.localeCompare(b.day) || a.shell.localeCompare(b.shell))
+	return timeline(volume, paths, await sources(volume, paths, days), true)
 }
 
 /**
- * The files of notes for `days`: in a journal each shell's day and each task's daily files;
- * otherwise this task's, or the single Volume's, daily files with their receipts.
+ * The agent's flat contributions, older shell days and task folders. A task or a single
+ * Volume sees just its own daily directory. Only discovered files can be opened by recall.
  */
 export async function sources(
 	volume: Volume,
 	paths: Layout,
-	days: readonly string[]
+	days?: readonly string[]
 ): Promise<Source[]> {
 	const found: Source[] = []
-	if (paths.journal) {
-		for (const shell of await shells(volume, paths))
-			for (const day of days) found.push({ day, shell, path: paths.daily(day, shell) })
-	}
-	const dirs = paths.legacyDaily
-		? (await names(volume, paths.legacyDaily)).map((task) => `${paths.legacyDaily}/${task}`)
-		: [paths.dailyDir]
-	for (const dir of dirs) {
-		const files = await names(volume, dir)
-		if (files.length === 0) continue
-		// A single Volume's notes have no promotions to hide.
-		const taskReceipts = paths.userMemory
-			? new Set((await readText(volume, `${dir}/promoted`))?.split('\n').filter(Boolean))
-			: undefined
-		for (const name of files) {
-			const day = days.find((day) => name.startsWith(`${day}.`) && name.endsWith('.md'))
-			if (day === undefined) continue
-			const shell = name.slice(day.length + 1, -'.md'.length)
-			found.push({ day, shell, path: `${dir}/${name}`, taskReceipts })
+	if (paths.journal)
+		for (const shell of await shells(volume, paths)) {
+			const dir = paths.shellSessions(shell)
+			// For recent memory, look up known dates without listing every transcript.
+			const files = days
+				? days.map((day) => `${day}.md`)
+				: await names(volume, dir, FileType.Regular)
+			for (const name of files)
+				if (JOURNAL_DAY.test(name))
+					found.push({ shell, day: name.slice(0, 10), path: `${dir}/${name}` })
+		}
+
+	async function daily(dir: string, task?: string) {
+		for (const name of await names(volume, dir, FileType.Regular)) {
+			const match = name.match(/^(\d{4}-\d{2}-\d{2})\.(.+)\.md$/)
+			if (!match) continue
+			const [, day, shell] = match
+			if ((!days || days.includes(day)) && (!paths.journal || isId(shell)))
+				found.push({ day, shell, path: `${dir}/${name}`, task })
 		}
 	}
+	await daily(paths.dailyDir, !paths.journal && paths.userMemory ? paths.dailyDir : undefined)
+	if (paths.journal)
+		for (const task of await names(volume, paths.dailyDir, FileType.Directory)) {
+			const dir = `${paths.dailyDir}/${task}`
+			await daily(dir, dir)
+		}
 	return found
 }
 
-/** The shells with a directory in the journal: every entry but a shell record of the task layout. */
-async function shells(volume: Volume, paths: Layout): Promise<string[]> {
-	return (await names(volume, paths.shellsDir)).filter((name) => !name.endsWith('.json'))
+function shells(volume: Volume, paths: Layout): Promise<string[]> {
+	return names(volume, paths.shellsDir, FileType.Directory)
 }
 
 /** Every shell's receipts, each `<note id> <source>`: a line promoted from that file only. */
@@ -107,65 +177,28 @@ export function sourceId(paths: Layout, path: string): string {
 	return path.startsWith(`${paths.dir}/`) ? path.slice(paths.dir.length + 1) : path
 }
 
-/** A day of notes as `recall` reads it: where it shows it, its day, and the file on the Volume. */
-interface DayFile {
-	shell: string
-	day: string
-	path: string
-	/** The task-scoped notes this day was read from in place, as a receipt names them. */
-	legacy?: string
-}
-
 /**
- * Every day of notes `recall` reads: in a journal each shell's days and, in place, every task's
- * daily files, under the shell that wrote them; otherwise this task's daily files.
- */
-async function dayFiles(volume: Volume, paths: Layout): Promise<DayFile[]> {
-	const found: DayFile[] = []
-	if (paths.journal)
-		for (const shell of await shells(volume, paths))
-			for (const name of await names(volume, `${paths.shellsDir}/${shell}`))
-				if (JOURNAL_DAY.test(name))
-					found.push({ shell, day: name.slice(0, 10), path: `${paths.shellsDir}/${shell}/${name}` })
-	const dirs = paths.legacyDaily
-		? (await names(volume, paths.legacyDaily)).map((task) => `${paths.legacyDaily}/${task}`)
-		: [paths.dailyDir]
-	for (const dir of dirs)
-		for (const name of await names(volume, dir)) {
-			const match = name.match(/^(\d{4}-\d{2}-\d{2})\.(.+)\.md$/)
-			if (!match) continue
-			const path = `${dir}/${name}`
-			found.push({
-				shell: match[2] as string,
-				day: match[1] as string,
-				path,
-				...(paths.journal ? { legacy: sourceId(paths, path) } : {})
-			})
-		}
-	return found
-}
-
-/**
- * The journal as `recall` shows it: the shells at `/`, a shell's days at `/<shell>`, and a
- * day's notes at `/<shell>/YYYY-MM-DD.md`, with each task's notes of that day after its own.
- * Shell records, transcripts and receipts stay out.
+ * A merged /YYYY-MM-DD.md, the original /<shell>/YYYY-MM-DD.md or an exact citation.
+ * Only names discovered as journal files are eligible.
  */
 export async function journalEntry(volume: Volume, paths: Layout, path: string): Promise<string> {
 	const [shell, day, ...rest] = path.split('/').filter(Boolean)
-	const files = await dayFiles(volume, paths)
+	const files = await sources(volume, paths)
+	const direct = files.find((file) => `/${sourceId(paths, file.path)}` === path)
+	if (direct) return (await readText(volume, direct.path)) ?? ''
 	if (shell === undefined) return [...new Set(files.map((file) => file.shell))].sort().join('\n')
 	const own = files.filter((file) => file.shell === shell)
-	if (rest.length === 0 && own.length > 0) {
-		if (day === undefined)
-			return [...new Set(own.map((file) => `${file.day}.md`))].sort().join('\n')
-		const parts: string[] = []
-		for (const file of own.filter((file) => `${file.day}.md` === day)) {
-			const text = (await readText(volume, file.path)) ?? ''
-			parts.push(file.legacy ? `From the task notes ${file.legacy}:\n${text}` : text)
-		}
-		if (parts.length > 0) return parts.join('\n\n')
-	}
-	throw new Error('No such entry')
+	if (day === undefined && own.length > 0)
+		return [...new Set(own.map((file) => `${file.day}.md`))].sort().join('\n')
+	const selected = (day ? own : files).filter((file) => `${file.day}.md` === (day ?? shell))
+	if (rest.length || !selected.length) throw new Error('No such entry')
+	const parts = await timeline(volume, paths, selected)
+	return parts
+		.map(({ source, text }) => {
+			if (day === undefined || selected.length > 1) return `From ${source}:\n${text}`
+			return selected[0].task ? `From the task notes ${source}:\n${text}` : text
+		})
+		.join('\n\n')
 }
 
 /**
@@ -181,25 +214,34 @@ export async function searchNotes(
 	const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
 	if (terms.length === 0) throw new Error('Give words to search for')
 	const hits: string[] = []
-	const files = (await dayFiles(volume, paths)).sort(
-		(a, b) => a.day.localeCompare(b.day) || a.path.localeCompare(b.path)
-	)
-	for (const file of files) {
-		const at = paths.journal
-			? `/${file.shell}/${file.day}.md`
-			: file.path.slice(paths.dailyDir.length)
-		const from = file.legacy ? ` (from ${file.legacy})` : ''
-		for (const line of ((await readText(volume, file.path)) ?? '').split('\n')) {
-			const flat = line.replace(/\s+/g, ' ').trim()
-			if (flat && terms.every((term) => flat.toLowerCase().includes(term)))
+	let older = 0
+	// Merge one day at a time so searching never holds the entire diary in memory.
+	const days = new Map<string, Source[]>()
+	for (const file of await sources(volume, paths)) {
+		const files = days.get(file.day) ?? []
+		files.push(file)
+		days.set(file.day, files)
+	}
+	for (const [day, files] of [...days].sort(([a], [b]) => a.localeCompare(b))) {
+		const entries = await timeline(volume, paths, files)
+		for (const { shell, text, source, line } of entries) {
+			const at = paths.journal ? `/${shell}/${day}.md` : `/${day}.${shell}.md`
+			for (const [i, value] of text.split('\n').entries()) {
+				const flat = value.replace(/\s+/g, ' ').trim()
+				if (!flat || !terms.every((term) => flat.toLowerCase().includes(term))) continue
+				const from = paths.journal ? ` (from ${source}, line ${line + i})` : ''
 				hits.push(`${at}${from}: ${flat.length > 300 ? `${flat.slice(0, 300)}…` : flat}`)
+				if (hits.length > limit) {
+					hits.shift()
+					older++
+				}
+			}
 		}
 	}
 	if (hits.length === 0) return 'No matches.'
-	const older = hits.length - limit
 	return [
 		...(older > 0 ? [`${older} older matches not shown; use more words.`] : []),
-		...hits.slice(-limit)
+		...hits
 	].join('\n')
 }
 

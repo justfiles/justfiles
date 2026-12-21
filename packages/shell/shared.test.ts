@@ -164,7 +164,7 @@ function readsNote(seen: string[]) {
 	]
 }
 
-/** The files in this shell's directory of `agent`, its journal and session transcripts. */
+/** The files in this shell's directory of `agent`, its session transcripts. */
 async function shellFiles(agent = 'main') {
 	const names = await readdir(join(home, 'agents', agent, 'shells', SHELL)).catch(() => [])
 	return names.filter((name) => name !== 'shell.json').sort()
@@ -337,13 +337,15 @@ it('answers clients in two roots in one conversation, across a restart and an up
 		await stop()
 	}
 	const today = new Date().toISOString().slice(0, 10)
-	expect(await shellFiles()).toContain(`${today}.md`)
+	expect(await shellFiles()).toEqual([session])
 	const journal = await readFile(
-		join(home, 'agents', 'main', 'shells', SHELL, `${today}.md`),
+		join(home, 'agents', 'main', 'daily', `${today}.${SHELL}.md`),
 		'utf8'
 	)
 	expect(journal).toContain('Ken lacks config.h; Justfiles generates it.')
-	expect(await readdir(join(home, 'agents', 'main', 'daily'))).toEqual([task])
+	expect((await readdir(join(home, 'agents', 'main', 'daily'))).sort()).toEqual(
+		[task, `${today}.${SHELL}.md`].sort()
+	)
 
 	// Starting again, as a second upgrade would, opens no fresh session; nothing old was touched.
 	const before = await shellFiles()
