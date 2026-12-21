@@ -4,18 +4,21 @@
 continuous conversation on a shell. The person can move between projects
 while talking. A workspace tells Ghost where to act on this request.
 A knowledge base (KB) tells it where to look up and record established
-facts. Neither selects a conversation.
+facts. Neither selects a conversation. Enable [companion mode](COMPANION.md#what-the-user-controls)
+once to follow activity across Emacs. Switching projects alone causes
+no inference.
 
-The [shell](../shell/selection.ts) selects one daemon and
-database by home and agent. Each request carries its workspace and KB as
-its origin, and each turn binds its tools to that origin. Notes go to the
-shell journal below, and transcripts to a file per session in the shell's
-directory. Recall reads the shell journal across shells, with each task's
-older notes in place, and the transcript tool searches every session file
-and task-scoped day file, citing a passage by its file and entry numbers.
-Enable [companion mode](COMPANION.md#what-the-user-controls)
-once to follow activity across Emacs. A workspace change needs no
-second summon and causes no inference on its own.
+**One diary.** Sensei remembers the morning's MacBook setup and the
+afternoon's Linux build as one day. Each shell runs its own tools and
+keeps its live conversation local. Sensei can look up a past exchange
+from either machine once the files sync.
+
+**Today** the [shell](../shell/selection.ts) selects one daemon and
+database per home and agent on this device. Every turn binds its tools to
+the request's origin. Ghost already reads notes from all shells, grouped
+by day and shell ID. It writes notes beside the session transcripts.
+The [shell setup](#shell-setup) and [daily journal](#daily-journal) below
+describe the next changes. The existing session and transcript formats stay.
 Embedders supplying a single `Volume` keep the existing `/.ghost` layout
 and shared consolidation.
 
@@ -136,7 +139,7 @@ recall. Preserve their dates, shell IDs and original source references.
 Unknown old workspace hashes can stay unknown. Never combine private
 histories from different homes or agents.
 
-Write new entries only to the shell layout below. A restart or an
+Use the [Ghost home](#ghost-home) layout for new entries. A restart or an
 interrupted upgrade must neither duplicate an entry nor make an older file
 unreadable. Explain the broader recall scope before upgrading a home that
 previously relied on workspace separation.
@@ -196,7 +199,8 @@ homes. Enforce filesystem permissions at the host.
 | Scope | Keep here | Who sees it by default |
 | --- | --- | --- |
 | User | Profile, stable personal facts, preferences and goals | All of the user's agents across KBs |
-| Agent | Soul, avatar, experience, reflections, daily notes and transcripts | That agent across its shells |
+| Agent | Soul, avatar, experience, reflections and daily journal | That agent across its shells |
+| Shell | Local identity, capabilities, live state and the sessions recorded here | Local tools and live conversation on this shell. The same agent can search synced transcripts on demand |
 | KB | Verifiable facts, evidence, references and documented decisions | Anyone using that KB |
 
 A KB can record who held a view or made a decision and why. An agent's
@@ -206,11 +210,51 @@ belongs in the KB with the decision record as evidence. “The user prefers
 seeing trade-offs before a recommendation” belongs in user memory if it is
 a general preference.
 
+### Shell setup
+
+A shell is one installation of Ghost. Its local `shell.json` identifies it
+across homes, agents, workspaces and restarts. Use `GHOST_SHELL_DIR` when
+set, otherwise the platform's [local state directory](../shell/paths.ts).
+On macOS the record is `~/Library/Application Support/ghost/shell.json`.
+The copies in agent directories describe machines that wrote history.
+Never choose the local identity by searching those copies.
+
+**Proposed first run.** Keep automatic setup silent. A user who wants a
+specific ID can run `ghost init` before first use. Offer defaults for the
+ID and display name interactively and accept both as flags for scripts.
+
+```sh
+ghost init --id mbp --name "Work MacBook Pro"
+ghost shell
+```
+
+- Generate a readable device prefix and six random lowercase hex digits
+  by default, for example `mbp-a3f921` or `linux-b937ac`. Fall back to the
+  platform when the model is unknown. An explicit ID such as `mbp` stands
+  on its own. Require a safe, portable filename component.
+- The ID is permanent. Initialization and concurrent first starts share
+  one locked creation path. Repeating setup shows the saved identity.
+  Reject an attempt to replace its ID. **No ID rename or migration.**
+  Existing installations keep their UUIDs and filenames.
+- The display `name` defaults to the hostname. Edit it in the local record
+  and restart Ghost to refresh the published name. Renaming the computer
+  never moves a file. `ghost shell` shows the ID, name, kind and local
+  record path.
+- Keep a random UUID inside the record to distinguish installations that
+  independently chose the same short ID. For an older installation,
+  its existing UUID serves both purposes. Never put the extra UUID in a new filename.
+  Refuse to claim a known ID owned by another installation. Check the
+  destination before publishing or appending. If two offline users pick
+  the same ID, file sync can conflict before Ghost sees either copy.
+  Unique IDs per installation remain necessary.
+
 ### Ghost home
 
 The shell resolves `GHOST_HOME`, defaulting to `~/.ghost`. The user can put
 it on a synced volume. Ghost requires no particular workspace or KB layout
 and no longer needs `~/files` as a common parent.
+
+**Proposed layout for Sensei on two machines**
 
 ```text
 ~/.ghost/
@@ -220,32 +264,95 @@ and no longer needs `~/files` as a common parent.
     core.md
   skills/
   agents/
-    <id>/
+    sensei/
       soul.md
       avatar.png
       core.md
-      shells/
-        <shell-id>/
-          shell.json
-          2026-12-19.md
-          2026-12-19T091500.jsonl
-          2026-12-20.md
-          2026-12-20T090000.jsonl
-          2026-12-20T103000.jsonl
       skills/
+      daily/
+        2026-12-19.mbp.md
+        2026-12-20.linux-b937ac.md
+        2026-12-20.mbp.md
+      shells/
+        mbp/
+          shell.json
+          2026-12-20T090000.jsonl
+          2026-12-20T210000.jsonl
+        linux-b937ac/
+          shell.json
+          2026-12-20T143000.jsonl
 ```
 
-The user can inspect and edit the Markdown. Shared skills are available
-to every agent. Each agent can also have its own skills. Each shell writes
-its own files and can read this agent's history from the other shells.
-`shell.json` describes that device. Keep live SQLite state, locks, sockets
-and credentials local, outside the portable home.
+Shared skills are available to every agent. Each agent can also have its
+own skills. Keep live SQLite state, locks, sockets and credentials local,
+outside the portable home. Reading another shell's history grants no access
+to its machine or tools.
 
-- **Journal.** Append useful notes from all workspaces to one
-  `YYYY-MM-DD.md` per agent and shell, dated when written in the configured
-  time zone. Use a time and a short place name where helpful. Multiple
-  sessions can contribute to a day. A session can span midnight.
-- **Transcript.** One `YYYY-MM-DDTHHmmss.jsonl` per session, named by its
+**Finding this shell.** Extend `ghost context` with `shellId` and
+`historyDir`. For Sensei on `mbp`, the latter is the absolute path to
+`agents/sensei/shells/mbp` in the selected home. Return null for both
+before setup. Inspection must leave first-run choices open. In Emacs,
+`M-x ghost-open-history` opens that directory in Dired for the selected
+home and agent. Resolve it locally, without a synced `current` symlink.
+
+### Daily journal
+
+Write one editable `daily/YYYY-MM-DD.<shell-id>.md` per contributing
+shell under the agent. Each shell appends only to its own file, even
+when offline. All workspaces and sessions on that shell share the file.
+Create it on the first useful note. The filename records the source once.
+For example, `2026-12-20.mbp.md` might contain
+
+```markdown
+### 09:15:00 +13:00
+
+Configured Emacs on the MacBook.
+
+### 21:30:00 +13:00
+
+Decided to run a clean build on both machines.
+```
+
+Use the time of writing. Use the shared home's configured `timeZone`
+for consistent calendar dates across devices, with the existing local
+fallback. Keep the UTC offset on each timestamp for travel and repeated
+clock hours. The session boundary remains independent of midnight.
+
+**Read by day.** Select dates inclusively from the filename prefix.
+Within a day, interleave timed sections by instant across all shells.
+Break ties by source path and position in the file. Resolve the display
+name from that shell's record, falling back to its ID. For example, if
+the Linux shell contributes a note at 14:35, the combined view reads
+
+```text
+2026-12-20
+09:15 · Work MacBook Pro   Configured Emacs on the MacBook.
+14:35 · Linux              Fixed a missing header in the build.
+21:30 · Work MacBook Pro   Decided to run a clean build on both machines.
+```
+
+Generate this view on demand. Keep the Markdown as the only diary on disk.
+Use the same ordering for recent context, recall and consolidation, retaining
+the original file and position for citations and promotion receipts. Apply
+the recent-notes budget after merging, keeping the newest entries in chronological order.
+Preserve undated passages under their file's day with no invented time.
+
+The proposed `ghost journal` reads today, `ghost journal 2026-01-02` reads
+one day and `ghost journal 2026-01-01 2026-01-07` reads an inclusive range.
+`M-x ghost-journal` displays the same view for the selected agent.
+These reads need no model call. Plain globbing such as
+`daily/2026-01-0[1-7].*.md` selects the same week's new files for inspection.
+
+**Existing homes.** Read `shells/<id>/YYYY-MM-DD.md` and
+`daily/<task>/YYYY-MM-DD.<id>.md` in place alongside the flat files.
+Read older headings as written and preserve their source references.
+Keep promoted lines out of active memory and avoid duplicating notes on
+a same-day upgrade. Leave the single-Volume layout unchanged. Moving
+to the flat journal and editing a display name both preserve the live session.
+
+### Session transcripts
+
+- **Files.** One `YYYY-MM-DDTHHmmss.jsonl` per session, named by its
   local start time: when its first entry was said, a handoff or the first
   ask. A session with no entries leaves no file. Reserve the name
   exclusively. On collision only, try `-1`, `-2` and so on before the
@@ -352,7 +459,8 @@ required isolation at the tool and filesystem boundaries.
 
 ### Checks for a continuous conversation
 
-Verified in December 2026 with the CLI and Emacs 31.1. A live model
+The December 2026 trial covered the existing shell directories with the
+CLI and Emacs 31.1. A live model
 followed a question between worktrees, cited the earlier exchange after
 two resets and a restart, and recalled a journal entry on a second shell.
 A scripted model let us check the exact inputs and tool reads for late
@@ -445,7 +553,7 @@ Take notes at reset and compaction, and on an explicit request to remember.
 A workspace switch alone needs no extraction. Keep useful decisions, plans
 and unresolved questions. Distinguish witnessed activity from what the
 user said. Empty or repeated material adds nothing. Consolidate across the
-agent's journals into bounded private core memory. Promote a stable user
+agent's journal into bounded private core memory. Promote a stable user
 preference to shared memory only when justified.
 
 **Memory must make sense with the KB disconnected.** Once a KB write
