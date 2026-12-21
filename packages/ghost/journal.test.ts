@@ -276,8 +276,9 @@ describe('the shell journal', () => {
 
 		const section = recent[0] ?? ''
 		expect(section).toContain('## 2026-10-19, shell laptop\n\n- Legacy yesterday.')
+		expect(section).toContain('## 2026-10-20, shell mac\n\n- Legacy today.')
 		expect(section).toContain(
-			'## 2026-10-20, shell mac\n\n### 00:30, remembered\n\n- Journal today.\n\n- Legacy today.\n\n- Legacy promoted.'
+			'## 2026-10-20, shell mac\n\n### 00:30, remembered\n\n- Journal today.'
 		)
 		// Hidden in t1 by its receipt, shown once from t2, which has none.
 		expect(section.split('Legacy promoted.')).toHaveLength(2)
@@ -330,7 +331,12 @@ describe('the shell journal', () => {
 			'/agents/ada/shells/mac/2026-10-20.md',
 			'### 09:00, remembered\n\n- Mac lesson.'
 		)
-		await put(home, '/agents/ada/shells/phone/2026-10-20.md', '- Phone lesson.')
+		await put(
+			home,
+			'/agents/ada/daily/2026-10-20.mac.md',
+			'### 09:00:00 +13:00\n- First build.\n\n### 20:00:00 +13:00\n- Last build.'
+		)
+		await put(home, '/agents/ada/daily/2026-10-20.phone.md', '### 14:00:00 +13:00\n- Middle build.')
 		await put(home, '/agents/ada/daily/t1/2026-10-20.mac.md', '- Task lesson.\n- Promoted.')
 		await put(
 			home,
@@ -354,9 +360,15 @@ describe('the shell journal', () => {
 			expect(dec(await home.readFile('/agents/ada/core.md'))).toContain('- Works in small steps.')
 		)
 		expect(requests[0]).toContain(
-			'# Daily notes, 2026-10-20, shell mac\n\n### 09:00, remembered\n\n- Mac lesson.\n\n- Task lesson.'
+			'# Daily notes, 2026-10-20, shell mac\n\n### 09:00, remembered\n\n- Mac lesson.'
 		)
-		expect(requests[0]).toContain('# Daily notes, 2026-10-20, shell phone\n\n- Phone lesson.')
+		expect(requests[0]).toContain('- Task lesson.')
+		expect(requests[0]).toContain('# Daily notes, 2026-10-20, shell phone')
+		expect(requests[0].match(/\w+ build\./g)).toEqual([
+			'First build.',
+			'Middle build.',
+			'Last build.'
+		])
 		expect(requests[0]).not.toContain('Promoted.')
 	})
 
@@ -365,17 +377,46 @@ describe('the shell journal', () => {
 		const many = (label: string) =>
 			Array.from({ length: 200 }, (_, i) => `- ${label} note ${i} about the garden.`).join('\n\n')
 		await put(home, '/agents/ada/shells/phone/2026-10-19.md', many('Old'))
-		await put(home, '/agents/ada/shells/mac/2026-10-20.md', many('New'))
+		await put(
+			home,
+			'/agents/ada/daily/2026-10-20.mac.md',
+			`### 09:00:00 +13:00\n\n${many('Morning')}\n\n### 21:00:00 +13:00\n\n- Evening.`
+		)
+		await put(
+			home,
+			'/agents/ada/daily/2026-10-20.phone.md',
+			`### 14:00:00 +13:00\n\n${many('New')}`
+		)
 		const ghost = await start(home)
 		const recent = answering()
 		await ghost.ask('ok', { id: '1' })
 
 		const section = recent[0] ?? ''
 		expect(tokenCount(section)).toBeLessThanOrEqual(limits.recent)
+		expect(section).toContain('### 14:00:00 +13:00')
 		expect(section).toContain('- New note 199 about the garden.')
+		expect(section).not.toContain('Morning note')
+		expect(section).toMatch(/New note 199.*21:00:00.*Evening\./s)
 		expect(section).toContain('Older notes are left out for space; recall reads them.')
 		expect(section).not.toContain('Old note 0 ')
 		expect(section).not.toContain('Section truncated')
+	})
+
+	it('keeps the tail of a newest paragraph longer than the whole budget', async () => {
+		const home = volume(memStore())
+		await put(
+			home,
+			'/agents/ada/daily/2026-10-20.phone.md',
+			`### 14:00:00 +13:00\n\nStart ${'中文🙂 '.repeat(2000)}Finish`
+		)
+		const ghost = await start(home)
+		const recent = answering()
+		await ghost.ask('ok', { id: '1' })
+		const section = recent[0] ?? ''
+		expect(tokenCount(section)).toBeLessThanOrEqual(limits.recent)
+		expect(section).toContain('### 14:00:00 +13:00')
+		expect(section).toContain('Finish')
+		expect(section).not.toContain('Start')
 	})
 
 	it('lets recall read journal days only, never transcripts, receipts or shell records', async () => {
