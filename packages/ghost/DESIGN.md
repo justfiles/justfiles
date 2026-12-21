@@ -1,12 +1,12 @@
 # Ghost design
 
-**Design target, December 2026.** One person talks to one agent in one
+**One conversation.** One person talks to one agent in one
 continuous conversation on a shell. The person can move between projects
 while talking. A workspace tells Ghost where to act on this request.
 A knowledge base (KB) tells it where to look up and record established
 facts. Neither selects a conversation.
 
-**Today** the [shell](../shell/selection.ts) selects one daemon and
+The [shell](../shell/selection.ts) selects one daemon and
 database by home and agent. Each request carries its workspace and KB as
 its origin, and each turn binds its tools to that origin. Notes go to the
 shell journal below, and transcripts to a file per session in the shell's
@@ -351,6 +351,13 @@ Device Bash can reach beyond the workspace. The host must enforce any
 required isolation at the tool and filesystem boundaries.
 
 ### Checks for a continuous conversation
+
+Verified in December 2026 with the CLI and Emacs 31.1. A live model
+followed a question between worktrees, cited the earlier exchange after
+two resets and a restart, and recalled a journal entry on a second shell.
+A scripted model let us check the exact inputs and tool reads for late
+builds, a lost reply and the 04:00 rollover. The [upgrade sequence](#existing-installations)
+explains how to keep histories separate.
 
 - Summon once in Ken. Start a build there, then edit and build in
   Justfiles before Ken finishes. Both builds appear in one activity log.

@@ -11,7 +11,7 @@ texts, [builds](#builds) and [looks](#looks). The
 shell](DESIGN.md#conversation-state), a change of workspace or KB keeps
 the conversation and the summon. Each activity carries the workspace and
 KB of its source, as [what a summon covers](#what-the-user-controls)
-describes; the trial of the whole flow is still to come.
+describes. See the [continuity checks](DESIGN.md#checks-for-a-continuous-conversation).
 
 Enable the companion once. It follows the work you do in Emacs across
 repositories, worktrees and loose files. Switching buffers alone sends
@@ -228,7 +228,10 @@ from the directory of ghost.el on `load-path`:
   source. Use its real local project root, including a nested project's
   own root, or the directory of a loose file. A pin for asks must never
   relabel activity from another root. Capture the origin before deferring
-  any work. An observation never gains access to KB tools.
+  any work. A change to `GHOST_KB`, including `-` to detach, applies to
+  the next lookup unless `ghost-kb` overrides it. If `ghost context`
+  fails, the next edit retries. The first successful lookup starts the
+  baseline. An observation never gains access to KB tools.
 - `ghost-companion-look` sends the region, else the 20 lines either side
   of point, with pending activity for that origin. It works in any local
   file of the same home and agent, including a repo opened after the
@@ -436,7 +439,9 @@ When it ends, it writes a `command` entry that asks for a look.
   the job, even if the command later changes directory. Mode and directory
   are looked at first, so that no other job has the CLI asked anything.
 - **Whose.** Capture the summon, session and origin at build start.
-  Check the originating home and agent again at completion if the
+  Resolve the build directory with the invoking buffer's KB, including
+  buffer-local settings. A build that triggers a batch supplies the
+  `Build` label. Check the originating home and agent again at completion if the
   source buffer is still live. Never resolve a completion from the
   current buffer. A Ken build can finish while a Justfiles build is
   running. Record each once in its own place, whichever finishes first.
@@ -478,8 +483,10 @@ When it ends, it writes a `command` entry that asks for a look.
   pending when A goes. No binding changes during a retry.
 - **Delivery.** A remark or silence advances only the origin sent,
   through the last sequence number covered by the batch. Interleaved
-  entries from other origins stay pending. Busy waits for the next
-  opportunity. Report a failure and wait for a new look at that origin
+  entries from other origins stay pending. If the daemon replies
+  `busy` to a manual look, the next attempt keeps its `Emacs` label,
+  directory and file, even when the batch includes an earlier build.
+  Report a failure and wait for a new look at that origin
   without blocking others. Retry an unknown outcome once with the same
   ID after at least five seconds and a quiet period.
 - **One at a time.** The quiet clocks and in-flight limit apply across
