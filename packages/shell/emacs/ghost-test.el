@@ -163,6 +163,39 @@
      (should (string-match-p "you › More\\?\n[0-9:]+ .*ghost › Two\\'" (ghost-test--text)))
      (should (eq (get-char-property ghost--partial 'face) 'ghost-latest-time)))))
 
+(ert-deftest ghost-test-voice-follows-only-visible-live-text ()
+  (ghost-test--with-transcript
+   (let ((ghost-voice-mode nil) (visible t) players
+	 (snapshot (ghost-test--snapshot)))
+     (should (file-readable-p ghost--voice-file))
+     (cl-letf (((symbol-function 'ghost--visible-p) (lambda () visible))
+	       ((symbol-function 'make-process)
+		(lambda (&rest _)
+		  (car (push (make-pipe-process :name "voice-test" :noquery t) players)))))
+       (ghost--event '((type . "text") (delta . "off")))
+       (setq ghost-voice-mode t)
+       (setf (alist-get 'busy (alist-get 'status snapshot)) t)
+       (setf (alist-get 'partial (alist-get 'transcript snapshot)) "H")
+       (ghost--event snapshot)
+       (ghost--event '((type . "text") (delta . " \n")))
+       (setq visible nil)
+       (ghost--event '((type . "text") (delta . "e")))
+       (should-not players)
+       (setq visible t)
+       (ghost--event '((type . "text") (delta . "ll")))
+       (ghost--event '((type . "text") (delta . "o")))
+       (should (= 1 (length players)))
+       (should (process-live-p (car players)))
+       (sleep-for 0.25)
+       (should-not (process-live-p (car players)))
+       (ghost--event '((type . "text") (delta . "!")))
+       (should (= 2 (length players)))
+       (ghost--event `((type . "entry")
+		       (entry . ,(ghost-test--entry :id 1 :kind "assistant"
+					    :text "Hello!" :toolCalls []))))
+       (should-not (process-live-p (car players)))
+       (should-not ghost--voice-timer)))))
+
 (ert-deftest ghost-test-streams-an-answer-and-replaces-it-with-the-entry ()
   (ghost-test--with-transcript
    (ghost--event (ghost-test--snapshot

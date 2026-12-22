@@ -28,6 +28,7 @@
 ;;   `ghost-abort'        stop the turn in progress.
 ;;   `ghost-new'          start a new session with a handoff.
 ;;   `ghost-transcript'   show or hide `*ghost*'.
+;;   `ghost-voice-mode'   play soft blips as visible replies stream (macOS).
 ;;   `ghost-context-usage' show starting token counts and model capacity.
 ;;   `ghost-clear'        hide what `*ghost*' shows so far, also after a
 ;;                        restart; the ghost keeps it.  With C-u, show it.
@@ -134,6 +135,10 @@ kill `*ghost*' to draw it again."
 Each gets the transcript entry as an alist, with `text' holding the
 answer; use it for a system notification."
   :type 'hook)
+
+(defcustom ghost-voice-volume 0.5
+  "Playback volume for `ghost-voice-mode', from zero to one."
+  :type 'number)
 
 (defcustom ghost-spinner "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
   "The frames of the spinner on the activity line, one per character.
@@ -1078,6 +1083,7 @@ when non-nil."
   "Clear the unseen mark when `*ghost*' shows; count idle time when hidden."
   (if (ghost--visible-p)
       (ghost--seen)
+    (ghost--stop-voice)
     (when ghost--sprite (ghost--drop-avatar))
     (unless ghost--idle-timer (ghost--arm-idle))))
 
@@ -1696,6 +1702,46 @@ Wake on frame boundaries, including strokes shorter than the activity tick."
   (when ghost--sprite-timer (cancel-timer ghost--sprite-timer))
   (setq ghost--avatar nil ghost--sprite nil ghost--sprite-timer nil ghost--sprite-reply nil))
 
+;;;; Voice
+
+;; The clip repeats a 20 ms pulse at 440 Hz, 28 times a second with gaps.
+;; Keep one player going while text arrives, without queuing sounds.
+(defconst ghost--voice-file
+  (expand-file-name "ghost-voice.wav" (file-name-directory (or load-file-name buffer-file-name))))
+(defvar ghost--voice-player nil)
+(defvar ghost--voice-timer nil)
+
+(defun ghost--stop-voice ()
+  (when ghost--voice-timer (cancel-timer ghost--voice-timer))
+  (when (process-live-p ghost--voice-player) (delete-process ghost--voice-player))
+  (setq ghost--voice-timer nil ghost--voice-player nil))
+
+;;;###autoload
+(define-minor-mode ghost-voice-mode
+  "Play blips while a reply streams into a visible `*ghost*' window.
+Uses macOS afplay.  Adjust the level with `ghost-voice-volume'."
+  :global t :group 'ghost
+  (cond ((not ghost-voice-mode) (ghost--stop-voice))
+        ((not (and (executable-find "afplay") (file-readable-p ghost--voice-file)))
+         (setq ghost-voice-mode nil)
+         (user-error "Ghost voice needs afplay and %s" ghost--voice-file))))
+
+(defun ghost--voice (text)
+  (when (and ghost-voice-mode (> ghost-voice-volume 0)
+	     (ghost--visible-p) (string-match-p "[^[:space:]]" text))
+    (unless (process-live-p ghost--voice-player)
+      (let ((default-directory temporary-file-directory)
+	    (volume (number-to-string (min 1 ghost-voice-volume))))
+	(setq ghost--voice-player
+	      (ignore-errors
+		(make-process :name "ghost-voice" :connection-type 'pipe
+			      :noquery t :sentinel #'ignore
+			      :command (list "afplay" "-v" volume ghost--voice-file))))))
+    (when ghost--voice-timer (cancel-timer ghost--voice-timer))
+    (setq ghost--voice-timer (run-at-time 0.18 nil #'ghost--stop-voice))))
+
+;;;; Transcript events
+
 (defun ghost--working-p (&optional status)
   "Whether STATUS, by default the ghost's, shows a turn being answered.
 An observation is background work: busy, which keeps the watch, but
@@ -1708,6 +1754,7 @@ nothing to show until its remark."
   (let-alist event
     (pcase .type
       ("snapshot"
+       (ghost--stop-voice)
        (setq ghost--status .status ghost--running nil
 	     ghost--session-id .transcript.session
              ghost--turn (and (ghost--working-p) (list (current-time))))
@@ -1726,7 +1773,7 @@ nothing to show until its remark."
        (unless (ghost--visible-p) (ghost--arm-idle)))
       ("error" (message "ghost: %s" .message)))
     (when (ghost--working-p) (setq ghost--sending nil)))
-  (ghost--update-activity)
+  (ghost--update-activity (alist-get 'delta event))
   (force-mode-line-update t))
 
 (defun ghost--set-status (status)
@@ -2104,9 +2151,11 @@ Kept, it would hide the new log's entries up to it."
 
 ;;;; The activity line
 
-(defun ghost--update-activity ()
-  "Follow what the ghost is doing on the activity line, timed from each change."
+(defun ghost--update-activity (&optional delta)
+  "Update the activity line and voice any new live text DELTA."
   (let ((label (ghost--activity-label)))
+    (cond (delta (ghost--voice delta))
+	  ((and ghost--voice-timer (not (eq label 'writing))) (ghost--stop-voice)))
     (unless (equal label (car ghost--activity))
       (setq ghost--activity (and label (cons label (current-time))))
       (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
