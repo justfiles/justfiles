@@ -186,8 +186,8 @@ do compact and banner.  Use `ghost-reload-appearance' to reload the files."
   "The time of the newest message in the transcript.")
 
 (defface ghost-dialogue
-  '((((background light)) :foreground "#fff8e1" :background "#1e3064" :extend t)
-    (t :background "#1e3064" :extend t))
+  '((((background light)) :foreground "#fff8e1" :background "#16244d" :extend t)
+    (t :background "#16244d" :extend t))
   "The latest reply in the transcript.")
 
 (defface ghost-dialogue-edge '((t :foreground "#fff8e1"))
