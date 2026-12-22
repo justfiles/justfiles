@@ -185,6 +185,14 @@ do compact and banner.  Use `ghost-reload-appearance' to reload the files."
 (defface ghost-latest-time '((t :inherit ghost-label :inverse-video t))
   "The time of the newest message in the transcript.")
 
+(defface ghost-dialogue
+  '((((background light)) :foreground "#fff8e1" :background "#1e3064" :extend t)
+    (t :background "#1e3064" :extend t))
+  "The latest reply in the transcript.")
+
+(defface ghost-dialogue-edge '((t :foreground "#fff8e1"))
+  "The sides of the latest reply.")
+
 (defface ghost-mark '((t :inherit warning))
   "The mark on an entry that is not an answer to an ask.")
 
@@ -250,6 +258,9 @@ do compact and banner.  Use `ghost-reload-appearance' to reload the files."
 
 (defvar-local ghost--latest-time nil
   "Overlay highlighting the newest visible message's timestamp.")
+
+(defvar-local ghost--dialogue nil
+  "Overlay framing the latest reply, including one still streaming.")
 
 (defvar ghost--prompting nil
   "The frame where Ghost is reading an ask, or nil.")
@@ -1813,8 +1824,44 @@ A CONTINUATION appends text to an already highlighted streaming reply."
       (when follow (goto-char (point-max)))
       (ghost--follow windows))))
 
+;; Repeat four pixels down each fringe, including on wrapped lines.
+(when (fboundp 'define-fringe-bitmap)
+  (define-fringe-bitmap 'ghost-left [#x0f] nil 8 '(center t))
+  (define-fringe-bitmap 'ghost-right [#xf0] nil 8 '(center t)))
+
+(defconst ghost--dialogue-sides
+  (concat (propertize " " 'display '(left-fringe ghost-left ghost-dialogue-edge))
+	  (propertize " " 'display '(right-fringe ghost-right ghost-dialogue-edge))))
+
+(defconst ghost--dialogue-band
+  (propertize (concat ghost--dialogue-sides
+		      (propertize " " 'display '(space :width (1) :height (4)))
+		      (propertize "\n" 'line-height t))
+	      'face '(:extend t :foreground "#fff8e1" :background "#fff8e1")))
+
+(defun ghost--highlight-reply ()
+  "Frame the last reply without adding anything to the transcript text."
+  (when ghost--dialogue (delete-overlay ghost--dialogue))
+  (goto-char (point-max))
+  (when-let* ((end (if ghost--partial (point-max)
+		     (when (text-property-search-backward 'ghost-answer-end)
+		       (1+ (point)))))
+	      ((text-property-search-backward 'ghost-turn)))
+    ;; Only the streaming overlay grows as more text arrives.
+    (setq ghost--dialogue (make-overlay (point) end nil nil ghost--partial))
+    (overlay-put ghost--dialogue 'face 'ghost-dialogue)
+    (when (display-graphic-p)
+      (overlay-put ghost--dialogue 'line-prefix ghost--dialogue-sides)
+      (overlay-put ghost--dialogue 'wrap-prefix ghost--dialogue-sides)
+      (overlay-put ghost--dialogue 'before-string ghost--dialogue-band)
+      (overlay-put ghost--dialogue 'after-string
+		   (if ghost--partial
+		       (concat (propertize "\n" 'face 'ghost-dialogue) ghost--dialogue-band)
+		     ghost--dialogue-band)))))
+
 (defun ghost--highlight-latest ()
-  "Highlight just the last label's time, leaving the message faces alone."
+  "Highlight the newest timestamp and frame the last reply."
+  (ghost--highlight-reply)
   (goto-char (point-max))
   (if (text-property-search-backward 'ghost-turn)
       (progn
@@ -2192,7 +2239,11 @@ With FOLLOW, windows that showed the end follow it."
                             (eq (overlay-buffer ghost--activity-overlay) buffer))
                  (setq ghost--activity-overlay (make-overlay 1 1)))
                (move-overlay ghost--activity-overlay (point-max) (point-max))
-               (overlay-put ghost--activity-overlay 'after-string text))
+              ;; At the same position an after-string goes inside the
+              ;; reply's lower border, a before-string below it.
+	      (let ((writing (eq (car ghost--activity) 'writing)))
+		(overlay-put ghost--activity-overlay 'after-string (and writing text))
+		(overlay-put ghost--activity-overlay 'before-string (unless writing text))))
               (ghost--activity-overlay
                (delete-overlay ghost--activity-overlay)
                (setq ghost--activity-overlay nil)))

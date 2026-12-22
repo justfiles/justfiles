@@ -151,6 +151,27 @@
        (should (eq (get-char-property (point) 'face) 'ghost-time))
        (should (equal ghost--last-answer "Two."))))))
 
+(ert-deftest ghost-test-dialogue-follows-only-the-latest-reply ()
+  (ghost-test--with-transcript
+   (let* ((first (ghost-test--entry :id 1 :kind "assistant" :text "One"))
+	  (second (ghost-test--entry :id 2 :kind "assistant" :text "Two\nlines"))
+	  (ask (ghost-test--entry :id 3 :kind "user" :text "Next?")))
+     (ghost--event (ghost-test--snapshot first))
+     (ghost--event '((type . "text") (delta . "Tw")))
+     (ghost--event '((type . "text") (delta . "o")))
+     (with-current-buffer "*ghost*"
+       (should (= (overlay-end ghost--dialogue) (point-max)))
+       (should (= (overlay-start ghost--dialogue) (overlay-start ghost--latest-time)))
+       (should-not (memq ghost--dialogue (overlays-at (point-min))))
+       (ghost--event `((type . "entry") (entry . ,second)))
+       (ghost--event `((type . "entry") (entry . ,ask)))
+       (let ((start (overlay-start ghost--dialogue)) (end (overlay-end ghost--dialogue)))
+	 (should (string-suffix-p "ghost › Two\nlines\n" (buffer-substring start end)))
+	 (should (< end (overlay-start ghost--latest-time)))
+	 (ghost--event (ghost-test--snapshot first second ask))
+	 (should (= start (overlay-start ghost--dialogue)))
+	 (should (= end (overlay-end ghost--dialogue))))))))
+
 (ert-deftest ghost-test-ask-before-a-streaming-reply-removes-the-rule ()
   (ghost-test--with-transcript
    (ghost--event (ghost-test--snapshot
@@ -222,8 +243,9 @@
 (defun ghost-test--activity ()
   "The activity line at the end of `*ghost*', nil when there is none."
   (with-current-buffer "*ghost*"
-    (seq-some (lambda (overlay) (overlay-get overlay 'after-string))
-              (overlays-in (point-max) (point-max)))))
+    (when ghost--activity-overlay
+      (or (overlay-get ghost--activity-overlay 'after-string)
+	  (overlay-get ghost--activity-overlay 'before-string)))))
 
 (ert-deftest ghost-test-shows-what-the-ghost-is-doing-at-the-end ()
   (ghost-test--with-transcript
