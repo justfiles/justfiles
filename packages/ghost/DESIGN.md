@@ -77,11 +77,22 @@ another agent or home shows another conversation. A path in an entry
 opens in the workspace of the input it answers, which the watch gives
 with each entry.
 
-The default `ghost-avatar` setting, `portrait`, uses the tab line and header
-line for two rows of text beside one portrait. The first row shows the
-agent's name and status. The second shows model, last reply date when
-space allows, and token counts. Below 52 text columns, Ghost shortens
-the queue and token counts. Choose `compact`, `banner` or nil for a
+The default `ghost-avatar` setting, `scene`, shows Sensei's study in
+graphical Emacs when the selected agent ID is `sensei`. Keep
+`ghost-scene.png` and `ghost-scene.json` beside `ghost-scene.el`. The
+96 px opening stays centered as the sidebar changes width. Below 256 px
+it follows Sensei when he reaches an edge. Above 1280 px the room stays
+centered at its full width. The line below keeps the name and availability,
+adding input tokens, model and last reply date as space permits.
+
+Sensei considers the board while thinking and writes at the desk during
+tool calls and streaming text. A successful foreground answer brings him
+to the glass to speak once. Walks happen only while idle. Activity cuts
+straight to the new pose. Background observations leave the scene alone.
+
+For other agents, terminals or missing artwork, `scene` falls back to
+`portrait`. Select `portrait` explicitly to use the agent's own artwork
+beside two rows of information. Choose `compact`, `banner` or nil for a
 single row. Changes apply to open transcripts. The transcript has its
 own mode line with shortcuts and activity. The global mode line shows the
 agent's name and activity without a second portrait.

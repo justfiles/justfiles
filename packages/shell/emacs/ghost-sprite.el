@@ -7,7 +7,7 @@
 (require 'seq)
 
 (cl-defstruct ghost-sprite-sheet
-  image size columns states state since (tile 0))
+  image size columns states state since (tile 0) next)
 
 (defun ghost-sprite--states (states count)
   "Validate STATES against COUNT tiles and cache each loop's duration."
@@ -64,6 +64,7 @@ Return nil if either file is missing or invalid."
 (defun ghost-sprite-step (sheet &optional state)
   "Sample SHEET at the current time, optionally switching to STATE.
 Return seconds to the next pose, or nil for a still.  Play done once.
+When a clip has successors, pick one at the end instead of looping.
 A delayed tick skips past missed frames instead of replaying them."
   (let* ((now (current-time))
 	 (states (ghost-sprite-sheet-states sheet))
@@ -73,16 +74,18 @@ A delayed tick skips past missed frames instead of replaying them."
       (setf (ghost-sprite-sheet-state sheet) state
 	    (ghost-sprite-sheet-since sheet) now))
     (pcase-let* ((`(,duration ,frames) (alist-get state states))
+		 (choices (or (alist-get state (ghost-sprite-sheet-next sheet))
+			      (and (eq state 'done) [idle])))
 		 (age (time-subtract now (ghost-sprite-sheet-since sheet)))
 		 (elapsed (max 0 (floor (* 1000 (float-time age))))))
-      (if (and (eq state 'done) (>= elapsed duration))
-	  (ghost-sprite-step sheet 'idle)
+      (if (and choices (>= elapsed duration))
+	  (ghost-sprite-step sheet (aref choices (random (length choices))))
 	(let ((ms (% elapsed duration)))
 	  (cl-loop for pair across frames
 		   if (< ms (aref pair 1))
 		   return (progn
 			    (setf (ghost-sprite-sheet-tile sheet) (aref pair 0))
-			    (when (or (eq state 'done) (> (length frames) 1))
+			    (when (or choices (> (length frames) 1))
 			      (/ (- (aref pair 1) ms) 1000.0)))
 		   else do (cl-decf ms (aref pair 1))))))))
 
