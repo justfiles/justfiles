@@ -25,11 +25,10 @@
             (cons event (intern name)))
           (alist-get field data)))
 
-(defun ghost-scene-open (&optional directory key)
+(defun ghost-scene-open (directory key)
   "Open the room in DIRECTORY when its inputs match KEY, or return nil."
-  (let* ((dir (or directory ghost-scene--directory))
-         (png (expand-file-name "ghost-scene.png" dir))
-	 (json (expand-file-name "ghost-scene.json" dir)))
+  (let ((png (expand-file-name "ghost-scene.png" directory))
+	(json (expand-file-name "ghost-scene.json" directory)))
     (when (and (image-type-available-p 'png) (file-readable-p png) (file-readable-p json))
       (condition-case err
 	  (let* ((data (with-temp-buffer
@@ -37,7 +36,7 @@
 			 (json-parse-buffer :object-type 'alist)))
 		 (offsets (alist-get 'offsets data))
 		 (states (ghost-sprite--states (alist-get 'states data) (length offsets)))
-                 (image (and (or (null key) (equal key (alist-get 'key data)))
+                 (image (and (equal key (alist-get 'key data))
                              (create-image png 'png nil :scale 1 :ascent 'center)))
 		 (size (and image (image-size image t))))
             (when image

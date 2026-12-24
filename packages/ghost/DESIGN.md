@@ -86,23 +86,34 @@ space permits.
 
 ### Pair a character with a room
 
-Set `agents/<agent>/appearance.json` under the selected Ghost home. Any
-agent can use the bundled character and room. For example, to use the
-study, save this file and run `M-x ghost-reload-appearance`.
+Emacs reads the character from `agents/<agent>/character/` in the selected
+Ghost home. Renaming the agent carries its character with it. Rooms live
+in the shared `scenes/` directory of that home. The CLI needs no rendering
+settings. The Emacs package ships without character or room artwork.
+
+Put `body.png`, `body.json` and `config.json` together in the character
+directory. For example, this `config.json` selects `scenes/library/` and
+makes the character linger near locations tagged `quiet`.
 
 ```json
-{ "character": "sensei", "scene": "study" }
+{
+  "scene": "library",
+  "idle": {
+    "walkSpeed": 0.85,
+    "staySeconds": 12,
+    "preferences": { "quiet": 4 }
+  }
+}
 ```
 
-Omit `scene` for a portrait. An agent without a selection uses its bundled
-default if one exists. The two asset IDs resolve independently. A complete
-directory in the selected home takes precedence over its namesake under
-[the bundled library](../shell/emacs/appearance/). Use letters, digits,
-hyphens and underscores in IDs. To create a new character or room, copy the
-corresponding example folder under a fresh ID.
+Both fields are optional. Use `{}` for a portrait with default idle
+settings. With a conversation open and `ghost-avatar` set to `scene`,
+use `M-x ghost-preview-scene` to try a room until you change conversations
+or reload. `M-x ghost-select-scene` saves the choice for this agent and
+reloads it. `M-x ghost-reload-appearance` discards a preview and rereads
+the saved files. Scene names allow letters, digits, hyphens and underscores.
 
-* [Character](../shell/emacs/appearance/characters/sensei/) — put `body.png`,
-  `body.json` and `personality.json` in `characters/<character>/`. The native
+* The character atlas uses a shared pixel grid. The native
   32 × 60 drawing starts at (4, 2) in a 40 × 64 cell with pivot (20, 62).
   The 32 × 32 portrait at (4, 1) comes directly from the same cell. Supply
   `stand`, `idle`, `walk`, `think` and `work` clips for each of `front`, `se`,
@@ -116,7 +127,7 @@ corresponding example folder under a fresh ID.
   `talk` also works. A leading cue such as `[angry]` in the first 64 characters
   selects `talk.angry` if available, otherwise neutral speech. The clip owns
   its entire gesture, including any turn. The cue stays in the transcript.
-* [Room](../shell/emacs/appearance/scenes/study/) — put `scene.json` and
+* Each shared room has a `scene.json` and
   `layers.png` in `scenes/<scene>/`. Stack three 1280 × 352 layers vertically
   in room, furniture, foreground order. The opening begins at row 128.
   A location specifies the projected feet at `x`, `foot`, the projected
@@ -125,19 +136,16 @@ corresponding example folder under a fresh ID.
   names to `think` or `work` in `activities`, place actions in `actions`,
   and list allowed idle walks from each location in `paths`.
 
-The study stages thinking at the board and work at the desk. Tool use
-and streaming text share a single writing loop. A completed foreground
+A room can stage thinking at a board and work at a desk. Tool use and
+streaming text share a single writing loop. A completed foreground
 answer triggers speech once. In portrait mode the agent speaks during
 streaming instead. Foreground activity interrupts walking immediately.
 Background observations leave the animation alone.
 
-The bundled study is prebuilt. Other combinations compile in the background
-with Node and ImageMagick 7 (`magick`). The cache under the XDG cache
-directory, `ghost/scenes/`, is keyed by the compiler and all five input
-files. The portrait remains available during compilation or when the tools
-are missing. Rebuild the bundled pair from `packages/shell/emacs` with
-`node ghost-appearance.mjs appearance/characters/sensei appearance/scenes/study .`,
-then run the repository formatter on `ghost-scene.json`.
+Emacs builds each pairing in the background with Node and ImageMagick 7
+(`magick`). The cache under the XDG cache directory, `ghost/scenes/`, is
+keyed by the compiler and all five input files. The portrait remains
+available during compilation or when the tools are missing.
 
 If no room is available, `scene` falls back to `portrait`. Select `portrait`
 explicitly for a character beside two rows of information. Choose

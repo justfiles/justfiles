@@ -165,11 +165,11 @@ function painter(body, atlas, layers, effects) {
 }
 
 const duration = (frames) => frames.reduce((total, [, ms]) => total + ms, 0)
-function compose(body, clips, atlas, layers, scene, personality) {
+function compose(body, clips, atlas, layers, scene, idle) {
 	const { locations, actions, activities, start, paths, effects = {} } = scene
 	for (const state of ['thinking', 'working', 'writing'])
 		assert(['think', 'work'].includes(activities[state]), `Missing or invalid activity ${state}`)
-	const { walkSpeed = 1, staySeconds = 4, preferences = {} } = personality
+	const { walkSpeed = 1, staySeconds = 4, preferences = {} } = idle
 	assert(walkSpeed >= 0.25 && walkSpeed <= 4 && staySeconds >= 1 && staySeconds <= 300)
 	const { draw, backdrop } = painter(body, atlas, layers, effects)
 	const states = Object.create(null),
@@ -314,7 +314,7 @@ function build(character, scene, output, expected) {
 		fileURLToPath(import.meta.url),
 		join(character, 'body.json'),
 		join(character, 'body.png'),
-		join(character, 'personality.json'),
+		join(character, 'config.json'),
 		join(scene, 'scene.json'),
 		join(scene, 'layers.png')
 	]
@@ -331,7 +331,7 @@ function build(character, scene, output, expected) {
 		atlas,
 		decode(room, W, H * 3),
 		JSON.parse(config),
-		JSON.parse(profile)
+		JSON.parse(profile).idle ?? {}
 	)
 	mkdirSync(output, { recursive: true })
 	for (const [ext, bytes] of [
