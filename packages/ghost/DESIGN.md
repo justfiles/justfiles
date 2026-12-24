@@ -77,25 +77,86 @@ another agent or home shows another conversation. A path in an entry
 opens in the workspace of the input it answers, which the watch gives
 with each entry.
 
-The default `ghost-avatar` setting, `scene`, shows Sensei's study in
-graphical Emacs when the selected agent ID is `sensei`. Keep
-`ghost-scene.png` and `ghost-scene.json` beside `ghost-scene.el`. The
-96 px opening stays centered as the sidebar changes width. Below 256 px
-it follows Sensei when he reaches an edge. Above 1280 px the room stays
-centered at its full width. The line below keeps the name and availability,
-adding input tokens, model and last reply date as space permits.
+The default `ghost-avatar` setting, `scene`, shows a room above the agent's
+status in graphical Emacs. The 96 px opening stays centered as the sidebar
+changes width. Below 256 px it follows the character at the edge. Above
+1280 px the room stays centered at its full width. The line below keeps the
+name and availability, adding input tokens, model and last reply date as
+space permits.
 
-Sensei considers the board while thinking and writes at the desk during
-tool calls and streaming text. A successful foreground answer brings him
-to the glass to speak once. Walks happen only while idle. Activity cuts
-straight to the new pose. Background observations leave the scene alone.
+### Pair a character with a room
 
-For other agents, terminals or missing artwork, `scene` falls back to
-`portrait`. Select `portrait` explicitly to use the agent's own artwork
-beside two rows of information. Choose `compact`, `banner` or nil for a
-single row. Changes apply to open transcripts. The transcript has its
-own mode line with shortcuts and activity. The global mode line shows the
-agent's name and activity without a second portrait.
+Emacs reads the character from `agents/<agent>/character/` in the selected
+Ghost home. Renaming the agent carries its character with it. Rooms live
+in the shared `scenes/` directory of that home. The CLI needs no rendering
+settings. The Emacs package ships without character or room artwork.
+
+Put `body.png`, `body.json` and `config.json` together in the character
+directory. For example, this `config.json` selects `scenes/library/` and
+makes the character linger near locations tagged `quiet`.
+
+```json
+{
+  "scene": "library",
+  "idle": {
+    "walkSpeed": 0.85,
+    "staySeconds": 12,
+    "preferences": { "quiet": 4 }
+  }
+}
+```
+
+Both fields are optional. Use `{}` for a portrait with default idle
+settings. With a conversation open and `ghost-avatar` set to `scene`,
+use `M-x ghost-preview-scene` to try a room until you change conversations
+or reload. `M-x ghost-select-scene` saves the choice for this agent and
+reloads it. `M-x ghost-reload-appearance` discards a preview and rereads
+the saved files. Scene names allow letters, digits, hyphens and underscores.
+
+* The character atlas uses a shared pixel grid. The native
+  32 × 60 drawing starts at (4, 2) in a 40 × 64 cell with pivot (20, 62).
+  The 32 × 32 portrait at (4, 1) comes directly from the same cell. Supply
+  `stand`, `idle`, `walk`, `think` and `work` clips for each of `front`, `se`,
+  `east`, `ne`, `back`, `nw`, `west`, `sw`. Name clips like `work-sw`. A bare
+  direction is also accepted for standing. Each frame is a pair of tile
+  index and duration in milliseconds. Set `walkSpeed` as a multiplier and
+  `staySeconds` as the target stay, rounded to whole idle loops. The highest
+  matching tag weight in `preferences` determines the relative chance of
+  visiting a reachable destination. Untagged locations have weight one.
+* Dialogue requires one `talk.neutral` clip. The existing `talk-front` or
+  `talk` also works. A leading cue such as `[angry]` in the first 64 characters
+  selects `talk.angry` if available, otherwise neutral speech. The clip owns
+  its entire gesture, including any turn. The cue stays in the transcript.
+* Each shared room has a `scene.json` and
+  `layers.png` in `scenes/<scene>/`. Stack three 1280 × 352 layers vertically
+  in room, furniture, foreground order. The opening begins at row 128.
+  A location specifies the projected feet at `x`, `foot`, the projected
+  `height` in pixels, `facing`, optional `tags` and whether furniture is in
+  front (`behind`). The dialogue location can omit facing. Map activity
+  names to `think` or `work` in `activities`, place actions in `actions`,
+  and list allowed idle walks from each location in `paths`.
+
+A room can stage thinking at a board and work at a desk. Tool use and
+streaming text share a single writing loop. A completed foreground
+answer triggers speech once. The character then faces the viewer and
+breathes at the dialogue spot for four seconds before resuming its route.
+New foreground activity interrupts the pause. In portrait mode the agent speaks during
+streaming instead. Foreground activity interrupts walking immediately.
+Background observations leave the animation alone.
+
+Emacs builds each pairing in the background with Node and ImageMagick 7
+(`magick`). The cache under the XDG cache directory, `ghost/scenes/`, is
+keyed by the compiler and all five input files. The portrait remains
+available during compilation or when the tools are missing.
+
+If no room is available, `scene` falls back to `portrait`. Select `portrait`
+explicitly for a character beside two rows of information. Choose
+`compact`, `banner` or nil for a single row. Changes apply to open
+transcripts. The transcript has its own mode line with shortcuts and
+activity. The global mode line shows the agent's name and activity
+without a second portrait.
+
+### Standalone portraits
 
 For an animated portrait put `sprites.png` and `sprites.json` beside
 `avatar.png` in the agent directory. The PNG is a grid of square tiles

@@ -49,7 +49,7 @@
 ;; With `ghost-render-markdown', answers are drawn from their Markdown: the
 ;; CLI turns it into HTML, and shr draws that.
 ;;
-;; Sensei's study fills the tab line, with live status in the header below.
+;; An optional animated room fills the tab line, with live status in the header below.
 ;; In a graphical sidebar, asks use a temporary minibuffer-only child
 ;; frame under the transcript.  At full width the usual minibuffer fits.
 ;;
@@ -71,7 +71,7 @@
 (require 'seq)
 (require 'ghost-render)
 (require 'ghost-sprite)
-(require 'ghost-scene)
+(require 'ghost-appearance)
 (require 'subr-x)
 (require 'svg)
 (require 'text-property-search)
@@ -142,14 +142,15 @@ Nil keeps the line still, with only its time counting."
 
 (defcustom ghost-avatar 'scene
   "How `*ghost*' shows the agent's avatar.
-`scene' shows the animated study for the sensei agent in graphical
-Emacs.  Other agents and displays fall back to `portrait'.
+`scene' shows the agent's configured character and room in graphical
+Emacs, falling back to `portrait'.  Use `ghost-select-scene' to save
+a room per agent.
 `portrait' shares a large image between the tab and header lines.
 `compact' and `banner' keep a single row with a small or larger
 image on the right.  Nil keeps a single row without an image.
-In the selected agent directory, portrait uses `sprites.png' with
+In the selected agent directory, portrait falls back to `sprites.png' with
 `sprites.json' when available.  Otherwise it uses `avatar.png', as
-do compact and banner.  Restart the watch to reload the files."
+do compact and banner.  Use `ghost-reload-appearance' to reload the files."
   :type '(choice (const scene) (const portrait) (const compact) (const banner) (const :tag "None" nil))
   :set #'set-default)
 
@@ -277,7 +278,10 @@ Built for the `ghost-avatar' MODE, and again after the watch starts.")
   "Optional sprite sheet for the cached portrait or scene.")
 
 (defvar ghost--sprite-timer nil
-  "One-shot timer for idle and done poses, never used during activity.")
+  "One-shot timer for the next sprite frame, independent of the spinner.")
+
+(defvar ghost--sprite-cue nil
+  "Leading characters of the current reply for an optional [emotion] cue.")
 
 (defvar ghost--sprite-reply nil
   "The foreground turn that delivered a final answer, for the done pose.")
@@ -1308,10 +1312,6 @@ The window stays through `delete-other-windows', as a sidebar does."
 	  ((and both (<= (string-pixel-width both) pixels)) both)
 	  (t model))))
 
-(defun ghost--scene-p ()
-  "Whether to try the bundled study for this conversation."
-  (and (eq ghost-avatar 'scene) (equal (alist-get 'agent ghost--selection) "sensei")))
-
 (defun ghost--scene-status ()
   "Keep availability visible as the room narrows."
   (let* ((cell (frame-char-width))
@@ -1338,7 +1338,7 @@ The window stays through `delete-other-windows', as a sidebar does."
 
 (defun ghost--portrait-row (top)
   "Show the room above status or share a portrait between both rows."
-  (if (and (ghost--scene-p) (ghost--avatar) (ghost-scene-p ghost--sprite))
+  (if (and (eq ghost-avatar 'scene) (ghost--avatar) (ghost-scene-p ghost--sprite))
       (if top
 	  (ghost-scene-row ghost--sprite (- (window-pixel-width) (window-right-divider-width)))
 	(ghost--scene-status))
@@ -1477,40 +1477,103 @@ The window stays through `delete-other-windows', as a sidebar does."
 	      (cdr ghost--turn)) 'done)
 	(t 'idle)))
 
+(defun ghost--speech-pose (state)
+  "Select an authored talking performance for STATE, with neutral fallback."
+  (or (and (eq state (if (ghost-scene-p ghost--sprite) 'done 'writing))
+           ghost--sprite-cue
+           (save-match-data
+             (when (string-match (rx bos (* space) "[" (group lower (* (any "a-z0-9_-"))) "]")
+                                 ghost--sprite-cue)
+               (let ((key (intern-soft (concat "talk." (match-string 1 ghost--sprite-cue)))))
+                 (and key (assq key (ghost-sprite-sheet-states ghost--sprite)) key)))))
+      state))
+
 (defun ghost--sprite-step (&optional state)
   "Sample the avatar once for both header rows.
-Activity has its own clock.  Otherwise wake only for a change of pose."
+Wake on frame boundaries, including strokes shorter than the activity tick."
   (when ghost--sprite-timer
     (cancel-timer ghost--sprite-timer)
     (setq ghost--sprite-timer nil))
   (when ghost--sprite
-    (let ((delay (if (ghost-scene-p ghost--sprite)
-		     (ghost-scene-step ghost--sprite state)
-		   (ghost-sprite-step ghost--sprite state))))
-      (when (and delay (not ghost--activity))
+    (let* ((state (ghost--speech-pose state))
+           (delay (if (ghost-scene-p ghost--sprite)
+		      (ghost-scene-step ghost--sprite state)
+		    (ghost-sprite-step ghost--sprite state))))
+      (when delay
 	(setq ghost--sprite-timer (run-at-time delay nil #'ghost--sprite-tick))))))
 
 (defun ghost--sprite-tick ()
-  "Refresh a resting animation without touching the transcript."
+  "Refresh the animation without touching the transcript."
   (setq ghost--sprite-timer nil)
-  (when (and ghost--sprite (not ghost--activity) (ghost--visible-p))
+  (when (and ghost--sprite (ghost--visible-p))
     (with-current-buffer "*ghost*"
       (ghost--sprite-step)
       (force-mode-line-update))))
+
+(defvar ghost--scene-preview nil
+  "Scene being previewed until a reload or conversation change.")
+
+(defun ghost--end-scene-preview ()
+  (setq ghost--scene-preview nil))
+
+(add-hook 'ghost-selection-change-hook #'ghost--end-scene-preview)
+
+(defun ghost--agent-directory ()
+  "Return the selected agent directory in its own home."
+  (if ghost--selection
+      (let-alist ghost--selection
+        (expand-file-name (concat "agents/" .agent "/") .home))
+    (expand-file-name ".ghost/agents/main/" ghost-root)))
+
+(defun ghost--scene-agent ()
+  (unless ghost--selection (user-error "Open a Ghost conversation first"))
+  (ghost--agent-directory))
+
+(defun ghost--refresh-appearance ()
+  (ghost--drop-avatar)
+  (force-mode-line-update t))
+
+;;;###autoload
+(defun ghost-reload-appearance ()
+  "End any scene preview and read the saved appearance on redisplay."
+  (interactive)
+  (ghost--end-scene-preview)
+  (ghost--refresh-appearance))
+
+;;;###autoload
+(defun ghost-select-scene (name)
+  "Set NAME as the current agent's default scene and reload its artwork."
+  (interactive (list (ghost-appearance-read-scene (ghost--scene-agent) "Select scene: ")))
+  (ghost-appearance-select (ghost--scene-agent) name nil)
+  (ghost-reload-appearance)
+  (unless (eq ghost-avatar 'scene)
+    (message "Saved %s. Set ghost-avatar to scene to show the room" name)))
+
+;;;###autoload
+(defun ghost-preview-scene (name)
+  "Try NAME until switching agent or running `ghost-reload-appearance'."
+  (interactive (list (ghost-appearance-read-scene (ghost--scene-agent) "Preview scene: ")))
+  (unless (eq ghost-avatar 'scene) (user-error "Set ghost-avatar to scene to preview a room"))
+  (ghost-appearance-select (ghost--scene-agent) name t)
+  (setq ghost--scene-preview name)
+  (ghost--refresh-appearance))
 
 (defun ghost--avatar ()
   "Return the cached image for the selected agent and header style."
   (when (and ghost-avatar (display-images-p))
     (unless (eq (car ghost--avatar) ghost-avatar)
       (ghost--drop-avatar)
-      (let ((dir (if ghost--selection
-		     (let-alist ghost--selection
-		       (expand-file-name (concat "agents/" .agent) .home))
-		   (expand-file-name ".ghost/agents/main" ghost-root))))
+      (let ((dir (ghost--agent-directory)))
 	(when (memq ghost-avatar '(scene portrait))
 	  (setq ghost--sprite
-		(or (and (ghost--scene-p) (ghost-scene-open))
-		    (ghost-sprite-open dir ghost--portrait-size)))
+		(let ((preview ghost--scene-preview))
+                  (ghost-appearance-open
+                   dir ghost--portrait-size (eq ghost-avatar 'scene)
+                   (lambda ()
+                     (when (and (eq ghost-avatar 'scene)
+                                (equal dir (ghost--agent-directory))
+                                (equal preview ghost--scene-preview) (ghost--visible-p))
+                       (ghost--refresh-appearance))) preview)))
 	  (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
 	(setq ghost--avatar
 	      (cons ghost-avatar
@@ -1580,13 +1643,16 @@ nothing to show until its remark."
   "Take STATUS as the ghost's, timing its turn from busy to idle."
   (let ((was (ghost--working-p))
         (busy (ghost--working-p status)))
-    (cond ((and busy (not was)) (setq ghost--turn (list (current-time))))
+    (cond ((and busy (not was)) (setq ghost--sprite-cue nil ghost--turn (list (current-time))))
           ((and was (not busy) ghost--turn) (setcdr ghost--turn (current-time)))))
   (setq ghost--status status))
 
 (defun ghost--arrived (entry)
   "Mark ENTRY and pass it to `ghost-notify-functions' if it is a hidden answer."
   (when ghost--sprite
+    (when-let* (((equal (alist-get 'kind entry) "assistant"))
+                (text (alist-get 'text entry)))
+      (setq ghost--sprite-cue (substring text 0 (min 64 (length text)))))
     (setq ghost--sprite-reply
 	  (let-alist entry
 	    (and (ghost--working-p) (equal .kind "assistant")
@@ -1712,10 +1778,20 @@ Its paths lead into the workspace of the input it answers, when known."
   "Add DELTA to the answer being written, starting one when none is."
   (goto-char (point-max))
   (unless ghost--partial
+    (setq ghost--sprite-cue nil)
     (let ((start (point)))
       (ghost--answer-label nil)
       ;; Entries that come in meanwhile go before it: the marker moves past.
       (setq ghost--partial (copy-marker start t))))
+  (when (< (length ghost--sprite-cue) 64)
+    (let ((previous (and ghost--sprite (ghost--speech-pose 'writing)))
+          (left (- 64 (length ghost--sprite-cue))))
+      (setq ghost--sprite-cue
+            (concat ghost--sprite-cue (substring delta 0 (min (length delta) left))))
+      ;; A bracketed cue can arrive in several streaming events.
+      (when (and previous (eq (car ghost--activity) 'writing)
+                 (not (eq previous (ghost--speech-pose 'writing))))
+        (ghost--sprite-step 'writing))))
   (insert delta))
 
 (defun ghost--answer-label (at)
@@ -1949,7 +2025,7 @@ Kept, it would hide the new log's entries up to it."
       (setq ghost--activity (and label (cons label (current-time))))
       (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
     (cond ((and label (not ghost--activity-timer))
-           (let ((interval (if (or ghost-spinner ghost--sprite) 0.1 1)))
+           (let ((interval (if ghost-spinner 0.1 1)))
              (setq ghost--activity-timer
                    (run-at-time interval interval #'ghost--draw-activity))))
           ((and (not label) ghost--activity-timer)
@@ -1972,9 +2048,6 @@ Kept, it would hide the new log's entries up to it."
 With FOLLOW, windows that showed the end follow it."
   (when-let* ((buffer (get-buffer "*ghost*")))
     (with-current-buffer buffer
-      ;; FOLLOW marks an event update, including each streamed text delta.
-      ;; Only the regular activity tick should advance a looping pose.
-      (when (and ghost--sprite ghost--activity (not follow)) (ghost--sprite-step))
       (force-mode-line-update)
       (let ((text (ghost--activity-text))
             (windows (and follow (ghost--followers))))
