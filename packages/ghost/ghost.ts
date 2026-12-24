@@ -230,14 +230,16 @@ async function openOn(
 	const prompt = ghostSections(
 		{
 			kb: !!deps.kb,
-			// The KB of the turn's origin, which pi names by its inputs.
-			async turnKb(inputs, context) {
+			// Resolve both from the input being answered, even after a queue or restart.
+			async turnSources(inputs, context) {
 				const read = {
 					submission: (id: SubmissionId) => storage.submission(id, context),
 					entry: async (id: EntryId) => (await storage.entry(id, context))?.entry
 				}
 				const origin = await runOrigin(read, inputs)
-				return deps.bind && origin.workspace !== undefined ? !!origin.kb : !!deps.kb
+				if (deps.bind && origin.workspace !== undefined)
+					return { kb: !!origin.kb, project: deps.bind.skillFiles?.(origin.workspace) }
+				return { kb: !!deps.kb, project: bindings.skillFiles }
 			},
 			volume,
 			paths,

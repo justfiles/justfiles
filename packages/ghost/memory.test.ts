@@ -82,6 +82,27 @@ describe('sections and memory notes', () => {
 		expect(prompt).not.toContain('You are Computer')
 	})
 
+	it('lists workspace skills beside legacy skills and respects excluded paths', async () => {
+		const world = volume(memStore())
+		await put(
+			world,
+			'/.agents/skills/tea/SKILL.md',
+			'---\ndescription: Make tea.\n---\nBoil water.'
+		)
+		await put(world, '/.agents/skills/hidden/SKILL.md', '---\ndescription: Secret.\n---')
+		await put(world, '/.ghost/skills/coffee.md', '---\ndescription: Make coffee.\n---')
+		const ghost = await openGhost({
+			...depsOn(await openNodeSqliteState(':memory:'), world),
+			deny: ['/.agents/skills/hidden']
+		})
+		open.push(ghost)
+		const prompts = capturePrompts()
+		await ghost.ask('Hello', { id: 'a' })
+		expect(prompts[0]).toContain('/.agents/skills/tea/SKILL.md')
+		expect(prompts[0]).toContain('Make coffee.')
+		expect(prompts[0]).not.toMatch(/Boil water|Secret\./)
+	})
+
 	it('gives the built-in soul when none is written', async () => {
 		const ghost = await openOn(':memory:')
 		const prompts = capturePrompts()

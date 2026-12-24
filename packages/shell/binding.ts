@@ -29,6 +29,10 @@ export function deviceBinding(privateRoot: string): NonNullable<GhostDeps['bind'
 	const device = process.platform === 'darwin'
 	return {
 		...(device ? { bash: 'device' as const } : {}),
+		skillFiles(root) {
+			if (refuseCredentials(privateRoot, root)) return undefined
+			return files(root, privateRoot)
+		},
 		async open({ workspace: root, kb }) {
 			// A moved or unmounted root fails the turn's calls; nothing stands in for it.
 			const real = await realpath(root).catch(() => undefined)

@@ -107,6 +107,65 @@ describe('deviceBinding', () => {
 		)
 	})
 
+	it('lists project skills only in their workspace and reads them from a subdirectory', async () => {
+		const home = join(base, 'home')
+		const skills = join(justfiles, '.agents/skills')
+		const guide = join(skills, 'publish/SKILL.md')
+		await mkdir(join(home, 'skills'), { recursive: true })
+		await mkdir(join(skills, 'publish'), { recursive: true })
+		await mkdir(join(justfiles, 'src'))
+		await writeFile(
+			join(home, 'skills/publish.md'),
+			'---\ndescription: Shared guide.\n---\nHome body'
+		)
+		await writeFile(guide, '---\nname: publish\ndescription: Project guide.\n---\nPrivate body')
+		await symlink(privateRoot, join(skills, 'outside'))
+		await writeFile(join(privateRoot, 'SKILL.md'), '---\ndescription: Hidden guide.\n---')
+		const faux = fauxProvider()
+		const models = createModels()
+		models.setProvider(faux.provider)
+		const prompts: string[] = []
+		const results: string[] = []
+		const capture = (context: { messages: readonly object[] }) => {
+			// A new system message replaces the skills section when the workspace changes.
+			const messages = context.messages as { sections?: { skills?: string | null } }[]
+			prompts.push(
+				messages.findLast((m) => m.sections?.skills !== undefined)?.sections?.skills ?? ''
+			)
+			results.push(JSON.stringify(messages.at(-1)))
+			return fauxAssistantMessage('OK')
+		}
+		faux.setResponses([
+			() =>
+				fauxAssistantMessage(fauxToolCall('read', { path: '/.agents/skills/publish/SKILL.md' }), {
+					stopReason: 'toolUse'
+				}),
+			capture,
+			capture,
+			capture
+		])
+		ghost = await openGhost({
+			bind: deviceBinding(privateRoot),
+			home: { volume: files(home, privateRoot), agent: 'main' },
+			state: await openNodeSqliteState(':memory:'),
+			models,
+			shell: { id: 'test', name: 'Test', kind: 'test' },
+			settings: { model: { provider: 'faux', modelId: 'faux-1' } }
+		})
+		await ghost.ask('Publish.', { id: 'a', origin: { ...origin(justfiles), cwd: '/src' } })
+		await ghost.ask('Here?', { id: 'b', origin: origin(ken) })
+		await writeFile(guide, '---\ndescription: Revised guide.\n---')
+		await ghost.ask('Again.', { id: 'c', origin: origin(justfiles) })
+		expect(prompts[0]).toContain('/.agents/skills/publish/SKILL.md')
+		expect(prompts[0]).toContain('Project guide.')
+		expect(prompts[0]).not.toMatch(/Shared guide|Private body|Hidden guide/)
+		expect(results[0]).toContain('Private body')
+		expect(prompts[1]).toContain('Shared guide.')
+		expect(prompts[1]).not.toContain('/.agents/')
+		expect(prompts[2]).toContain('Revised guide.')
+		expect(prompts[2]).not.toContain('Project guide.')
+	})
+
 	it('refuses a root that is gone and keeps credentials out of reach', async () => {
 		const bind = deviceBinding(privateRoot)
 		await expect(bind.open(origin(join(base, 'gone')))).rejects.toThrow(

@@ -173,7 +173,7 @@ export function volumeEnv(volume: Volume, deny: readonly string[] = [], shell?: 
 		}
 		return env
 	}
-	return { at, read: fs.readSource, close: fs.close }
+	return { at, read: fs.readSource, close: fs.close, skillFiles: fs.skillFiles }
 }
 
 /** Run `fn` on `path` as a pi `Result`: an abort before it starts, or its error as a `FileError`. */

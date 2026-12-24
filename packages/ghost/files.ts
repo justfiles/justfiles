@@ -2,7 +2,11 @@ import type { FileType } from '@justfiles/fs/types'
 import type { MemoryVolume as Volume } from './types.ts'
 
 /** A directory's entry names, sorted so the prompt is the same on every backend; none if missing. */
-export async function names(volume: Volume, dir: string, type?: FileType): Promise<string[]> {
+export async function names(
+	volume: Pick<Volume, 'readdir'>,
+	dir: string,
+	type?: FileType
+): Promise<string[]> {
 	try {
 		return (await volume.readdir(dir))
 			.filter((entry) => type === undefined || entry.type === type)

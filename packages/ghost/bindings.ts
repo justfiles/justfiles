@@ -58,6 +58,7 @@ export function turnBindings({ volume, deny, bash, kb, bind }: GhostDeps) {
 
 	return {
 		end,
+		skillFiles: single?.skillFiles,
 		/** Run `fn` with the targets of the turn `run`, which acts where `origin` says. */
 		async use<T>(run: string, origin: Origin, fn: (bound: Bound) => Promise<T>): Promise<T> {
 			if (held?.run !== run) {

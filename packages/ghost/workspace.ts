@@ -9,7 +9,6 @@ export function workspace(vol: Volume, deny: readonly string[]) {
 	}
 
 	async function authorized(path: string, follow = true, strict = false) {
-		followExternalChanges()
 		const at = await reached(vol, path, follow, strict)
 		if (covers(deny, resolvePath('/', path)) || covers(deny, at))
 			throw new Error(`EACCES: permission denied, ${path}`)
@@ -17,12 +16,13 @@ export function workspace(vol: Volume, deny: readonly string[]) {
 	}
 
 	async function check(path: string, follow = true) {
+		followExternalChanges()
 		if (deny.length) await authorized(path, follow)
-		else followExternalChanges()
 		return path
 	}
 
 	async function readSource(path: string, maxBytes: number) {
+		followExternalChanges()
 		const at = await authorized(path, true, true).catch((error) => {
 			const missing = /^ENO(ENT|TDIR)/.test(error instanceof Error ? error.message : String(error))
 			throw new Error(`${path} is ${missing ? 'not a file' : 'outside what may be read'}.`)
@@ -42,7 +42,17 @@ export function workspace(vol: Volume, deny: readonly string[]) {
 		return { at, bytes }
 	}
 
+	async function entries(path: string) {
+		const dir = await authorized(path)
+		return (await vol.readdir(path)).filter((e) => !covers(deny, join(dir, e.name)))
+	}
+
 	return {
+		// Listing guides for the prompt alone must not start a workspace watch.
+		skillFiles: {
+			readdir: entries,
+			readFile: async (path: string) => vol.readFile(await authorized(path, true, true))
+		},
 		readSource,
 		async close() {
 			const stop = await watching
@@ -51,6 +61,7 @@ export function workspace(vol: Volume, deny: readonly string[]) {
 		lstat: async (path: string) => vol.lstat(await check(path, false)),
 		stat: async (path: string) => vol.stat(await check(path)),
 		async realpath(path: string) {
+			followExternalChanges()
 			const at = await authorized(path)
 			await vol.lstat(at)
 			return at
@@ -66,10 +77,8 @@ export function workspace(vol: Volume, deny: readonly string[]) {
 		rename: async (src: string, dst: string) =>
 			vol.rename(await check(src, false), await check(dst, false)),
 		async readdir(path: string) {
-			const dir = await authorized(path)
-			return (await vol.readdir(path))
-				.filter((e) => !covers(deny, join(dir, e.name)))
-				.map((e) => e.name)
+			followExternalChanges()
+			return (await entries(path)).map((e) => e.name)
 		}
 	}
 }

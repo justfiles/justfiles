@@ -9,7 +9,7 @@ import {
 import { bounded, limits, newestTokens, tokenCount } from './budget.ts'
 import { names, readText } from './files.ts'
 import { dailyNotes, type Note } from './journal.ts'
-import { type Layout, layout } from './paths.ts'
+import { isId, type Layout, layout } from './paths.ts'
 import {
 	DEFAULT_AGENT_NAME,
 	DEFAULT_SOUL,
@@ -19,7 +19,7 @@ import {
 	SKILLS_PREAMBLE
 } from './prompts.ts'
 import { dayBefore, dayInTz, formatInTimezone } from './timezone.ts'
-import type { ShellRecord, MemoryVolume as Volume } from './types.ts'
+import type { ShellRecord, SkillFiles, MemoryVolume as Volume } from './types.ts'
 
 /**
  * The system prompt, in order. Each key is one pi section, so a change resends only that one.
@@ -41,13 +41,12 @@ const KEYS = [
 type Rendered = Record<(typeof KEYS)[number], string | undefined>
 const sectionLimits: Partial<Record<keyof Rendered, number>> = limits
 
-interface SectionDeps {
+type Sources = { kb: boolean; project?: SkillFiles }
+
+interface SectionDeps extends Sources {
 	volume: Volume
 	paths: Layout
-	/** Whether a KB is attached, before any turn. */
-	kb: boolean
-	/** Whether the KB tools reach one in the turn answering `inputs`. */
-	turnKb?: (inputs: readonly SubmissionId[], context: Context) => Promise<boolean>
+	turnSources: (inputs: readonly SubmissionId[], context: Context) => Promise<Sources>
 	shell: ShellRecord
 	/** Names of the built-in tools no shell tool replaced. */
 	builtIns: readonly string[]
@@ -69,8 +68,8 @@ export function ghostSections(
 ) {
 	// Measure exactly the post-cap strings used by this turn. A preview for an
 	// empty conversation must never populate the turn cache.
-	async function measure(kb = deps.kb) {
-		const rendered = await render({ ...deps, kb })
+	async function measure(sources: Sources = deps) {
+		const rendered = await render({ ...deps, ...sources })
 		const counts: Record<string, number> = {}
 		for (const key of KEYS) {
 			const text = rendered[key]
@@ -96,8 +95,7 @@ export function ghostSections(
 		const inputs = live?.run?.inputs ?? []
 		const answering = String(inputs[0] ?? '')
 		if (turn?.input !== answering) {
-			const kb = deps.turnKb && inputs.length > 0 ? deps.turnKb(inputs, context) : deps.kb
-			const next = Promise.resolve(kb).then(measure)
+			const next = inputs.length ? deps.turnSources(inputs, context).then(measure) : measure()
 			turn = { input: answering, rendered: next }
 			// A failed read is not this run's prompt; the next request reads again.
 			next.catch(() => {
@@ -126,6 +124,7 @@ async function render({
 	volume,
 	paths,
 	kb,
+	project,
 	shell,
 	builtIns,
 	machineTools,
@@ -148,7 +147,7 @@ async function render({
 		shared: paths.userMemory
 			? block('# shared user memory', await readText(volume, paths.userMemory))
 			: undefined,
-		skills: block('# skills', await skillsCatalogue(volume, paths)),
+		skills: block('# skills', await skillsCatalogue(volume, paths, project)),
 		time: block(
 			'# current time',
 			[
@@ -217,31 +216,32 @@ function newestWithin(heading: string, preamble: string, notes: readonly Note[])
 	return [preamble, ...(cut ? [OMITTED] : []), ...blocks].join('\n\n')
 }
 
-/**
- * User skills under the skills directory: a directory `<id>/SKILL.md` or a file `<id>.md`, listed
- * from their frontmatter. The agent reads a body with `read` when it needs it.
- */
-async function skillsCatalogue(volume: Volume, paths: Layout): Promise<string | undefined> {
-	const lines: string[] = []
-	for (const dir of paths.skills)
-		for (const name of await names(volume, dir)) {
+/** A project skill shadows a home skill of the same name only for this turn. */
+async function skillsCatalogue(home: Volume, paths: Layout, project?: SkillFiles) {
+	const projectDir = '/.agents/skills'
+	const lines = new Map<string, string>()
+	// A missing workspace or unreadable guide must not keep the last project's catalogue.
+	async function list(files: SkillFiles, dir: string) {
+		for (const name of await names(files, dir).catch(() => [])) {
+			if (dir === projectDir && !isId(name)) continue
 			const path = name.endsWith('.md') ? `${dir}/${name}` : `${dir}/${name}/SKILL.md`
-			// A directory without SKILL.md, or a file that is not markdown, is not a skill.
-			const text = await readText(volume, path)
+			const text = await readText(files, path).catch(() => undefined)
 			if (text === undefined) continue
 			const meta = parseFrontmatter(text)
-			lines.push(
-				`- ${meta.name || name.replace(/\.md$/, '')} (\`${path}\`) — ${meta.description ?? ''}`
-			)
+			const id = meta.name || name.replace(/\.md$/, '')
+			if (!lines.has(id)) lines.set(id, `- ${id} (\`${path}\`) — ${meta.description ?? ''}`)
 		}
-	return lines.length === 0
-		? undefined
-		: [
-				paths.userMemory
-					? 'Read the listed skill with recall (scope skill) before using it.'
-					: SKILLS_PREAMBLE,
-				...lines
-			].join('\n')
+	}
+	if (project) await list(project, projectDir)
+	const hasProject = lines.size > 0
+	for (const dir of paths.skills) await list(home, dir)
+	if (!lines.size) return undefined
+	const preamble = !paths.userMemory
+		? SKILLS_PREAMBLE
+		: hasProject
+			? 'Read matching skills before use. Use read for /.agents/skills/ in the workspace and recall (scope skill) for home skills.'
+			: 'Read the listed skill with recall (scope skill) before using it.'
+	return [preamble, ...lines.values()].join('\n')
 }
 
 /** What the agent is called: `agent_name` in its soul's frontmatter. */

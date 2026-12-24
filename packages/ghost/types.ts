@@ -9,6 +9,9 @@ export type MemoryVolume = Pick<
 	'readFile' | 'writeFile' | 'appendFile' | 'mkdir' | 'readdir' | 'rename' | 'rm' | 'exists'
 >
 
+/** Read-only view for listing workspace skills without starting a shell or indexing the project. */
+export type SkillFiles = Pick<MemoryVolume, 'readdir' | 'readFile'>
+
 /** Everything the ghost needs, handed in by the shell. */
 export interface GhostDeps {
 	/**
@@ -23,6 +26,8 @@ export interface GhostDeps {
 	bind?: {
 		/** The Bash every binding gives, which declares the `bash` tool; none without it. */
 		bash?: 'volume' | 'device'
+		/** Optional workspace files for the prompt, subject to the same exclusions as open. */
+		skillFiles?(workspace: string): SkillFiles | undefined
 		/**
 		 * The targets of a turn from `origin`, opened at the turn's first call of a file, Bash,
 		 * KB or `read_source` tool, released once the turn ends, aborted or not, and opened again

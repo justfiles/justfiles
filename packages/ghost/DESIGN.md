@@ -367,6 +367,16 @@ own skills. Keep live SQLite state, locks, sockets and credentials local,
 outside the portable home. Reading another shell's history grants no access
 to its machine or tools.
 
+**Project skills.** Put a guide in `.agents/skills/<name>/SKILL.md` or
+`.agents/skills/<name>.md` at the workspace root. Give it a `name` and
+`description` in the frontmatter. Each turn lists the requesting workspace’s
+skills first, then the agent’s and shared home skills. The first instance
+of each name wins. Switching workspaces or editing a guide changes the
+catalogue on the next turn. Use `read` for a workspace guide and `recall`
+with scope `skill` for a home guide. In device Bash, use `$GHOST_VOLUME`
+to find the workspace from a subdirectory. For CLI asks from below the
+project root, select it with `ghost --workspace /path/to/project ask ...`.
+
 **Finding this shell.** `ghost context` reports `shellId` and
 `historyDir`. For Sensei on `mbp`, the latter is the absolute path to
 `agents/sensei/shells/mbp` in the selected home. Both are null before
@@ -580,8 +590,8 @@ explains how to keep histories separate.
 ## What fits in a turn?
 
 Give every persistent input a hard cap. These are starting budgets in tokens,
-measured on the rendered sections. The catalogue budget covers both skill
-directories together.
+measured on the rendered sections. Project, agent and shared skills use one
+catalogue budget.
 
 | Input | When included | Cap |
 | --- | --- | ---: |

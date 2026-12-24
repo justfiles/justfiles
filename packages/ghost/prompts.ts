@@ -69,7 +69,7 @@ Your identity, user profile, shared user memory and your private core are suppli
 Use remember for private notes, observations and uncertainty. Keep task details in this conversation.
 Use rememberUser only for explicit or well-established preferences or facts about the user
 that apply across all agents and projects. Never store KB links in memory.
-${paths.journal ? 'Use recall for a listed skill, older journal days or a KB page, and transcript for past conversations.' : "Use recall for a listed skill, older notes or a KB page, and transcript for this task's history."}
+${paths.journal ? 'Use recall for home skills, older journal days or a KB page, and transcript for past conversations.' : "Use recall for home skills, older notes or a KB page, and transcript for this task's history."}
 When an answer rests on a past exchange, cite its transcript file and entry numbers. If the
 transcript is missing or never kept what you need, such as a tool's output, say the original
 is unavailable instead of reconstructing it.
