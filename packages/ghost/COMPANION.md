@@ -138,11 +138,10 @@ the run may call `read_source` with a `path` and an optional first `line`.
   content the checked file held, by its hash, and the path asked for still
   leads to that file: a link put in the way gives nothing, whether it stays or goes
   again. Only a swap timed around every one of those checks could pass, and
-  ruling that out takes a read by handle, which the Volume doesn't have. The first read opens the workspace as any
-  file tool does, so later ones see what was saved on disk since. In the
-  shell that can create the workspace's `.jfs` index, the one thing an
-  observation may leave on disk. The size limit is checked before the read,
-  which itself takes the whole file: the Volume has no bounded read.
+  ruling that out takes a read by handle, which the Volume doesn't have.
+  The local shell reads from disk on demand and computes a hash only for
+  the requested observation file. It leaves no workspace index. The size
+  check precedes hashing and reading because the Volume reads whole files.
 - **Budget.** Four calls in one observation, counted by place, not by call
   id; the next is refused, and so is a read that shares its id with another
   call of the same answer.

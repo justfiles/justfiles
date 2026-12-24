@@ -500,7 +500,14 @@ observations. Startup can finish removing old tables after interruption.
 
 ## Workspace and shell
 
-Ghost adapts a `Volume` to Pi's file tools. A host can supply a Pi `Shell`
+Ghost adapts a [`WorkspaceVolume`](./types.ts) to Pi's file tools. An ordinary
+`Volume` satisfies this interface. The [local shell](../shell/local-volume.ts)
+resolves each path against its workspace directory on demand. It keeps no
+index, so edits by Bash or an editor are visible on the next read. It
+resolves absolute link targets from the Volume root and excludes credential
+storage, `.git`, `.jfs` and names from the root's `.justignore`.
+
+A host can supply a Pi `Shell`
 as `GhostDeps.bash`. Use `scope: 'volume'` for an implementation that sees
 only workspace paths. The macOS shell uses `scope: 'device'`, maps the
 working directory to disk and sets `$GHOST_VOLUME`. The host enforces the
@@ -686,9 +693,7 @@ The shell can give Ghost an optional
 separate from Ghost home and the workspace. An ordinary directory is enough.
 Use the KB's own index, search and conventions to find and update material.
 The shell uses a subset of Volume operations for home and KB files. Local
-bindings skip symbolic links and need no index. The workspace opens the
-existing `fsStore` on first use of a built-in file tool, an observation's
-`read_source` included, which may create a `.jfs` index there. Watching or switching alone requires no scan.
+home and KB bindings skip symbolic links and need no index.
 
 A shell can also expose a well-described tool such as `ken` through the
 existing [tool contract](./types.ts). Describe which KB it targets, how to

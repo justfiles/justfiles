@@ -1,6 +1,7 @@
 import {
 	mkdir,
 	mkdtemp,
+	readdir,
 	readFile,
 	realpath,
 	rename,
@@ -20,9 +21,14 @@ import {
 } from '@earendil-works/pi-ai'
 import { type Ghost, type Origin, openGhost } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { deviceBinding } from './binding.ts'
 import { files } from './files.ts'
+
+vi.mock('node:fs/promises', async (original) => {
+	const fs = await original<typeof import('node:fs/promises')>()
+	return { ...fs, readdir: vi.fn(fs.readdir) }
+})
 
 describe('deviceBinding', () => {
 	let base: string
@@ -105,6 +111,49 @@ describe('deviceBinding', () => {
 		expect(await readFile(join(work, 'facts.md'), 'utf8')).toBe(
 			'- Justfiles uses pnpm. (source: the user)\n'
 		)
+	})
+
+	it('reads and writes a file without listing the workspace or leaving an index', async () => {
+		await mkdir(join(justfiles, '.repos/clone'), { recursive: true })
+		await writeFile(join(justfiles, '.repos/clone/main.ts'), 'a checkout')
+		vi.mocked(readdir).mockClear()
+		const faux = fauxProvider()
+		const models = createModels()
+		models.setProvider(faux.provider)
+		const results: string[] = []
+		const step =
+			(name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+			(context: { messages: readonly { content?: unknown }[] }) => {
+				results.push(JSON.stringify(context.messages.at(-1)?.content))
+				return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' })
+			}
+		faux.setResponses([
+			step('read', { path: '/notes.md' }),
+			step('read', { path: '/.repos/clone/main.ts' }),
+			step('write', { path: '/out.md', content: 'new' }),
+			(context) => {
+				results.push(JSON.stringify(context.messages.at(-1)))
+				return fauxAssistantMessage('Done.')
+			}
+		])
+		await mkdir(join(base, 'home'))
+		ghost = await openGhost({
+			bind: deviceBinding(privateRoot),
+			home: { volume: files(join(base, 'home'), privateRoot), agent: 'main' },
+			state: await openNodeSqliteState(':memory:'),
+			models,
+			shell: { id: 'test', name: 'Test', kind: 'test' },
+			settings: { model: { provider: 'faux', modelId: 'faux-1' } }
+		})
+		await ghost.ask('Read it.', { id: 'a', origin: origin(justfiles) })
+		expect(results[1]).toContain('justfiles notes')
+		expect(results[2]).toContain('a checkout')
+		expect(await readFile(join(justfiles, 'out.md'), 'utf8')).toBe('new')
+		const listed = vi.mocked(readdir).mock.calls.map(([path]) => String(path))
+		expect(listed.filter((path) => !path.startsWith(join(base, 'home')))).toEqual([
+			join(justfiles, '.agents/skills')
+		])
+		expect(await readdir(justfiles)).not.toContain('.jfs')
 	})
 
 	it('lists project skills only in their workspace and reads them from a subdirectory', async () => {

@@ -7,14 +7,14 @@ import {
 	fauxProvider,
 	fauxToolCall
 } from '@earendil-works/pi-ai'
-import { type Volume, volume } from '@justfiles/fs'
-import { fsStore } from '@justfiles/fs/fs'
+import { volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
-import { openGhost } from '@justfiles/ghost'
+import { openGhost, type WorkspaceVolume } from '@justfiles/ghost'
 import { openNodeSqliteState } from '@justfiles/ghost/state/node-sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connect, exchange, Lost } from './client.ts'
 import { idle, serve } from './daemon.ts'
+import { localVolume } from './local-volume.ts'
 import { socketPath } from './paths.ts'
 import type { Origin, Reply, Request } from './protocol.ts'
 
@@ -54,7 +54,7 @@ describe('serve', () => {
 		await rm(dir, { recursive: true, force: true })
 	})
 
-	async function ghost(path = ':memory:', workspace: Volume = volume(memStore())) {
+	async function ghost(path = ':memory:', workspace: WorkspaceVolume = volume(memStore())) {
 		const models = createModels()
 		models.setProvider(faux.provider)
 		return openGhost({
@@ -233,7 +233,7 @@ describe('serve', () => {
 		faux.setResponses(reads('count.c', 'up', 'abs', '../../b/src/count.c'))
 		const a = new AbortController()
 		const first = serve(
-			await ghost(':memory:', volume(fsStore(join(dir, 'a')))),
+			await ghost(':memory:', await localVolume(join(dir, 'a'))),
 			socketPath(join(dir, 'run-a')),
 			{ signal: a.signal }
 		)
@@ -267,7 +267,7 @@ describe('serve', () => {
 		])
 		const b = new AbortController()
 		const second = serve(
-			await ghost(':memory:', volume(fsStore(join(dir, 'b')))),
+			await ghost(':memory:', await localVolume(join(dir, 'b'))),
 			socketPath(join(dir, 'run-b')),
 			{ signal: b.signal }
 		)
@@ -297,7 +297,7 @@ describe('serve', () => {
 	it('shows an observation what was saved since the one before, with no ask in between', async () => {
 		await mkdir(join(dir, 'w'))
 		await writeFile(join(dir, 'w', 'count.c'), 'first\n')
-		const workspace = volume(fsStore(join(dir, 'w')))
+		const workspace = await localVolume(join(dir, 'w'))
 		const read: string[] = []
 		/** The model reads each of `paths`, then stays silent; `read` is what it got. */
 		const reads = (...paths: string[]) => [
@@ -327,7 +327,6 @@ describe('serve', () => {
 		// Saved by an editor, not through the ghost: the daemon learns of it from the disk.
 		await writeFile(join(dir, 'w', 'count.c'), 'second\n')
 		await writeFile(join(dir, 'w', 'new.c'), 'added\n')
-		await vi.waitFor(async () => expect(await workspace.exists('/new.c')).toBe(true), 4000)
 		expect(await one(dir, observe('o2'), 'observed')).toMatchObject({ status: 'silent' })
 
 		expect(read[1]).toContain('second')

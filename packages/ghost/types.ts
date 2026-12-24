@@ -1,6 +1,7 @@
 import type { Models, ThinkingLevel } from '@earendil-works/pi-ai'
 import type { Shell } from '@earendil-works/pi-durable/env'
 import type { Volume } from '@justfiles/fs'
+import type { Stat } from '@justfiles/fs/types'
 
 // The portable files need ordinary file operations only. A shell can serve these
 // directly from a directory without indexing it or opening a sync store.
@@ -8,6 +9,16 @@ export type MemoryVolume = Pick<
 	Volume,
 	'readFile' | 'writeFile' | 'appendFile' | 'mkdir' | 'readdir' | 'rename' | 'rm' | 'exists'
 >
+
+/** The file operations a workspace needs. A whole Volume has them, and so has a plain directory. */
+export type WorkspaceVolume = MemoryVolume &
+	Pick<Volume, 'stat' | 'readlink' | 'watch'> & {
+		/**
+		 * With `hashUpTo`, the `contentHash` of a regular file up to that size. An indexed Volume
+		 * always has it; a directory computes it only when asked.
+		 */
+		lstat(path: string, opts?: { hashUpTo: number }): Promise<Stat>
+	}
 
 /** Read-only view for listing workspace skills without starting a shell or indexing the project. */
 export type SkillFiles = Pick<MemoryVolume, 'readdir' | 'readFile'>
@@ -18,7 +29,7 @@ export interface GhostDeps {
 	 * Workspace files, with `deny`, `bash` and `kb` the targets of every turn, or with `bind` of
 	 * one whose origin names no workspace. Also holds legacy /.ghost when home is omitted.
 	 */
-	volume?: Volume
+	volume?: WorkspaceVolume
 	/**
 	 * Binds each turn whose origin names a workspace to the targets there, in place of `volume`,
 	 * `deny`, `bash` and `kb`, so asks from several roots share one conversation.
@@ -68,14 +79,14 @@ export interface GhostDeps {
 /** What the tools of a turn reach, as `GhostDeps.bind` opens it for the turn's origin. */
 export interface Binding {
 	/** The workspace, rooted at `/`. */
-	volume: Volume
+	volume: WorkspaceVolume
 	/** Volume paths excluded from built-in file tools, as `GhostDeps.deny`. */
 	deny?: readonly string[]
 	/** Runs `bash` in the workspace, in the scope `GhostDeps.bind` names. */
 	bash?: Shell
 	/** The origin's KB; none for an origin without one. */
 	kb?: MemoryVolume
-	/** Frees what `open` took, such as the shell's processes and the workspace's index. */
+	/** Frees what `open` took, such as the shell's processes. */
 	release?(): Promise<void>
 }
 

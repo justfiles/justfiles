@@ -1,8 +1,8 @@
-import type { Volume } from '@justfiles/fs'
 import { sha256Hex } from '@justfiles/fs/store'
 import { FileType } from '@justfiles/fs/types'
+import type { WorkspaceVolume } from './types.ts'
 
-export function workspace(vol: Volume, deny: readonly string[]) {
+export function workspace(vol: WorkspaceVolume, deny: readonly string[]) {
 	let watching: Promise<(() => void) | undefined> | undefined
 	function followExternalChanges() {
 		watching ??= vol.watch('/', () => {}).catch(() => undefined)
@@ -27,7 +27,7 @@ export function workspace(vol: Volume, deny: readonly string[]) {
 			const missing = /^ENO(ENT|TDIR)/.test(error instanceof Error ? error.message : String(error))
 			throw new Error(`${path} is ${missing ? 'not a file' : 'outside what may be read'}.`)
 		})
-		const found = await vol.lstat(at).catch(() => undefined)
+		const found = await vol.lstat(at, { hashUpTo: maxBytes }).catch(() => undefined)
 		if (found?.type !== FileType.Regular) throw new Error(`${at} is not a file.`)
 		if (found.size > maxBytes) throw new Error(`${at} is larger than ${maxBytes} bytes.`)
 		const bytes = await vol.readFile(at)
@@ -99,7 +99,7 @@ function covers(deny: readonly string[], p: string): boolean {
  * and so is a step through what is missing or no directory, as for a read in the Volume.
  */
 async function reached(
-	vol: Pick<Volume, 'lstat' | 'readlink'>,
+	vol: Pick<WorkspaceVolume, 'lstat' | 'readlink'>,
 	p: string,
 	follow = true,
 	strict = false

@@ -15,14 +15,14 @@ import {
 	type Shell,
 	type TextLine
 } from '@earendil-works/pi-durable/env'
-import type { Volume } from '@justfiles/fs'
 import { FileType, type Stat } from '@justfiles/fs/types'
+import type { WorkspaceVolume } from './types.ts'
 import { join, parentOf, resolvePath, workspace } from './workspace.ts'
 
 const bytes = (content: string | Uint8Array) =>
 	typeof content === 'string' ? new TextEncoder().encode(content) : content
 
-export function volumeEnv(volume: Volume, deny: readonly string[] = [], shell?: Shell) {
+export function volumeEnv(volume: WorkspaceVolume, deny: readonly string[] = [], shell?: Shell) {
 	const fs = workspace(volume, deny)
 	const id = `volume:${crypto.randomUUID()}`
 

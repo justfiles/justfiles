@@ -14,7 +14,7 @@ it('holds ownership until the ghost has closed, with the workspace a turn held, 
 	await writeFile(join(dir, 'settings.json'), JSON.stringify({ root: dir }))
 	const selected = selection({}, { GHOST_HOME: join(dir, 'home'), GHOST_WORKSPACE: root }, dir)
 	const path = join(selected.runtime, 'lock')
-	// Closing the ghost releases what a turn opened, such as the workspace's last scan.
+	// Closing the ghost releases what a turn opened, such as its Bash.
 	vi.spyOn(daemon, 'serve').mockImplementation(async (ghost) => {
 		await ghost.close()
 		expect(lock(path)).toBeUndefined()

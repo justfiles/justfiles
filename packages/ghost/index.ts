@@ -20,5 +20,6 @@ export type {
 	ToolResult,
 	Transcript,
 	TranscriptEntry,
-	TranscriptEvent
+	TranscriptEvent,
+	WorkspaceVolume
 } from './types.ts'
