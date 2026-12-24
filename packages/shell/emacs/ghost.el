@@ -1776,7 +1776,7 @@ nothing to show until its remark."
          (setf (alist-get .entry.callId ghost--running nil t #'equal) nil))
        (ghost--write (lambda () (ghost--entry .entry)))
        (ghost--arrived .entry))
-      ("text" (ghost--write (lambda () (ghost--delta .delta)) ghost--partial))
+      ("text" (ghost--write (lambda () (ghost--voice (ghost--delta .delta))) ghost--partial))
       ("tool" (push (cons .callId .name) ghost--running))
       ("status"
        (ghost--set-status .status)
@@ -1784,7 +1784,7 @@ nothing to show until its remark."
        (unless (ghost--visible-p) (ghost--arm-idle)))
       ("error" (message "ghost: %s" .message)))
     (when (ghost--working-p) (setq ghost--sending nil)))
-  (ghost--update-activity (alist-get 'delta event))
+  (ghost--update-activity)
   (force-mode-line-update t))
 
 (defun ghost--set-status (status)
@@ -1958,7 +1958,7 @@ Its paths lead into the workspace of the input it answers, when known."
       ("compaction" (ghost--rule "compacted")))))
 
 (defun ghost--delta (delta)
-  "Add DELTA to the answer being written, starting one when none is."
+  "Append DELTA to the answer and return the text shown after parsing cues."
   (goto-char (point-max))
   (unless ghost--partial
     (setq ghost--sprite-cue nil ghost--stream-dialogue (make-ghost--dialogue))
@@ -1972,7 +1972,8 @@ Its paths lead into the workspace of the input it answers, when known."
     (when (and previous (eq (car ghost--activity) 'writing)
                (not (eq previous (ghost--speech-pose 'writing))))
       (ghost--sprite-step 'writing))
-    (insert (car parsed))))
+    (insert (car parsed))
+    (car parsed)))
 
 (defun ghost--answer-label (at)
   "Start an answer at AT, drawing a rule between consecutive replies."
@@ -2198,11 +2199,10 @@ Kept, it would hide the new log's entries up to it."
 
 ;;;; The activity line
 
-(defun ghost--update-activity (&optional delta)
-  "Update the activity line and voice any new live text DELTA."
+(defun ghost--update-activity ()
+  "Follow what the ghost is doing on the activity line, timed from each change."
   (let ((label (ghost--activity-label)))
-    (cond (delta (ghost--voice delta))
-	  ((and ghost--voice-timer (not (eq label 'writing))) (ghost--stop-voice)))
+    (when (and ghost--voice-timer (not (eq label 'writing))) (ghost--stop-voice))
     (unless (equal label (car ghost--activity))
       (setq ghost--activity (and label (cons label (current-time))))
       (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
