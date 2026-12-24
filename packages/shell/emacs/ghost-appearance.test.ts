@@ -26,6 +26,7 @@ function actor(root: string, id: string, fast: boolean) {
 		[0, 90]
 	]
 	states['work-east'] = [[1, fast ? 75 : 110]]
+	if (fast) states['idle-front'] = [[1, 1500]]
 	if (fast) states['talk.angry'] = [[1, 450]]
 	const body = {
 		cell: [40, 64],
@@ -87,6 +88,12 @@ test.skipIf(spawnSync('magick', ['-version']).status !== 0)(
 					expect(xs(states.work)).toEqual(new Set([stage === first ? 566 : 650]))
 					expect(xs(states.think)).toEqual(new Set([stage === first ? 650 : 566]))
 					expect(xs(states.done)).toEqual(new Set([603]))
+					expect(next.done).toEqual(['listen'])
+					expect(xs(states.listen)).toEqual(xs(states.done))
+					expect(holds(states.listen)).toEqual(
+						avatar === fast ? [1500, 1500, 1000] : Array(8).fill(500)
+					)
+					expect(next.listen).toEqual(['walk-c.a'])
 					expect(states.idle).toHaveLength(avatar === slow ? 10 : 4)
 					expect(next.idle).toHaveLength(avatar === slow ? 1 : 6)
 					if (avatar === fast) {

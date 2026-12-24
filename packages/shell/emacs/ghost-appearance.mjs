@@ -282,12 +282,21 @@ function compose(body, clips, atlas, layers, scene, idle) {
 	}
 	states.think = action(actions.think, clips.get(`think-${place(actions.think).facing}`), 'think')
 	states.work = action(actions.work, clips.get(`work-${place(actions.work).facing}`), 'work')
+	// Leave time for a reply at the dialogue spot before taking the first step.
+	const breath = action(actions.talk, clips.get('idle-front'))
+	states.listen = []
+	for (let i = 0, remaining = 4000; remaining > 0; i++) {
+		const [tile, ms] = breath[i % breath.length]
+		states.listen.push([tile, min(ms, remaining)])
+		remaining -= ms
+	}
 	const exit = next[name(actions.talk)] ?? choices(actions.talk)
+	next.listen = exit.length ? exit : ['idle']
 	for (const [clip, frames] of clips)
 		if (clip.startsWith('talk.')) {
 			const key = clip === 'talk.neutral' ? 'done' : clip
 			states[key] = action(actions.talk, frames, 'talk')
-			next[key] = exit.length ? exit : ['idle']
+			next[key] = ['listen']
 		}
 	const image = new Uint32Array(W * strip * (2 + Math.ceil(patches.length / 10)))
 	image.set(backdrop(false))
