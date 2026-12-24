@@ -91,7 +91,7 @@ test.skipIf(spawnSync('magick', ['-version']).status !== 0)(
 					expect(next.done).toEqual(['listen'])
 					expect(xs(states.listen)).toEqual(xs(states.done))
 					expect(holds(states.listen)).toEqual(
-						avatar === fast ? [1500, 1500, 1000] : Array(8).fill(500)
+						avatar === fast ? [1500, 1500, 1500, 1500, 1500, 500] : Array(16).fill(500)
 					)
 					expect(next.listen).toEqual(['walk-c.a'])
 					expect(states.idle).toHaveLength(avatar === slow ? 10 : 4)

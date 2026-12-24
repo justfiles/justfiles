@@ -285,7 +285,7 @@ function compose(body, clips, atlas, layers, scene, idle) {
 	// Leave time for a reply at the dialogue spot before taking the first step.
 	const breath = action(actions.talk, clips.get('idle-front'))
 	states.listen = []
-	for (let i = 0, remaining = 4000; remaining > 0; i++) {
+	for (let i = 0, remaining = 8000; remaining > 0; i++) {
 		const [tile, ms] = breath[i % breath.length]
 		states.listen.push([tile, min(ms, remaining)])
 		remaining -= ms

@@ -139,7 +139,7 @@ the saved files. Scene names allow letters, digits, hyphens and underscores.
 A room can stage thinking at a board and work at a desk. Tool use and
 streaming text share a single writing loop. A completed foreground
 answer triggers speech once. The character then faces the viewer and
-breathes at the dialogue spot for four seconds before resuming its route.
+breathes at the dialogue spot for eight seconds before resuming its route.
 New foreground activity interrupts the pause. In portrait mode the agent speaks during
 streaming instead. Foreground activity interrupts walking immediately.
 Background observations leave the animation alone.

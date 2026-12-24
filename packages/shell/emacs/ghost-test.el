@@ -826,7 +826,7 @@
    :states (ghost-sprite--states
             '((idle . [[0 300]]) (move . [[1 300]]) (rest . [[2 500]])
               (think . [[0 100] [1 100]]) (work . [[2 90] [3 70]])
-              (done . [[4 150]]) (listen . [[4 4000]]) (return . [[3 300]])) 5)
+              (done . [[4 150]]) (listen . [[4 8000]]) (return . [[3 300]])) 5)
    :next '((idle . [move]) (move . [rest]) (done . [listen])
            (listen . [return]) (return . [idle]))
    :activities '((thinking . think) (working . work) (writing . work))
