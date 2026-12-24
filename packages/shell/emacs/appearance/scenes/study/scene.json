@@ -1,0 +1,22 @@
+{
+	"locations": {
+		"window": { "x": 546, "foot": 257, "height": 109, "facing": "nw", "tags": ["view", "quiet"] },
+		"board": { "x": 613, "foot": 247, "height": 96, "facing": "ne", "tags": ["reading"] },
+		"center": { "x": 593, "foot": 273, "height": 130, "facing": "front", "tags": ["open"] },
+		"near": { "x": 564, "foot": 298, "height": 162, "facing": "sw", "tags": ["open"] },
+		"desk": { "x": 727, "foot": 258, "height": 123, "facing": "sw", "behind": true },
+		"foreground": { "x": 630, "foot": 306, "height": 173 }
+	},
+	"actions": { "think": "board", "work": "desk", "talk": "foreground" },
+	"activities": { "thinking": "think", "working": "work", "writing": "work" },
+	"start": "window",
+	"paths": {
+		"window": ["board", "center", "near"],
+		"board": ["window", "center", "near"],
+		"center": ["window", "board", "near"],
+		"near": ["window", "board", "center"],
+		"desk": ["board"],
+		"foreground": ["window"]
+	},
+	"effects": { "dimSpeech": true, "sparkles": true, "thoughtDots": true }
+}

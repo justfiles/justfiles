@@ -7,7 +7,7 @@
 (require 'seq)
 
 (cl-defstruct ghost-sprite-sheet
-  image size columns states state since (tile 0) next)
+  image size columns states state since (tile 0) next body)
 
 (defun ghost-sprite--states (states count)
   "Validate STATES against COUNT tiles and cache each loop's duration."
@@ -26,40 +26,64 @@
        (list name duration frames)))
    states))
 
-(defun ghost-sprite-open (directory pixels)
-  "Load sprites.png and sprites.json in DIRECTORY for PIXELS per pose.
-Return nil if either file is missing or invalid."
-  (let ((png (expand-file-name "sprites.png" directory))
-	(json (expand-file-name "sprites.json" directory)))
+(defun ghost-sprite--character (data)
+  "Check the common body template in DATA and resolve portrait actions."
+  (unless (and (equal (alist-get 'cell data) [40 64])
+               (equal (alist-get 'pivot data) [20 62])
+               (equal (alist-get 'portrait data) [4 1 32 32]))
+    (error "Invalid character template"))
+  (let* ((states (alist-get 'states data))
+         (neutral (or (alist-get 'talk.neutral states)
+                      (alist-get 'talk-front states) (alist-get 'talk states))))
+    (dolist (dir '(front se east ne back nw west sw))
+      (dolist (action '(stand idle walk think work))
+        (let ((clip (intern (format "%s-%s" action dir))))
+          (unless (or (assq clip states) (and (eq action 'stand) (assq dir states)))
+            (error "Missing clip %s" clip)))))
+    (unless neutral (error "Missing neutral speech"))
+    (dolist (alias '((idle . idle-front) (thinking . think-front) (working . work-front)))
+      (setf (alist-get (car alias) states) (alist-get (cdr alias) states)))
+    (setf (alist-get 'writing states) neutral)
+    states))
+
+(defun ghost-sprite-open (directory pixels &optional body)
+  "Open the portrait in DIRECTORY at PIXELS, or nil for invalid artwork.
+With BODY use the portrait rectangle of a full character sheet directly."
+  (let* ((stem (expand-file-name (if body "body" "sprites") directory))
+         (png (concat stem ".png"))
+         (json (concat stem ".json")))
     (when (and (file-readable-p png) (file-readable-p json)
-	       (image-type-available-p 'png))
-      ;; An optional portrait must never break transcript redisplay.
+               (image-type-available-p 'png))
       (condition-case err
-	  (let* ((data (with-temp-buffer
-			 (insert-file-contents json)
-			 (json-parse-buffer :object-type 'alist)))
-		 (size (alist-get 'tile data))
-		 (bytes (with-temp-buffer
-			  (set-buffer-multibyte nil)
-			  (insert-file-contents-literally png)
-			  (buffer-string)))
-		 (image (and (eq (image-type-from-data bytes) 'png)
-			     (create-image bytes 'png t :scale 1 :transform-smoothing nil
-					   :ascent 'center)))
-		 (dims (and image (image-size image t)))
-		 (w (car dims)) (h (cdr dims)))
-	    (unless (and dims (integerp size) (> size 0) (>= w size) (>= h size)
-			 (zerop (% w size)) (zerop (% h size)))
-	      (error "Expected a grid of square tiles"))
-	    (setq image (copy-sequence image))
-	    (setf (image-property image :scale) (/ (float pixels) size))
-	    (make-ghost-sprite-sheet
-	     :image image :size size :columns (/ w size)
-	     :states (ghost-sprite--states (alist-get 'states data)
-					   (* (/ w size) (/ h size)))))
-	(error (message "Ghost: ignoring sprites in %s (%s)" directory
-			(error-message-string err))
-	       nil)))))
+          (let* ((data (with-temp-buffer
+                         (insert-file-contents json)
+                         (json-parse-buffer :object-type 'alist)))
+                 (states (if body (ghost-sprite--character data) (alist-get 'states data)))
+                 (size (if body 32 (alist-get 'tile data)))
+                 (bytes (with-temp-buffer
+                          (set-buffer-multibyte nil)
+                          (insert-file-contents-literally png)
+                          (buffer-string)))
+                 (image (and (eq (image-type-from-data bytes) 'png)
+                             (create-image bytes 'png t :scale 1 :transform-smoothing nil
+                                           :ascent 'center)))
+                 (dims (and image (image-size image t)))
+                 (w (car dims)) (h (cdr dims))
+                 (cols (if body (alist-get 'columns data) (/ w size)))
+                 (count (if body (alist-get 'count data) (* cols (/ h size)))))
+            (unless (and dims (cl-every (lambda (n) (and (integerp n) (> n 0)))
+                                        (list size cols count))
+                         (= w (* cols (if body 40 size)))
+                         (= h (* (ceiling count cols) (if body 64 size))))
+              (error "Unexpected sprite grid"))
+            (setq image (copy-sequence image))
+            (setf (image-property image :scale) (/ (float pixels) size))
+            (make-ghost-sprite-sheet
+             :image image :size size :columns cols :body body
+             :states (ghost-sprite--states states count)))
+        (error (message "Ghost: ignoring sprites in %s (%s)" directory
+                        (error-message-string err))
+               nil)))))
 
 (defun ghost-sprite-step (sheet &optional state)
   "Sample SHEET at the current time, optionally switching to STATE.
@@ -94,11 +118,14 @@ A delayed tick skips past missed frames instead of replaying them."
   (let* ((tile (ghost-sprite-sheet-tile sheet))
 	 (columns (ghost-sprite-sheet-columns sheet))
 	 (scale (/ (float size) (ghost-sprite-sheet-size sheet)))
+         (body (ghost-sprite-sheet-body sheet))
+         (u (if body (round (* scale (+ 4 (* 40 (% tile columns))))) (* size (% tile columns))))
+         (v (if body (round (* scale (+ 1 (* 64 (/ tile columns))))) (* size (/ tile columns))))
 	 (image (ghost-sprite-sheet-image sheet)))
     (unless (= scale (image-property image :scale))
       (setq image (copy-sequence image))
       (setf (image-property image :scale) scale))
-    `((slice ,(* size (% tile columns)) ,(+ y (* size (/ tile columns))) ,size ,(/ size 2))
+    `((slice ,u ,(+ y v) ,size ,(/ size 2))
       ,image)))
 
 (provide 'ghost-sprite)

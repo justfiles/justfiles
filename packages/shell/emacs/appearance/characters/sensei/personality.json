@@ -1,0 +1,5 @@
+{
+	"walkSpeed": 0.85,
+	"staySeconds": 12,
+	"preferences": { "quiet": 4, "view": 3, "reading": 2 }
+}

@@ -77,25 +77,76 @@ another agent or home shows another conversation. A path in an entry
 opens in the workspace of the input it answers, which the watch gives
 with each entry.
 
-The default `ghost-avatar` setting, `scene`, shows Sensei's study in
-graphical Emacs when the selected agent ID is `sensei`. Keep
-`ghost-scene.png` and `ghost-scene.json` beside `ghost-scene.el`. The
-96 px opening stays centered as the sidebar changes width. Below 256 px
-it follows Sensei when he reaches an edge. Above 1280 px the room stays
-centered at its full width. The line below keeps the name and availability,
-adding input tokens, model and last reply date as space permits.
+The default `ghost-avatar` setting, `scene`, shows a room above the agent's
+status in graphical Emacs. The 96 px opening stays centered as the sidebar
+changes width. Below 256 px it follows the character at the edge. Above
+1280 px the room stays centered at its full width. The line below keeps the
+name and availability, adding input tokens, model and last reply date as
+space permits.
 
-Sensei considers the board while thinking and writes at the desk during
-tool calls and streaming text. A successful foreground answer brings him
-to the glass to speak once. Walks happen only while idle. Activity cuts
-straight to the new pose. Background observations leave the scene alone.
+### Pair a character with a room
 
-For other agents, terminals or missing artwork, `scene` falls back to
-`portrait`. Select `portrait` explicitly to use the agent's own artwork
-beside two rows of information. Choose `compact`, `banner` or nil for a
-single row. Changes apply to open transcripts. The transcript has its
-own mode line with shortcuts and activity. The global mode line shows the
-agent's name and activity without a second portrait.
+Set `agents/<agent>/appearance.json` under the selected Ghost home. Any
+agent can use the bundled character and room. For example, to use the
+study, save this file and run `M-x ghost-reload-appearance`.
+
+```json
+{ "character": "sensei", "scene": "study" }
+```
+
+Omit `scene` for a portrait. An agent without a selection uses its bundled
+default if one exists. The two asset IDs resolve independently. A complete
+directory in the selected home takes precedence over its namesake under
+[the bundled library](../shell/emacs/appearance/). Use letters, digits,
+hyphens and underscores in IDs. To create a new character or room, copy the
+corresponding example folder under a fresh ID.
+
+* [Character](../shell/emacs/appearance/characters/sensei/) — put `body.png`,
+  `body.json` and `personality.json` in `characters/<character>/`. The native
+  32 × 60 drawing starts at (4, 2) in a 40 × 64 cell with pivot (20, 62).
+  The 32 × 32 portrait at (4, 1) comes directly from the same cell. Supply
+  `stand`, `idle`, `walk`, `think` and `work` clips for each of `front`, `se`,
+  `east`, `ne`, `back`, `nw`, `west`, `sw`. Name clips like `work-sw`. A bare
+  direction is also accepted for standing. Each frame is a pair of tile
+  index and duration in milliseconds. Set `walkSpeed` as a multiplier and
+  `staySeconds` as the target stay, rounded to whole idle loops. The highest
+  matching tag weight in `preferences` determines the relative chance of
+  visiting a reachable destination. Untagged locations have weight one.
+* Dialogue requires one `talk.neutral` clip. The existing `talk-front` or
+  `talk` also works. A leading cue such as `[angry]` in the first 64 characters
+  selects `talk.angry` if available, otherwise neutral speech. The clip owns
+  its entire gesture, including any turn. The cue stays in the transcript.
+* [Room](../shell/emacs/appearance/scenes/study/) — put `scene.json` and
+  `layers.png` in `scenes/<scene>/`. Stack three 1280 × 352 layers vertically
+  in room, furniture, foreground order. The opening begins at row 128.
+  A location specifies the projected feet at `x`, `foot`, the projected
+  `height` in pixels, `facing`, optional `tags` and whether furniture is in
+  front (`behind`). The dialogue location can omit facing. Map activity
+  names to `think` or `work` in `activities`, place actions in `actions`,
+  and list allowed idle walks from each location in `paths`.
+
+The study stages thinking at the board and work at the desk. Tool use
+and streaming text share a single writing loop. A completed foreground
+answer triggers speech once. In portrait mode the agent speaks during
+streaming instead. Foreground activity interrupts walking immediately.
+Background observations leave the animation alone.
+
+The bundled study is prebuilt. Other combinations compile in the background
+with Node and ImageMagick 7 (`magick`). The cache under the XDG cache
+directory, `ghost/scenes/`, is keyed by the compiler and all five input
+files. The portrait remains available during compilation or when the tools
+are missing. Rebuild the bundled pair from `packages/shell/emacs` with
+`node ghost-appearance.mjs appearance/characters/sensei appearance/scenes/study .`,
+then run the repository formatter on `ghost-scene.json`.
+
+If no room is available, `scene` falls back to `portrait`. Select `portrait`
+explicitly for a character beside two rows of information. Choose
+`compact`, `banner` or nil for a single row. Changes apply to open
+transcripts. The transcript has its own mode line with shortcuts and
+activity. The global mode line shows the agent's name and activity
+without a second portrait.
+
+### Standalone portraits
 
 For an animated portrait put `sprites.png` and `sprites.json` beside
 `avatar.png` in the agent directory. The PNG is a grid of square tiles
