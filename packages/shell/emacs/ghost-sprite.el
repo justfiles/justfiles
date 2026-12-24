@@ -98,11 +98,13 @@ A delayed tick skips past missed frames instead of replaying them."
       (setf (ghost-sprite-sheet-state sheet) state
 	    (ghost-sprite-sheet-since sheet) now))
     (pcase-let* ((`(,duration ,frames) (alist-get state states))
-		 (choices (or (alist-get state (ghost-sprite-sheet-next sheet))
+		 (listen (string-prefix-p "listen." (symbol-name state)))
+                 (choices (or (alist-get state (ghost-sprite-sheet-next sheet))
+                              (and listen [idle])
 			      (and (eq state 'done) [idle])))
 		 (age (time-subtract now (ghost-sprite-sheet-since sheet)))
 		 (elapsed (max 0 (floor (* 1000 (float-time age))))))
-      (if (and choices (>= elapsed duration))
+      (if (and choices (>= elapsed (if listen 8000 duration)))
 	  (ghost-sprite-step sheet (aref choices (random (length choices))))
 	(let ((ms (% elapsed duration)))
 	  (cl-loop for pair across frames
@@ -110,7 +112,8 @@ A delayed tick skips past missed frames instead of replaying them."
 		   return (progn
 			    (setf (ghost-sprite-sheet-tile sheet) (aref pair 0))
 			    (when (or choices (> (length frames) 1))
-			      (/ (- (aref pair 1) ms) 1000.0)))
+			      (let ((delay (- (aref pair 1) ms)))
+                                (/ (if listen (min delay (- 8000 elapsed)) delay) 1000.0))))
 		   else do (cl-decf ms (aref pair 1))))))))
 
 (defun ghost-sprite-slice (sheet size y)

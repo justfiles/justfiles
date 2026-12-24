@@ -915,6 +915,62 @@
            (should (equal "{" (with-temp-buffer (insert-file-contents config) (buffer-string)))))
        (delete-directory home t)))))
 
+(ert-deftest ghost-test-appearance-dialogue-markup ()
+  (let* ((text "[pleased] Good. [curious]Try it. `[pleased]` a[thinking] [notes] [pleased](url)")
+         (clean "Good. Try it. `[pleased]` a[thinking] [notes] [pleased](url)")
+         (html "<p>[pleased] Good. [curious]Try it. <code>[pleased]</code> a[thinking] [notes] <a href=\"url\">[pleased]</a></p>"))
+    (should (equal (ghost--reply text html)
+                   (list clean "<p>Good. Try it. <code>[pleased]</code> a[thinking] [notes] <a href=\"url\">[pleased]</a></p>" "curious")))
+    ;; All character boundaries, including inside a bracket and before a link.
+    (let ((stream (make-ghost--dialogue)))
+      (should (equal clean (mapconcat (lambda (c)
+                                        (car (ghost--dialogue-text (string c) ghost-expression-cues stream)))
+                                      text "")))
+      (should (equal "curious" (ghost--dialogue-cue stream))))
+    (dolist (literal '("See [unknown] text" "x[pleased]" "[pleased](url)" "[pleased]: url"
+                       "src/[thinking]/file" "\\[pleased]" "`[pleased]`" "[pleas"
+                       "```txt\n[pleased] literal\n```" "~~~\n[curious]\n~~~"))
+      (should (equal (ghost--reply literal nil) (list literal nil nil))))
+    (should (equal (ghost--reply (concat (make-string 120 ?x) ". [pleased]Hi") nil)
+                   (list (concat (make-string 120 ?x) ". Hi") nil "pleased")))))
+
+(ert-deftest ghost-test-appearance-dialogue-history-and-copy ()
+  (ghost-test--with-transcript
+   (let ((entry (ghost-test--entry :id 2 :kind "assistant" :text "[pleased]There it is.")))
+     (ghost--event (ghost-test--snapshot
+                    (ghost-test--entry :id 1 :kind "user" :text "Explain [pleased]")
+                    entry))
+     (should (string-search "Explain [pleased]" (ghost-test--text)))
+     (should-not (string-search "[pleased]There" (ghost-test--text)))
+     (should (equal ghost--last-answer "There it is."))
+     (should (equal (alist-get 'text entry) "[pleased]There it is.")))))
+
+(ert-deftest ghost-test-appearance-dialogue-portrait-listening ()
+  (ghost-test--with-transcript
+   (ghost--event (ghost-test--snapshot))
+   (setq ghost--sprite
+         (make-ghost-sprite-sheet
+          :states (ghost-sprite--states '((idle . [[0 100]]) (thinking . [[1 100]])
+                                          (writing . [[0 100]]) (talk.curious . [[1 100]])
+                                          (listen.curious . [[2 3000]])) 3)))
+   (ghost--event '((type . "status") (status (busy . t))))
+   (ghost--event '((type . "text") (delta . "[pleased]Good. [cur")))
+   (should-not (string-search "[cur" (ghost-test--text)))
+   (should (eq (ghost-sprite-sheet-state ghost--sprite) 'writing))
+   (ghost--event '((type . "text") (delta . "ious]Try this.")))
+   (should (eq (ghost-sprite-sheet-state ghost--sprite) 'talk.curious))
+   (should (string-search "Good. Try this." (ghost-test--text)))
+   (ghost--event '((type . "entry") (entry (id . 1) (kind . "assistant")
+                                           (text . "[pleased]Good. [curious]Try this."))))
+   (ghost--event '((type . "status") (status (busy))))
+   (should (eq (ghost-sprite-sheet-state ghost--sprite) 'listen.curious))
+   (setf (ghost-sprite-sheet-since ghost--sprite) (time-subtract (current-time) 7))
+   (should (< 0.9 (ghost-sprite-step ghost--sprite) 1.01))
+   (should (eq (ghost-sprite-sheet-state ghost--sprite) 'listen.curious))
+   (setf (ghost-sprite-sheet-since ghost--sprite) (time-subtract (current-time) 8))
+   (ghost--sprite-step)
+   (should (eq (ghost-sprite-sheet-state ghost--sprite) 'idle))))
+
 (ert-deftest ghost-test-appearance-emotion-is-one-performance ()
   (ghost-test--with-transcript
    (ghost--event (ghost-test--snapshot))
@@ -928,8 +984,9 @@
    (should (eq (ghost-sprite-sheet-state ghost--sprite) 'writing))
    (ghost--event '((type . "text") (delta . "ry] Hello")))
    (should (eq (ghost-sprite-sheet-state ghost--sprite) 'talk.angry))
-   (with-current-buffer "*ghost*" (should (string-search "[angry] Hello" (buffer-string))))
-   (setq ghost--sprite-cue "[unknown] Hello")
+   (should-not (string-search "[angry]" (ghost-test--text)))
+   (should (string-search "Hello" (ghost-test--text)))
+   (setq ghost--sprite-cue "unknown")
    (should (eq (ghost--speech-pose 'writing) 'writing))
    (setq ghost--sprite (ghost-test--scene))
    (push '(talk.angry 100 [[3 100]]) (ghost-sprite-sheet-states ghost--sprite))

@@ -126,6 +126,8 @@ along when set."
   "Log TEXT and ANSWER in `*ghost quick*'; echo ANSWER, or show a long one there.
 With HTML, ANSWER is drawn from it.  After an echo, `ghost-quick-echo-map'
 is live for one key."
+  (pcase-let ((`(,visible ,rendered ,_) (ghost--reply answer html)))
+    (setq answer visible html rendered))
   (setq ghost--quick-answer answer)
   (with-current-buffer (ghost--quick-buffer)
     (let ((inhibit-read-only t))

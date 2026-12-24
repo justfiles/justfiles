@@ -76,7 +76,7 @@ function characterClips(body) {
 	}
 	add('talk.neutral', states['talk.neutral'] ?? states['talk-front'] ?? states.talk)
 	for (const [key, frames] of Object.entries(states))
-		if (/^talk\.[a-z][a-z0-9_-]*$/.test(key)) add(key, frames)
+		if (/^(?:talk|listen)\.[a-z][a-z0-9_-]*$/.test(key)) add(key, frames)
 	return clips
 }
 
@@ -283,21 +283,26 @@ function compose(body, clips, atlas, layers, scene, idle) {
 	states.think = action(actions.think, clips.get(`think-${place(actions.think).facing}`), 'think')
 	states.work = action(actions.work, clips.get(`work-${place(actions.work).facing}`), 'work')
 	// Leave time for a reply at the dialogue spot before taking the first step.
-	const breath = action(actions.talk, clips.get('idle-front'))
-	states.listen = []
-	for (let i = 0, remaining = 8000; remaining > 0; i++) {
-		const [tile, ms] = breath[i % breath.length]
-		states.listen.push([tile, min(ms, remaining)])
-		remaining -= ms
-	}
 	const exit = next[name(actions.talk)] ?? choices(actions.talk)
-	next.listen = exit.length ? exit : ['idle']
-	for (const [clip, frames] of clips)
-		if (clip.startsWith('talk.')) {
-			const key = clip === 'talk.neutral' ? 'done' : clip
-			states[key] = action(actions.talk, frames, 'talk')
-			next[key] = ['listen']
+	function listen(key, clip) {
+		const breath = action(actions.talk, clip)
+		states[key] = []
+		for (let i = 0, remaining = 8000; remaining > 0; i++) {
+			const [tile, ms] = breath[i % breath.length]
+			states[key].push([tile, min(ms, remaining)])
+			remaining -= ms
 		}
+		next[key] = exit.length ? exit : ['idle']
+	}
+	listen('listen', clips.get('listen.neutral') ?? clips.get('idle-front'))
+	for (const [clip, frames] of clips) {
+		if (!clip.startsWith('talk.')) continue
+		const key = clip === 'talk.neutral' ? 'done' : clip
+		const hold = key === 'done' ? 'listen' : clip.replace(/^talk\./, 'listen.')
+		if (hold !== 'listen' && clips.has(hold)) listen(hold, clips.get(hold))
+		states[key] = action(actions.talk, frames, 'talk')
+		next[key] = [states[hold] ? hold : 'listen']
+	}
 	const image = new Uint32Array(W * strip * (2 + Math.ceil(patches.length / 10)))
 	image.set(backdrop(false))
 	image.set(backdrop(effects.dimSpeech), W * strip)

@@ -27,7 +27,14 @@ function actor(root: string, id: string, fast: boolean) {
 	]
 	states['work-east'] = [[1, fast ? 75 : 110]]
 	if (fast) states['idle-front'] = [[1, 1500]]
-	if (fast) states['talk.angry'] = [[1, 450]]
+	if (fast) {
+		states['talk.angry'] = [[1, 450]]
+		states['talk.curious'] = [[0, 420]]
+		states['listen.curious'] = [
+			[0, 3200],
+			[1, 800]
+		]
+	}
 	const body = {
 		cell: [40, 64],
 		pivot: [20, 62],
@@ -99,6 +106,10 @@ test.skipIf(spawnSync('magick', ['-version']).status !== 0)(
 					if (avatar === fast) {
 						expect(xs(states['talk.angry'])).toEqual(xs(states.done))
 						expect(next['talk.angry']).toEqual(next.done)
+						expect(next['talk.curious']).toEqual(['listen.curious'])
+						expect(xs(states['listen.curious'])).toEqual(xs(states.done))
+						expect(holds(states['listen.curious'])).toEqual([3200, 800, 3200, 800])
+						expect(next['listen.curious']).toEqual(next.listen)
 					}
 				}
 			expect(keys.size).toBe(4)

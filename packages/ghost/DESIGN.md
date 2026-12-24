@@ -124,9 +124,11 @@ the saved files. Scene names allow letters, digits, hyphens and underscores.
   matching tag weight in `preferences` determines the relative chance of
   visiting a reachable destination. Untagged locations have weight one.
 * Dialogue requires one `talk.neutral` clip. The existing `talk-front` or
-  `talk` also works. A leading cue such as `[angry]` in the first 64 characters
-  selects `talk.angry` if available, otherwise neutral speech. The clip owns
-  its entire gesture, including any turn. The cue stays in the transcript.
+  `talk` also works. A character can add `talk.<emotion>` and an optional
+  `listen.<emotion>` for the following eight seconds. The listening clip
+  repeats or ends early to fit. Without it, the scene uses `listen.neutral`
+  or front idle. A missing talking clip falls back to neutral speech.
+  The character owns the entire gesture, including any turn.
 * Each shared room has a `scene.json` and
   `layers.png` in `scenes/<scene>/`. Stack three 1280 × 352 layers vertically
   in room, furniture, foreground order. The opening begins at row 128.
@@ -138,11 +140,17 @@ the saved files. Scene names allow letters, digits, hyphens and underscores.
 
 A room can stage thinking at a board and work at a desk. Tool use and
 streaming text share a single writing loop. A completed foreground
-answer triggers speech once. The character then faces the viewer and
-breathes at the dialogue spot for eight seconds before resuming its route.
-New foreground activity interrupts the pause. In portrait mode the agent speaks during
-streaming instead. Foreground activity interrupts walking immediately.
-Background observations leave the animation alone.
+answer triggers speech once. The character listens at the dialogue spot
+for eight seconds before resuming its route. New foreground activity
+interrupts the pause. Background observations leave the animation alone.
+
+Emacs removes recognized expression cues from displayed assistant replies
+and copied answers. The saved history keeps the original Markdown. Use
+backticks for literal examples. `ghost-expression-cues` lists the prompt
+vocabulary. Names from the loaded character's `talk.*` clips also work.
+Portrait speech follows changes as text arrives. A scene plays the final
+cue once when the reply is complete. For instance, `[curious]Try this.`
+selects `talk.curious` and then `listen.curious` when available.
 
 Emacs builds each pairing in the background with Node and ImageMagick 7
 (`magick`). The cache under the XDG cache directory, `ghost/scenes/`, is

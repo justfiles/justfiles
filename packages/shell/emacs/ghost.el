@@ -281,7 +281,7 @@ Built for the `ghost-avatar' MODE, and again after the watch starts.")
   "One-shot timer for the next sprite frame, independent of the spinner.")
 
 (defvar ghost--sprite-cue nil
-  "Leading characters of the current reply for an optional [emotion] cue.")
+  "Last expression name in the current reply, or nil.")
 
 (defvar ghost--sprite-reply nil
   "The foreground turn that delivered a final answer, for the done pose.")
@@ -1477,16 +1477,106 @@ The window stays through `delete-other-windows', as a sidebar does."
 	      (cdr ghost--turn)) 'done)
 	(t 'idle)))
 
+;;;; Expression markup
+
+;; These are the Ghost prompt's cues, even on a character without those
+;; drawings. A character may also supply its own talk.NAME performances.
+(defcustom ghost-expression-cues
+  '("thinking" "pleased" "curious" "concerned" "apologetic")
+  "Sentence cues understood in Ghost replies, including unillustrated ones."
+  :group 'ghost :type '(repeat string))
+
+(cl-defstruct ghost--dialogue cue tail code previous)
+
+(defun ghost--dialogue-text (text names &optional stream html)
+  "Return (VISIBLE . CUE) for assistant TEXT, recognizing only NAMES.
+STREAM retains unfinished delimiters between deltas.  HTML is the
+CLI's escaped Markdown rendering, where code and links are literal."
+  (let* ((case-fold-search nil)
+         (text (if stream (concat (ghost--dialogue-tail stream) text) text))
+         (n (length text))
+         (code (and stream (ghost--dialogue-code stream)))
+         (cue (and stream (ghost--dialogue-cue stream)))
+         ;; Consume a possible cue in one scan, including a prefix split
+         ;; across two events. A full link label is still ordinary Markdown.
+         (pattern (if html
+                      (rx (or (seq "<" (group (or "code" "pre" "a")) (or " " ">")
+                                   (*? anything) "</" (backref 1) ">")
+                              (seq "<" (* (not (any ">"))) ">")
+                              (seq "[" (* (any "a-z0-9_-")) (? "]"))))
+                    (rx (or (+ "`") (+ "~") (seq "[" (* (any "a-z0-9_-")) (? "]"))))))
+         (pos 0) (start 0) (end n) parts)
+    (save-match-data
+      (while (and (< pos end) (string-match pattern text pos))
+        (let* ((i (match-beginning 0))
+               (token (match-string 0 text))
+               (prev (if (> i 0) (aref text (1- i))
+                       (and stream (ghost--dialogue-previous stream)))))
+          (setq pos (match-end 0))
+          (cond
+           ((and stream (= pos n) (memq (aref token 0) '(?` ?~)))
+            (setq end i))
+           ((/= (aref token 0) ?\[)
+            (unless (or html (eq prev ?\\)
+                        (and (= (aref token 0) ?~) (< (length token) 3)))
+              (cond ((null code) (setq code token))
+                    ((equal token code) (setq code nil)))))
+           ((or code (and prev (not (memq prev '(?\s ?\n ?\r ?\t ?. ?? ?! ?。 ?？ ?！)))
+                          (not (and html (= prev ?>))))))
+           ((not (string-suffix-p "]" token))
+            (when (and stream (= pos n)
+                       (seq-some (lambda (name) (string-prefix-p (substring token 1) name)) names))
+              (setq end i)))
+           ((member (substring token 1 -1) names)
+            (cond
+             ((and stream (= pos n)) (setq end i))
+             ((or (= pos n) (not (memq (aref text pos) '(?\( ?\[ ?: ?/))))
+              (setq cue (substring token 1 -1))
+              (push (substring text start i) parts)
+              (when (and (< pos n) (= (aref text pos) ?\s)) (cl-incf pos))
+              (setq start pos)))))))
+      (when stream
+        (setf (ghost--dialogue-tail stream) (substring text end)
+              (ghost--dialogue-code stream) code
+              (ghost--dialogue-cue stream) cue)
+        (when (> end 0) (setf (ghost--dialogue-previous stream) (aref text (1- end)))))
+      (push (substring text start end) parts)
+      (cons (apply #'concat (nreverse parts)) cue))))
+
+(defvar-local ghost--stream-dialogue nil
+  "Parser for the current partial answer in this transcript.")
+
+(defun ghost--cue-names ()
+  (let ((names ghost-expression-cues))
+    (when ghost--sprite
+      (dolist (state (ghost-sprite-sheet-states ghost--sprite))
+        (let ((key (symbol-name (car state))))
+          (when (string-prefix-p "talk." key)
+            (push (substring key 5) names)))))
+    names))
+
+(defun ghost--reply (text html)
+  "Return display Markdown, display HTML and the last cue in TEXT."
+  (if (not (string-search "[" text))
+      (list text html nil)
+    (let* ((names (ghost--cue-names))
+           (parsed (ghost--dialogue-text text names)))
+      (list (car parsed)
+            (if (and html (cdr parsed)) (car (ghost--dialogue-text html names nil t)) html)
+            (cdr parsed)))))
+
 (defun ghost--speech-pose (state)
-  "Select an authored talking performance for STATE, with neutral fallback."
-  (or (and (eq state (if (ghost-scene-p ghost--sprite) 'done 'writing))
-           ghost--sprite-cue
-           (save-match-data
-             (when (string-match (rx bos (* space) "[" (group lower (* (any "a-z0-9_-"))) "]")
-                                 ghost--sprite-cue)
-               (let ((key (intern-soft (concat "talk." (match-string 1 ghost--sprite-cue)))))
-                 (and key (assq key (ghost-sprite-sheet-states ghost--sprite)) key)))))
-      state))
+  "Follow the last cue during portrait speech and on scene completion."
+  (let* ((scene (ghost-scene-p ghost--sprite))
+         (states (ghost-sprite-sheet-states ghost--sprite))
+         (talk (and ghost--sprite-cue (intern-soft (concat "talk." ghost--sprite-cue)))))
+    (cond
+     ((or (null talk) (not (assq talk states))) state)
+     ((eq state (if scene 'done 'writing)) talk)
+     ((and (not scene) (eq state 'done))
+      (let ((listen (intern-soft (concat "listen." ghost--sprite-cue))))
+        (if (assq listen states) listen state)))
+     (t state))))
 
 (defun ghost--sprite-step (&optional state)
   "Sample the avatar once for both header rows.
@@ -1650,9 +1740,6 @@ nothing to show until its remark."
 (defun ghost--arrived (entry)
   "Mark ENTRY and pass it to `ghost-notify-functions' if it is a hidden answer."
   (when ghost--sprite
-    (when-let* (((equal (alist-get 'kind entry) "assistant"))
-                (text (alist-get 'text entry)))
-      (setq ghost--sprite-cue (substring text 0 (min 64 (length text)))))
     (setq ghost--sprite-reply
 	  (let-alist entry
 	    (and (ghost--working-p) (equal .kind "assistant")
@@ -1758,10 +1845,12 @@ Its paths lead into the workspace of the input it answers, when known."
       ("assistant"
        (unless (string-empty-p .text)
 	 (ghost--answer-label .at)
-         (let ((ghost-root (or .workspace ghost-root)))
-	   (ghost--text .text .html))
-	 (put-text-property (1- (point)) (point) 'ghost-answer-end t)
-	 (ghost--remember-answer .text .at))
+         (pcase-let ((`(,text ,html ,cue) (ghost--reply .text .html))
+                     (ghost-root (or .workspace ghost-root)))
+           (setq ghost--sprite-cue cue)
+           (ghost--text text html)
+           (put-text-property (1- (point)) (point) 'ghost-answer-end t)
+           (ghost--remember-answer text .at)))
        (when .error
          (insert (propertize (format "  %s\n" .error) 'face 'ghost-error)))
        (seq-do #'ghost--call .toolCalls))
@@ -1778,21 +1867,18 @@ Its paths lead into the workspace of the input it answers, when known."
   "Add DELTA to the answer being written, starting one when none is."
   (goto-char (point-max))
   (unless ghost--partial
-    (setq ghost--sprite-cue nil)
+    (setq ghost--sprite-cue nil ghost--stream-dialogue (make-ghost--dialogue))
     (let ((start (point)))
       (ghost--answer-label nil)
       ;; Entries that come in meanwhile go before it: the marker moves past.
       (setq ghost--partial (copy-marker start t))))
-  (when (< (length ghost--sprite-cue) 64)
-    (let ((previous (and ghost--sprite (ghost--speech-pose 'writing)))
-          (left (- 64 (length ghost--sprite-cue))))
-      (setq ghost--sprite-cue
-            (concat ghost--sprite-cue (substring delta 0 (min (length delta) left))))
-      ;; A bracketed cue can arrive in several streaming events.
-      (when (and previous (eq (car ghost--activity) 'writing)
-                 (not (eq previous (ghost--speech-pose 'writing))))
-        (ghost--sprite-step 'writing))))
-  (insert delta))
+  (let* ((previous (and ghost--sprite (ghost--speech-pose 'writing)))
+         (parsed (ghost--dialogue-text delta (ghost--cue-names) ghost--stream-dialogue)))
+    (setq ghost--sprite-cue (cdr parsed))
+    (when (and previous (eq (car ghost--activity) 'writing)
+               (not (eq previous (ghost--speech-pose 'writing))))
+      (ghost--sprite-step 'writing))
+    (insert (car parsed))))
 
 (defun ghost--answer-label (at)
   "Start an answer at AT, drawing a rule between consecutive replies."
@@ -2013,7 +2099,7 @@ Kept, it would hide the new log's entries up to it."
     (setq ghost--last-id (max .id (or ghost--last-id .id)))
     (pcase .kind
       ("user" (setq ghost--answering (and .askId t)))
-      ("assistant" (unless (string-empty-p .text) (ghost--remember-answer .text .at)))
+      ("assistant" (unless (string-empty-p .text) (ghost--remember-answer (car (ghost--reply .text nil)) .at)))
       ("reset" (setq ghost--answering nil ghost--reply-date nil)))))
 
 ;;;; The activity line
