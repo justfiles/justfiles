@@ -49,7 +49,7 @@
 ;; With `ghost-render-markdown', answers are drawn from their Markdown: the
 ;; CLI turns it into HTML, and shr draws that.
 ;;
-;; The tab and header lines share one portrait beside two rows of text.
+;; Sensei's study fills the tab line, with live status in the header below.
 ;; In a graphical sidebar, asks use a temporary minibuffer-only child
 ;; frame under the transcript.  At full width the usual minibuffer fits.
 ;;
@@ -71,6 +71,7 @@
 (require 'seq)
 (require 'ghost-render)
 (require 'ghost-sprite)
+(require 'ghost-scene)
 (require 'subr-x)
 (require 'svg)
 (require 'text-property-search)
@@ -139,15 +140,17 @@ answer; use it for a system notification."
 Nil keeps the line still, with only its time counting."
   :type '(choice (string :tag "Frames") (const :tag "None" nil)))
 
-(defcustom ghost-avatar 'portrait
+(defcustom ghost-avatar 'scene
   "How `*ghost*' shows the agent's avatar.
+`scene' shows the animated study for the sensei agent in graphical
+Emacs.  Other agents and displays fall back to `portrait'.
 `portrait' shares a large image between the tab and header lines.
 `compact' and `banner' keep a single row with a small or larger
 image on the right.  Nil keeps a single row without an image.
 In the selected agent directory, portrait uses `sprites.png' with
 `sprites.json' when available.  Otherwise it uses `avatar.png', as
 do compact and banner.  Restart the watch to reload the files."
-  :type '(choice (const portrait) (const compact) (const banner) (const :tag "None" nil))
+  :type '(choice (const scene) (const portrait) (const compact) (const banner) (const :tag "None" nil))
   :set #'set-default)
 
 (defface ghost-agent-name '((t :inherit ghost-label :height 1.26))
@@ -271,7 +274,7 @@ do compact and banner.  Restart the watch to reload the files."
 Built for the `ghost-avatar' MODE, and again after the watch starts.")
 
 (defvar ghost--sprite nil
-  "Optional sprite sheet for the cached portrait.")
+  "Optional sprite sheet for the cached portrait or scene.")
 
 (defvar ghost--sprite-timer nil
   "One-shot timer for idle and done poses, never used during activity.")
@@ -1223,7 +1226,7 @@ The window stays through `delete-other-windows', as a sidebar does."
 (defun ghost--setup-header (style)
   "Install the transcript header for avatar STYLE."
   ;; A nil result from :eval would still reserve a blank tab line.
-  (if (eq style 'portrait)
+  (if (memq style '(scene portrait))
       (progn
 	(setq-local tab-line-format '(:eval (ghost--portrait-row t))
 		    header-line-format '(:eval (ghost--portrait-row nil)))
@@ -1305,7 +1308,43 @@ The window stays through `delete-other-windows', as a sidebar does."
 	  ((and both (<= (string-pixel-width both) pixels)) both)
 	  (t model))))
 
+(defun ghost--scene-p ()
+  "Whether to try the bundled study for this conversation."
+  (and (eq ghost-avatar 'scene) (equal (alist-get 'agent ghost--selection) "sensei")))
+
+(defun ghost--scene-status ()
+  "Keep availability visible as the room narrows."
+  (let* ((cell (frame-char-width))
+	 (space (- (window-body-width nil t) (* 3 cell)))
+	 (state (ghost--state t))
+	 (name (propertize (ghost--name) 'face 'ghost-label))
+	 (count (ghost--input-count t))
+	 (full (if count (concat count "  " state) state))
+	 (name-width (string-pixel-width name))
+	 (right (if (<= (+ name-width (string-pixel-width full)) space) full state))
+	 (reserved (+ cell (string-pixel-width right)))
+	 (pixels (- (+ space cell) reserved))
+	 (budget (- pixels name-width (* 2 cell)))
+	 (info (and (> budget 0) (ghost--model-and-date budget)))
+	 (left (if (and info (not (string-empty-p info)) (<= (string-pixel-width info) budget))
+		   (concat name "  " info)
+		 name)))
+    (string-replace
+     "%" "%%"
+     (concat " " (ghost--fit-header-text left pixels)
+	     (when (> pixels 0)
+	       (propertize " " 'display `(space :align-to (- right (,reserved)))))
+	     (ghost--fit-header-text right (max 0 (+ space cell)))))))
+
 (defun ghost--portrait-row (top)
+  "Show the room above status or share a portrait between both rows."
+  (if (and (ghost--scene-p) (ghost--avatar) (ghost-scene-p ghost--sprite))
+      (if top
+	  (ghost-scene-row ghost--sprite (- (window-pixel-width) (window-right-divider-width)))
+	(ghost--scene-status))
+    (ghost--portrait-slice top)))
+
+(defun ghost--portrait-slice (top)
   "Build the TOP or bottom row, keeping status and input visible on the right."
   (let* ((columns (window-body-width))
 	 (lite (< columns ghost--lite-columns))
@@ -1439,18 +1478,20 @@ The window stays through `delete-other-windows', as a sidebar does."
 	(t 'idle)))
 
 (defun ghost--sprite-step (&optional state)
-  "Sample the portrait once for both header rows.
+  "Sample the avatar once for both header rows.
 Activity has its own clock.  Otherwise wake only for a change of pose."
   (when ghost--sprite-timer
     (cancel-timer ghost--sprite-timer)
     (setq ghost--sprite-timer nil))
   (when ghost--sprite
-    (let ((delay (ghost-sprite-step ghost--sprite state)))
+    (let ((delay (if (ghost-scene-p ghost--sprite)
+		     (ghost-scene-step ghost--sprite state)
+		   (ghost-sprite-step ghost--sprite state))))
       (when (and delay (not ghost--activity))
 	(setq ghost--sprite-timer (run-at-time delay nil #'ghost--sprite-tick))))))
 
 (defun ghost--sprite-tick ()
-  "Refresh a resting portrait without touching the transcript."
+  "Refresh a resting animation without touching the transcript."
   (setq ghost--sprite-timer nil)
   (when (and ghost--sprite (not ghost--activity) (ghost--visible-p))
     (with-current-buffer "*ghost*"
@@ -1466,8 +1507,10 @@ Activity has its own clock.  Otherwise wake only for a change of pose."
 		     (let-alist ghost--selection
 		       (expand-file-name (concat "agents/" .agent) .home))
 		   (expand-file-name ".ghost/agents/main" ghost-root))))
-	(when (eq ghost-avatar 'portrait)
-	  (setq ghost--sprite (ghost-sprite-open dir ghost--portrait-size))
+	(when (memq ghost-avatar '(scene portrait))
+	  (setq ghost--sprite
+		(or (and (ghost--scene-p) (ghost-scene-open))
+		    (ghost-sprite-open dir ghost--portrait-size)))
 	  (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
 	(setq ghost--avatar
 	      (cons ghost-avatar
@@ -1475,7 +1518,7 @@ Activity has its own clock.  Otherwise wake only for a change of pose."
 			  ((image-type-available-p 'svg)
 			   (ghost--avatar-image
 			    (expand-file-name "avatar.png" dir)
-			    (pcase ghost-avatar ('portrait nil) ('banner 3) (_ 1.5)))))))))
+			    (pcase ghost-avatar ((or 'scene 'portrait) nil) ('banner 3) (_ 1.5)))))))))
     (when (or ghost--sprite (image-type-available-p 'svg)) (cdr ghost--avatar))))
 
 (defun ghost--avatar-image (file height)
