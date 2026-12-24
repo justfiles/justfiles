@@ -166,8 +166,12 @@ function readsNote(seen: string[]) {
 
 /** The files in this shell's directory of `agent`, its session transcripts. */
 async function shellFiles(agent = 'main') {
-	const names = await readdir(join(home, 'agents', agent, 'shells', SHELL)).catch(() => [])
-	return names.filter((name) => name !== 'shell.json').sort()
+	// A busy-state change publishes shell.json by atomic rename after the reply.
+	return vi.waitFor(async () => {
+		const names = await readdir(join(home, 'agents', agent, 'shells', SHELL)).catch(() => [])
+		expect(names.some((name) => /^shell\.json\.[a-f0-9]+\.tmp$/.test(name))).toBe(false)
+		return names.filter((name) => name !== 'shell.json').sort()
+	})
 }
 
 it('answers clients in two roots in one conversation, across a restart and an upgrade', async () => {
