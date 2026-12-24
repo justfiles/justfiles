@@ -4,12 +4,12 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { AuthEvent, ThinkingLevel } from '@earendil-works/pi-ai'
 import { agentName, dayInTz, readJournal, type TranscriptEntry } from '@justfiles/ghost'
-import { connectOrStart, exchange, retryLost } from './client.ts'
+import { connect, connectOrStart, exchange, Lost, retryLost } from './client.ts'
 import { files } from './files.ts'
 import { withHtml } from './html.ts'
 import { initialize, readIdentity } from './identity.ts'
 import { main } from './main.ts'
-import { rulesFile, shellDir, volumeCwd } from './paths.ts'
+import { rulesFile, shellDir, socketPath, volumeCwd } from './paths.ts'
 import { OBSERVATION_LIMIT, type Origin, type Reply, THINKING_LEVELS } from './protocol.ts'
 import { conversation, requestOrigin, selection } from './selection.ts'
 import { readSettings } from './settings.ts'
@@ -25,6 +25,7 @@ const USAGE = `usage:
   ghost new [--handoff <text>]
   ghost abort
   ghost status
+  ghost restart
   ghost name
   ghost login [--device]
   ghost init [--id ID] [--name NAME]
@@ -298,6 +299,26 @@ async function run(argv: string[]): Promise<number> {
 				return true
 			})
 			return 0
+		case 'restart': {
+			const running = await connect(socketPath(dir))
+			let error: string | undefined
+			if (running !== undefined)
+				await exchange(running, { type: 'restart' }, (reply) => {
+					if (reply.type === 'error') error = reply.message
+					return reply.type === 'error'
+				}).catch((lost: unknown) => {
+					// The connection closes once the daemon takes no more clients, so the next is new.
+					if (!(lost instanceof Lost)) throw lost
+				})
+			if (error !== undefined) {
+				console.error(`ghost: ${error}`)
+				return 1
+			}
+			const next = await connectOrStart(dir)
+			next.end()
+			console.log(running === undefined ? 'Started.' : 'Restarted.')
+			return 0
+		}
 		case 'context': {
 			const shellId = (await readIdentity(selected.base))?.id ?? null
 			const historyDir = shellId && join(home, 'agents', agent, 'shells', shellId)

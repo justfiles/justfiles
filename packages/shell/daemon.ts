@@ -28,7 +28,7 @@ export type Login = (
 
 /**
  * Serve `ghost` on the Unix socket at `path` until it has stayed idle for `idleMs`,
- * `signal` aborts or a login asks for a restart, then close the ghost. Resolves once it
+ * `signal` aborts or a client or login asks for a restart, then close the ghost. Resolves once it
  * is closed. An ask or observation whose origin `refuse` gives a reason for is refused
  * unadmitted, with that reason.
  */
@@ -98,6 +98,8 @@ export async function serve(
 			case 'status':
 				if (status !== undefined) send({ type: 'status', status })
 				return
+			case 'restart':
+				return stop()
 			case 'login': {
 				if (opts.login === undefined) throw new Error('login is not available')
 				const notify = (event: AuthEvent) => send({ type: 'auth', event })

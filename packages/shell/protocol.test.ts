@@ -38,7 +38,7 @@ describe('framing', () => {
 })
 
 describe('asRequest', () => {
-	it('accepts the seven requests', () => {
+	it('accepts the eight requests', () => {
 		const kb = { path: '/Users/me/notes', name: 'notes' }
 		for (const request of [
 			{ type: 'ask', id: 'a', text: 'hi', origin: at('/docs'), steer: true },
@@ -57,6 +57,7 @@ describe('asRequest', () => {
 			{ type: 'abort' },
 			{ type: 'new', handoff: 'carry on' },
 			{ type: 'status' },
+			{ type: 'restart' },
 			{ type: 'login', device: true }
 		])
 			expect(asRequest(request)).toEqual(request)

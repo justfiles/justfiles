@@ -42,6 +42,8 @@ export type Request =
 	| { type: 'abort' }
 	| { type: 'new'; handoff?: string }
 	| { type: 'status' }
+	/** Stop the daemon. Its answer is the connection closing; the client starts the next one. */
+	| { type: 'restart' }
 	/** Sign in with ChatGPT; `device` takes the legacy device code flow instead. */
 	| { type: 'login'; device?: boolean }
 
@@ -169,6 +171,7 @@ export function asRequest(message: unknown): Request | undefined {
 		case 'watch':
 		case 'abort':
 		case 'status':
+		case 'restart':
 			return m as Request
 	}
 	return undefined

@@ -477,7 +477,7 @@ that conversation. `ghost quick` remains outside it.
 | Event | Effect |
 | --- | --- |
 | Change workspace, KB, buffer or companion mode | Continue the session |
-| Restart Emacs or the daemon | Resume the active session from SQLite |
+| Restart Emacs, or the daemon with `ghost restart` | Resume the active session and any turn cut off, from SQLite |
 | Context fills | Take useful notes, compact and continue |
 | `ghost new` or `M-x ghost-new` | Take notes and begin fresh, with an optional explicit handoff |
 | First new ask or admitted observation after the day boundary | Start fresh if the active context is from a previous session day |

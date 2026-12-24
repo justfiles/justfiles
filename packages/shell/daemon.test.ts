@@ -472,6 +472,19 @@ describe('serve', () => {
 		await watching
 	})
 
+	it('stops for a restart, closing every connection, and lets the next daemon in', async () => {
+		const served = serve(await ghost(), socketPath(dir))
+		const watching = exchange(await connected(dir), { type: 'watch' }, () => false)
+		const lost = expect(watching).rejects.toThrow(Lost)
+		await expect(exchange(await connected(dir), { type: 'restart' }, () => true)).rejects.toThrow(
+			Lost
+		)
+		// Once the client hears of it, nothing takes a connection to the old daemon.
+		expect(await connect(socketPath(dir))).toBeUndefined()
+		await lost
+		await served
+	})
+
 	it('relays a login and restarts when it asks to', async () => {
 		const logins: boolean[] = []
 		const served = serve(await ghost(), socketPath(dir), {
