@@ -1150,8 +1150,9 @@ when non-nil."
 
 (define-derived-mode ghost-transcript-mode special-mode "Ghost"
   "The ghost's conversation, drawn from `ghost watch'.
-It keeps its end on the bottom line, as a chat does, until scrolled up
-or point moves away.  Selecting text pauses following the end.
+It keeps its end on the bottom line, as a chat does.  Scrolling up or
+moving point away lets go of the end; going back to it, sending an ask,
+or the reply being done takes hold again.  Selecting text pauses this.
 A line at the end says when a turn is done.
 `ghost-clear' hides what it shows so far, from this view only: the
 ghost keeps it in its context.
@@ -1161,6 +1162,8 @@ ghost keeps it in its context.
 	      '("  " (:eval (string-replace "%" "%%" (ghost--mode-line)))
 		mode-line-format-right-align (:eval (ghost--companion-indicator)) "  %p  "))
   (add-hook 'kill-buffer-hook #'ghost--killed nil t)
+  (add-hook 'window-size-change-functions #'ghost--resized nil t)
+  (add-hook 'pre-redisplay-functions #'ghost--fit-dialogue nil t)
   (visual-line-mode 1))
 
 (defun ghost--killed ()
@@ -1168,6 +1171,9 @@ ghost keeps it in its context.
 The next watch starts with a snapshot, which draws a new `*ghost*'."
   (ghost--stop-watch)
   (ghost--drop-avatar)
+  (when-let* ((buffer (get-buffer "*ghost*")))
+    (dolist (window (get-buffer-window-list buffer nil t))
+      (set-window-parameter window 'ghost-view nil)))
   (when ghost--partial (set-marker ghost--partial nil))
   (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
 	ghost--last-id nil ghost--session-id nil ghost--turn nil)
@@ -1196,22 +1202,22 @@ The next watch starts with a snapshot, which draws a new `*ghost*'."
         (current-buffer))))
 
 (defun ghost--show ()
-  "Show `*ghost*' in its side window, without selecting it.
+  "Show the end of `*ghost*' in its side window, without selecting it.
 The window stays through `delete-other-windows', as a sidebar does."
   (let ((buffer (ghost--buffer)))
     (unless (get-buffer-window buffer t)
-      (when-let* ((window
-                   (display-buffer buffer
-                                   `((display-buffer-reuse-window
-                                      display-buffer-in-side-window)
-                                     (side . ,ghost-window-side)
-                                     (,(if (eq ghost-window-side 'bottom)
-                                           'window-height
-                                         'window-width)
-                                      . ,ghost-window-size)
-                                     (window-parameters
-                                      . ((no-delete-other-windows . t)))))))
-        (ghost--follow (list window))))
+      (display-buffer buffer
+                      `((display-buffer-reuse-window
+                         display-buffer-in-side-window)
+                        (side . ,ghost-window-side)
+                        (,(if (eq ghost-window-side 'bottom)
+                              'window-height
+                            'window-width)
+                         . ,ghost-window-size)
+                        (window-parameters
+                         . ((no-delete-other-windows . t))))))
+    (with-current-buffer buffer
+      (ghost--follow (get-buffer-window-list nil nil t)))
     (ghost--seen)))
 
 (defun ghost--companion-indicator ()
@@ -1775,6 +1781,11 @@ nothing to show until its remark."
        (when (equal .entry.kind "tool")
          (setf (alist-get .entry.callId ghost--running nil t #'equal) nil))
        (ghost--write (lambda () (ghost--entry .entry)))
+       ;; The reply is done: show it, even to a window scrolled up meanwhile.
+       (when (and (equal .entry.kind "assistant") (seq-empty-p .entry.toolCalls))
+	 (with-current-buffer (ghost--buffer)
+	   (unless (region-active-p)
+	     (ghost--follow (get-buffer-window-list nil nil t)))))
        (ghost--arrived .entry))
       ("text" (ghost--write (lambda () (ghost--voice (ghost--delta .delta))) ghost--partial))
       ("tool" (push (cons .callId .name) ghost--running))
@@ -1812,16 +1823,25 @@ nothing to show until its remark."
     (ghost--arm-idle)))
 
 (defun ghost--write (fn &optional continuation)
-  "Call FN in `*ghost*', writable; windows that showed its end follow it.
+  "Call FN in `*ghost*', writable; windows at its end follow it.
+The others stay where they are, also when FN replaces the text they show.
 A CONTINUATION appends text to an already highlighted streaming reply."
   (with-current-buffer (ghost--buffer)
-    (let ((inhibit-read-only t)
-          (follow (and (not (region-active-p)) (= (point) (point-max))))
-          (windows (ghost--followers)))
+    (let* ((inhibit-read-only t)
+	   (windows (ghost--followers))
+	   (others (mapcar (lambda (window)
+			     (list window (window-start window) (window-point window)))
+			   (seq-difference (get-buffer-window-list nil nil t) windows))))
       (save-excursion
 	(funcall fn)
 	(unless continuation (ghost--highlight-latest)))
-      (when follow (goto-char (point-max)))
+      (unless (or windows others) (goto-char (point-max)))
+      (pcase-dolist (`(,window ,start ,point) others)
+	(unless (= start (window-start window))
+	  (set-window-start window (min start (point-max)) t)
+	  (set-window-point window (min point (point-max))))
+	;; A selection only pauses following.
+	(unless (region-active-p) (ghost--note-view window nil)))
       (ghost--follow windows))))
 
 ;; Repeat four pixels down each fringe, including on wrapped lines.
@@ -1859,6 +1879,16 @@ A CONTINUATION appends text to an already highlighted streaming reply."
 		       (concat (propertize "\n" 'face 'ghost-dialogue) ghost--dialogue-band)
 		     ghost--dialogue-band)))))
 
+(defun ghost--fit-dialogue (window)
+  "Drop the band above the last reply while WINDOW starts below it.
+It is out of sight then, but redisplay, looking for the screen line to
+start WINDOW at, stops at the band and goes to the top of the reply."
+  (when (and ghost--dialogue (overlay-buffer ghost--dialogue) (display-graphic-p))
+    (let ((band (and (<= (window-start window) (overlay-start ghost--dialogue))
+		     ghost--dialogue-band)))
+      (unless (eq band (overlay-get ghost--dialogue 'before-string))
+	(overlay-put ghost--dialogue 'before-string band)))))
+
 (defun ghost--highlight-latest ()
   "Highlight the newest timestamp and frame the last reply."
   (ghost--highlight-reply)
@@ -1871,24 +1901,64 @@ A CONTINUATION appends text to an already highlighted streaming reply."
 	(move-overlay ghost--latest-time (point) (next-single-property-change (point) 'face)))
     (when ghost--latest-time (delete-overlay ghost--latest-time))))
 
+(defun ghost--note-view (window following)
+  "Remember what WINDOW shows, and whether it is FOLLOWING the end."
+  (set-window-parameter window 'ghost-view
+			(list following (window-start window) (window-vscroll window t)
+			      (window-point window))))
+
+(defun ghost--following-p (window)
+  "Whether WINDOW follows the end of `*ghost*', the current buffer.
+Any move up since `ghost--note-view' lets go of the end, be it a pixel:
+of the view, or in the selected window of point.  Only a move back down
+to the end takes hold of it again, not that the end still shows."
+  (cl-flet ((end-visible-p ()
+	      ;; Unless selected, the header would be measured at the width of
+	      ;; another window, and its picture at the wrong height.
+	      (with-selected-window window (pos-visible-in-window-p (point-max)))))
+    (pcase (window-parameter window 'ghost-view)
+      ('nil (end-visible-p))
+      (`(,following ,start ,vscroll ,point)
+       (let* ((now (window-start window))
+	      (moved (if (= now start) (- (window-vscroll window t) vscroll) (- now start)))
+	      (selected (eq window (selected-window)))
+	      ;; Evil steps back from the end of a line.
+	      (at-end (>= (window-point window) (1- (point-max)))))
+	 (if following
+	     (and (>= moved 0) (or (not selected) at-end))
+	   (or (and selected at-end (> (window-point window) point))
+	       (and (> moved 0) (end-visible-p)))))))))
+
 (defun ghost--followers ()
-  "The windows of `*ghost*' that show its end, which follow what comes in.
-Leave an active selection alone, as well as windows scrolled up or
-the selected window with point moved away from the end."
+  "The windows of `*ghost*', the current buffer, that follow its end.
+None do while text is selected."
   (unless (region-active-p)
-    (let ((end (point-max)))
-      (seq-filter (lambda (window)
-		    (if (eq window (selected-window))
-			(= (window-point window) end)
-		      (pos-visible-in-window-p end window t)))
-		  (get-buffer-window-list nil nil t)))))
+    (seq-filter #'ghost--following-p (get-buffer-window-list nil nil t))))
 
 (defun ghost--follow (windows)
   "Show the end of `*ghost*' on the bottom line of WINDOWS, with point there."
   (dolist (window windows)
     (with-selected-window window
       (goto-char (point-max))
-      (recenter -1))))
+      (recenter -1)
+      ;; The frame of a reply is not a whole number of lines high, which can
+      ;; leave the last line cut off, and redisplay would then center it.
+      (when (display-graphic-p)
+	(let ((tries 5))
+	  (while (and (> tries 0) (not (pos-visible-in-window-p (point-max))))
+	    (setq tries (1- tries))
+	    (set-window-start nil (save-excursion
+				    (goto-char (window-start))
+				    (vertical-motion 1)
+				    (point))
+			      t))))
+      (ghost--note-view window t))))
+
+(defun ghost--resized (window)
+  "Keep the end in view when WINDOW changes size."
+  (with-current-buffer (window-buffer window)
+    (when (memq window (ghost--followers))
+      (ghost--follow (list window)))))
 
 (defun ghost--render-snapshot (transcript)
   "Draw TRANSCRIPT in `*ghost*', replacing what was there.

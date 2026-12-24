@@ -324,34 +324,113 @@
      (should-not (ghost-test--activity))
      (should (string-suffix-p "Try x.\n" (ghost-test--text))))))
 
+;; Batch Emacs sees no position as visible: count lines there instead.
+(defmacro ghost-test--with-visible-positions (&rest body)
+  "Run BODY where `pos-visible-in-window-p' works for the end, also in batch."
+  `(cl-letf* ((visible (symbol-function 'pos-visible-in-window-p))
+	      ((symbol-function 'pos-visible-in-window-p)
+	       (lambda (&optional pos window partially)
+		 (if (display-graphic-p) (funcall visible pos window partially)
+		   (<= (1+ (count-screen-lines (window-start window) pos nil window))
+		       (window-body-height window))))))
+     ,@body))
+
+(defun ghost-test--ask-entry (id)
+  "An event with the ask ID."
+  `((type . "entry") (entry . ,(ghost-test--entry :id id :kind "user" :text "Hi" :askId "a"))))
+
 (ert-deftest ghost-test-keeps-the-end-in-view-unless-moved-away ()
-  ;; Batch Emacs sees no position as visible, so only the selected window
-  ;; follows here, by its point.
   (ghost-test--with-transcript
-   (ghost--show)
-   (let ((window (get-buffer-window "*ghost*"))
-         (id 0))
-     (cl-flet ((ask () (ghost--event
-                        `((type . "entry")
-                          (entry . ,(ghost-test--entry :id (cl-incf id) :kind "user"
-                                                       :text "Hi" :askId "a"))))))
-       (with-selected-window window
-         (ghost--event (ghost-test--snapshot))
-         (dotimes (_ 100) (ask))
-         ;; The end on the bottom line, not the middle: the empty line
-         ;; after the last entry, with point on it.
-         (should (= (point) (point-max)))
-         (should (= (1+ (count-screen-lines (window-start) (point-max)))
-                    (window-body-height)))
-         ;; Moved away, point stays.
-         (goto-char (point-min))
-         (ask)
-         (should (= (point) (point-min)))
-         ;; Back at the end, it follows again.
-         (goto-char (point-max))
-         (ask)
-         (should (= (point) (point-max)))))
-     (delete-window window))))
+   (ghost-test--with-visible-positions
+    (ghost--show)
+    (let ((window (get-buffer-window "*ghost*"))
+          (id 0))
+      (cl-flet ((ask () (ghost--event (ghost-test--ask-entry (cl-incf id)))))
+	(with-selected-window window
+          (ghost--event (ghost-test--snapshot))
+          (dotimes (_ 100) (ask))
+          ;; The end on the bottom line, not the middle: the empty line
+          ;; after the last entry, with point on it.
+          (should (= (point) (point-max)))
+          (should (= (1+ (count-screen-lines (window-start) (point-max)))
+                     (window-body-height)))
+          ;; Moved away, point stays.
+          (goto-char (point-min))
+          (ask)
+          (should (= (point) (point-min)))
+          ;; Back at the end, it follows again.
+          (goto-char (point-max))
+          (ask)
+          (should (= (point) (point-max)))))
+      (delete-window window)))))
+
+(ert-deftest ghost-test-scrolling-up-holds-the-view-until-the-reply-is-done ()
+  (ghost-test--with-transcript
+   (ghost-test--with-visible-positions
+    (ghost--show)
+    (let ((window (get-buffer-window "*ghost*")))
+      (cl-flet ((end () (with-current-buffer "*ghost*" (point-max)))
+		(text () (ghost--event '((type . "text") (delta . "More.\n"))))
+		(reply (id calls)
+		  (ghost--event
+		   `((type . "entry")
+		     (entry . ,(ghost-test--entry
+				:id id :kind "assistant" :toolCalls calls
+				:text (mapconcat #'identity (make-list 60 "More.") "\n")))))))
+	(ghost--event (ghost-test--snapshot))
+	(dotimes (id 60) (ghost--event (ghost-test--ask-entry id)))
+	(dotimes (_ 60) (text))
+	(should (= (window-point window) (end)))
+	;; One line up, the end nearly in view: nothing pulls it back, not even
+	;; a reply with more to come, which replaces the text on show.
+	(set-window-start window (with-current-buffer "*ghost*"
+				   (save-excursion (goto-char (window-start window))
+						   (forward-line -1) (point))))
+	(let ((start (window-start window)))
+	  (dotimes (_ 3) (text))
+	  (reply 100 [((id . "c1") (name . "read") (args))])
+	  (should (= start (window-start window)))
+	  (dotimes (_ 60) (text))
+	  (should (= start (window-start window))))
+	;; Back down at the end, it follows again.
+	(set-window-start window (with-current-buffer "*ghost*"
+				   (save-excursion (goto-char (point-max))
+						   (forward-line -3) (point))))
+	(text)
+	(should (= (window-point window) (end)))
+	;; The last reply shows its end wherever the window was.
+	(with-selected-window window (goto-char (point-min)) (set-window-start nil 1))
+	(text)
+	(should (= 1 (window-start window)))
+	(reply 101 [])
+	(should (= (window-point window) (end)))
+	;; So does asking.
+	(with-selected-window window (goto-char (point-min)) (set-window-start nil 1))
+	(ghost--show)
+	(should (= (window-point window) (end)))
+	(delete-window window))))))
+
+(ert-deftest ghost-test-streams-at-the-bottom-of-an-unselected-graphical-sidebar ()
+  (skip-unless (display-graphic-p))
+  (ghost-test--with-transcript
+   (save-window-excursion
+     (delete-other-windows)
+     (ghost--show)
+     (let ((window (get-buffer-window "*ghost*")))
+       (ghost--event (ghost-test--snapshot))
+       (dotimes (id 40) (ghost--event (ghost-test--ask-entry id)))
+       ;; One paragraph, higher than the window, inside the reply's frame.
+       (dotimes (_ 60)
+	 (ghost--event `((type . "text") (delta . ,(make-string 12 ?m))))
+	 (ghost--event '((type . "text") (delta . " and so on ")))
+	 (redisplay t)
+	 (with-selected-window window
+	   (should (= (window-point) (point-max)))
+	   (should (pos-visible-in-window-p (point-max)))
+	   (should (>= (+ (cadr (pos-visible-in-window-p (point-max) nil t))
+			  (* 2 (default-line-height)))
+		       (+ (window-body-height nil t) (window-tab-line-height)
+			  (window-header-line-height))))))))))
 
 (ert-deftest ghost-test-forgets-the-transcript-when-its-buffer-is-killed ()
   (ghost-test--with-transcript
@@ -425,7 +504,12 @@
        (ghost--event '((type . "text") (delta . "Two")))
        (should (use-region-p))
        (should (equal (buffer-substring-no-properties (region-beginning) (region-end))
-		      "One\n"))))))
+		      "One\n"))
+       ;; Deselected and back at the end, it follows again.
+       (deactivate-mark)
+       (goto-char (point-max))
+       (ghost--event '((type . "text") (delta . "Three")))
+       (should (= (point) (point-max)))))))
 
 (ert-deftest ghost-test-moves-between-turns ()
   (ghost-test--with-transcript
