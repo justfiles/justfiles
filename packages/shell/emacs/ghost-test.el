@@ -151,6 +151,27 @@
        (should (eq (get-char-property (point) 'face) 'ghost-time))
        (should (equal ghost--last-answer "Two."))))))
 
+(ert-deftest ghost-test-dialogue-follows-only-the-latest-reply ()
+  (ghost-test--with-transcript
+   (let* ((first (ghost-test--entry :id 1 :kind "assistant" :text "One"))
+	  (second (ghost-test--entry :id 2 :kind "assistant" :text "Two\nlines"))
+	  (ask (ghost-test--entry :id 3 :kind "user" :text "Next?")))
+     (ghost--event (ghost-test--snapshot first))
+     (ghost--event '((type . "text") (delta . "Tw")))
+     (ghost--event '((type . "text") (delta . "o")))
+     (with-current-buffer "*ghost*"
+       (should (= (overlay-end ghost--dialogue) (point-max)))
+       (should (= (overlay-start ghost--dialogue) (overlay-start ghost--latest-time)))
+       (should-not (memq ghost--dialogue (overlays-at (point-min))))
+       (ghost--event `((type . "entry") (entry . ,second)))
+       (ghost--event `((type . "entry") (entry . ,ask)))
+       (let ((start (overlay-start ghost--dialogue)) (end (overlay-end ghost--dialogue)))
+	 (should (string-suffix-p "ghost › Two\nlines\n" (buffer-substring start end)))
+	 (should (< end (overlay-start ghost--latest-time)))
+	 (ghost--event (ghost-test--snapshot first second ask))
+	 (should (= start (overlay-start ghost--dialogue)))
+	 (should (= end (overlay-end ghost--dialogue))))))))
+
 (ert-deftest ghost-test-ask-before-a-streaming-reply-removes-the-rule ()
   (ghost-test--with-transcript
    (ghost--event (ghost-test--snapshot
@@ -162,6 +183,43 @@
      (should-not (text-property-not-all (point-min) (point-max) 'line-prefix nil))
      (should (string-match-p "you › More\\?\n[0-9:]+ .*ghost › Two\\'" (ghost-test--text)))
      (should (eq (get-char-property ghost--partial 'face) 'ghost-latest-time)))))
+
+(ert-deftest ghost-test-voice-follows-only-visible-live-text ()
+  (ghost-test--with-transcript
+   (let ((ghost-voice-mode nil) (visible t) players
+	 (snapshot (ghost-test--snapshot)))
+     (should (file-readable-p ghost--voice-file))
+     (cl-letf (((symbol-function 'ghost--visible-p) (lambda () visible))
+	       ((symbol-function 'make-process)
+		(lambda (&rest _)
+		  (car (push (make-pipe-process :name "voice-test" :noquery t) players)))))
+       (ghost--event '((type . "text") (delta . "off")))
+       (setq ghost-voice-mode t)
+       (setf (alist-get 'busy (alist-get 'status snapshot)) t)
+       (setf (alist-get 'partial (alist-get 'transcript snapshot)) "H")
+       (ghost--event snapshot)
+       (ghost--event '((type . "text") (delta . " \n")))
+       (ghost--event '((type . "text") (delta . "[plea")))
+       (ghost--event '((type . "text") (delta . "sed] ")))
+       (should (equal ghost--sprite-cue "pleased"))
+       (should-not players)
+       (setq visible nil)
+       (ghost--event '((type . "text") (delta . "e")))
+       (should-not players)
+       (setq visible t)
+       (ghost--event '((type . "text") (delta . "ll")))
+       (ghost--event '((type . "text") (delta . "o")))
+       (should (= 1 (length players)))
+       (should (process-live-p (car players)))
+       (sleep-for 0.25)
+       (should-not (process-live-p (car players)))
+       (ghost--event '((type . "text") (delta . "!")))
+       (should (= 2 (length players)))
+       (ghost--event `((type . "entry")
+		       (entry . ,(ghost-test--entry :id 1 :kind "assistant"
+					    :text "Hello!" :toolCalls []))))
+       (should-not (process-live-p (car players)))
+       (should-not ghost--voice-timer)))))
 
 (ert-deftest ghost-test-streams-an-answer-and-replaces-it-with-the-entry ()
   (ghost-test--with-transcript
@@ -189,8 +247,9 @@
 (defun ghost-test--activity ()
   "The activity line at the end of `*ghost*', nil when there is none."
   (with-current-buffer "*ghost*"
-    (seq-some (lambda (overlay) (overlay-get overlay 'after-string))
-              (overlays-in (point-max) (point-max)))))
+    (when ghost--activity-overlay
+      (or (overlay-get ghost--activity-overlay 'after-string)
+	  (overlay-get ghost--activity-overlay 'before-string)))))
 
 (ert-deftest ghost-test-shows-what-the-ghost-is-doing-at-the-end ()
   (ghost-test--with-transcript

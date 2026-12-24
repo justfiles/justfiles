@@ -28,6 +28,7 @@
 ;;   `ghost-abort'        stop the turn in progress.
 ;;   `ghost-new'          start a new session with a handoff.
 ;;   `ghost-transcript'   show or hide `*ghost*'.
+;;   `ghost-voice-mode'   play soft blips as visible replies stream (macOS).
 ;;   `ghost-context-usage' show starting token counts and model capacity.
 ;;   `ghost-clear'        hide what `*ghost*' shows so far, also after a
 ;;                        restart; the ghost keeps it.  With C-u, show it.
@@ -135,6 +136,10 @@ Each gets the transcript entry as an alist, with `text' holding the
 answer; use it for a system notification."
   :type 'hook)
 
+(defcustom ghost-voice-volume 0.5
+  "Playback volume for `ghost-voice-mode', from zero to one."
+  :type 'number)
+
 (defcustom ghost-spinner "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
   "The frames of the spinner on the activity line, one per character.
 Nil keeps the line still, with only its time counting."
@@ -179,6 +184,14 @@ do compact and banner.  Use `ghost-reload-appearance' to reload the files."
 
 (defface ghost-latest-time '((t :inherit ghost-label :inverse-video t))
   "The time of the newest message in the transcript.")
+
+(defface ghost-dialogue
+  '((((background light)) :foreground "#fff8e1" :background "#16244d" :extend t)
+    (t :background "#16244d" :extend t))
+  "The latest reply in the transcript.")
+
+(defface ghost-dialogue-edge '((t :foreground "#fff8e1"))
+  "The sides of the latest reply.")
 
 (defface ghost-mark '((t :inherit warning))
   "The mark on an entry that is not an answer to an ask.")
@@ -245,6 +258,9 @@ do compact and banner.  Use `ghost-reload-appearance' to reload the files."
 
 (defvar-local ghost--latest-time nil
   "Overlay highlighting the newest visible message's timestamp.")
+
+(defvar-local ghost--dialogue nil
+  "Overlay framing the latest reply, including one still streaming.")
 
 (defvar ghost--prompting nil
   "The frame where Ghost is reading an ask, or nil.")
@@ -1078,6 +1094,7 @@ when non-nil."
   "Clear the unseen mark when `*ghost*' shows; count idle time when hidden."
   (if (ghost--visible-p)
       (ghost--seen)
+    (ghost--stop-voice)
     (when ghost--sprite (ghost--drop-avatar))
     (unless ghost--idle-timer (ghost--arm-idle))))
 
@@ -1696,6 +1713,46 @@ Wake on frame boundaries, including strokes shorter than the activity tick."
   (when ghost--sprite-timer (cancel-timer ghost--sprite-timer))
   (setq ghost--avatar nil ghost--sprite nil ghost--sprite-timer nil ghost--sprite-reply nil))
 
+;;;; Voice
+
+;; The clip repeats a 20 ms pulse at 440 Hz, 28 times a second with gaps.
+;; Keep one player going while text arrives, without queuing sounds.
+(defconst ghost--voice-file
+  (expand-file-name "ghost-voice.wav" (file-name-directory (or load-file-name buffer-file-name))))
+(defvar ghost--voice-player nil)
+(defvar ghost--voice-timer nil)
+
+(defun ghost--stop-voice ()
+  (when ghost--voice-timer (cancel-timer ghost--voice-timer))
+  (when (process-live-p ghost--voice-player) (delete-process ghost--voice-player))
+  (setq ghost--voice-timer nil ghost--voice-player nil))
+
+;;;###autoload
+(define-minor-mode ghost-voice-mode
+  "Play blips while a reply streams into a visible `*ghost*' window.
+Uses macOS afplay.  Adjust the level with `ghost-voice-volume'."
+  :global t :group 'ghost
+  (cond ((not ghost-voice-mode) (ghost--stop-voice))
+        ((not (and (executable-find "afplay") (file-readable-p ghost--voice-file)))
+         (setq ghost-voice-mode nil)
+         (user-error "Ghost voice needs afplay and %s" ghost--voice-file))))
+
+(defun ghost--voice (text)
+  (when (and ghost-voice-mode (> ghost-voice-volume 0)
+	     (ghost--visible-p) (string-match-p "[^[:space:]]" text))
+    (unless (process-live-p ghost--voice-player)
+      (let ((default-directory temporary-file-directory)
+	    (volume (number-to-string (min 1 ghost-voice-volume))))
+	(setq ghost--voice-player
+	      (ignore-errors
+		(make-process :name "ghost-voice" :connection-type 'pipe
+			      :noquery t :sentinel #'ignore
+			      :command (list "afplay" "-v" volume ghost--voice-file))))))
+    (when ghost--voice-timer (cancel-timer ghost--voice-timer))
+    (setq ghost--voice-timer (run-at-time 0.18 nil #'ghost--stop-voice))))
+
+;;;; Transcript events
+
 (defun ghost--working-p (&optional status)
   "Whether STATUS, by default the ghost's, shows a turn being answered.
 An observation is background work: busy, which keeps the watch, but
@@ -1708,6 +1765,7 @@ nothing to show until its remark."
   (let-alist event
     (pcase .type
       ("snapshot"
+       (ghost--stop-voice)
        (setq ghost--status .status ghost--running nil
 	     ghost--session-id .transcript.session
              ghost--turn (and (ghost--working-p) (list (current-time))))
@@ -1718,7 +1776,7 @@ nothing to show until its remark."
          (setf (alist-get .entry.callId ghost--running nil t #'equal) nil))
        (ghost--write (lambda () (ghost--entry .entry)))
        (ghost--arrived .entry))
-      ("text" (ghost--write (lambda () (ghost--delta .delta)) ghost--partial))
+      ("text" (ghost--write (lambda () (ghost--voice (ghost--delta .delta))) ghost--partial))
       ("tool" (push (cons .callId .name) ghost--running))
       ("status"
        (ghost--set-status .status)
@@ -1766,8 +1824,44 @@ A CONTINUATION appends text to an already highlighted streaming reply."
       (when follow (goto-char (point-max)))
       (ghost--follow windows))))
 
+;; Repeat four pixels down each fringe, including on wrapped lines.
+(when (fboundp 'define-fringe-bitmap)
+  (define-fringe-bitmap 'ghost-left [#x0f] nil 8 '(center t))
+  (define-fringe-bitmap 'ghost-right [#xf0] nil 8 '(center t)))
+
+(defconst ghost--dialogue-sides
+  (concat (propertize " " 'display '(left-fringe ghost-left ghost-dialogue-edge))
+	  (propertize " " 'display '(right-fringe ghost-right ghost-dialogue-edge))))
+
+(defconst ghost--dialogue-band
+  (propertize (concat ghost--dialogue-sides
+		      (propertize " " 'display '(space :width (1) :height (4)))
+		      (propertize "\n" 'line-height t))
+	      'face '(:extend t :foreground "#fff8e1" :background "#fff8e1")))
+
+(defun ghost--highlight-reply ()
+  "Frame the last reply without adding anything to the transcript text."
+  (when ghost--dialogue (delete-overlay ghost--dialogue))
+  (goto-char (point-max))
+  (when-let* ((end (if ghost--partial (point-max)
+		     (when (text-property-search-backward 'ghost-answer-end)
+		       (1+ (point)))))
+	      ((text-property-search-backward 'ghost-turn)))
+    ;; Only the streaming overlay grows as more text arrives.
+    (setq ghost--dialogue (make-overlay (point) end nil nil ghost--partial))
+    (overlay-put ghost--dialogue 'face 'ghost-dialogue)
+    (when (display-graphic-p)
+      (overlay-put ghost--dialogue 'line-prefix ghost--dialogue-sides)
+      (overlay-put ghost--dialogue 'wrap-prefix ghost--dialogue-sides)
+      (overlay-put ghost--dialogue 'before-string ghost--dialogue-band)
+      (overlay-put ghost--dialogue 'after-string
+		   (if ghost--partial
+		       (concat (propertize "\n" 'face 'ghost-dialogue) ghost--dialogue-band)
+		     ghost--dialogue-band)))))
+
 (defun ghost--highlight-latest ()
-  "Highlight just the last label's time, leaving the message faces alone."
+  "Highlight the newest timestamp and frame the last reply."
+  (ghost--highlight-reply)
   (goto-char (point-max))
   (if (text-property-search-backward 'ghost-turn)
       (progn
@@ -1864,7 +1958,7 @@ Its paths lead into the workspace of the input it answers, when known."
       ("compaction" (ghost--rule "compacted")))))
 
 (defun ghost--delta (delta)
-  "Add DELTA to the answer being written, starting one when none is."
+  "Append DELTA to the answer and return the text shown after parsing cues."
   (goto-char (point-max))
   (unless ghost--partial
     (setq ghost--sprite-cue nil ghost--stream-dialogue (make-ghost--dialogue))
@@ -1878,7 +1972,8 @@ Its paths lead into the workspace of the input it answers, when known."
     (when (and previous (eq (car ghost--activity) 'writing)
                (not (eq previous (ghost--speech-pose 'writing))))
       (ghost--sprite-step 'writing))
-    (insert (car parsed))))
+    (insert (car parsed))
+    (car parsed)))
 
 (defun ghost--answer-label (at)
   "Start an answer at AT, drawing a rule between consecutive replies."
@@ -2107,6 +2202,7 @@ Kept, it would hide the new log's entries up to it."
 (defun ghost--update-activity ()
   "Follow what the ghost is doing on the activity line, timed from each change."
   (let ((label (ghost--activity-label)))
+    (when (and ghost--voice-timer (not (eq label 'writing))) (ghost--stop-voice))
     (unless (equal label (car ghost--activity))
       (setq ghost--activity (and label (cons label (current-time))))
       (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
@@ -2143,7 +2239,11 @@ With FOLLOW, windows that showed the end follow it."
                             (eq (overlay-buffer ghost--activity-overlay) buffer))
                  (setq ghost--activity-overlay (make-overlay 1 1)))
                (move-overlay ghost--activity-overlay (point-max) (point-max))
-               (overlay-put ghost--activity-overlay 'after-string text))
+              ;; At the same position an after-string goes inside the
+              ;; reply's lower border, a before-string below it.
+	      (let ((writing (eq (car ghost--activity) 'writing)))
+		(overlay-put ghost--activity-overlay 'after-string (and writing text))
+		(overlay-put ghost--activity-overlay 'before-string (unless writing text))))
               (ghost--activity-overlay
                (delete-overlay ghost--activity-overlay)
                (setq ghost--activity-overlay nil)))
