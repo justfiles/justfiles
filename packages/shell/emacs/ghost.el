@@ -2115,10 +2115,12 @@ paragraph starts on a line of its own."
 
 (defun ghost--fold (key text)
   "Insert TEXT indented and folded, the body of the line KEY names.
-`ghost-toggle-call' unfolds it."
+`ghost-toggle-call' unfolds it.  It hides the newline before TEXT, not
+the last one: next to the band of a reply, Emacs cannot move up from
+hidden text, and scrolling up a line went to the top of the buffer."
   (let ((start (point)))
     (insert (ghost--indent text))
-    (let ((overlay (make-overlay start (point))))
+    (let ((overlay (make-overlay (1- start) (1- (point)))))
       (overlay-put overlay 'invisible t)
       (overlay-put overlay 'ghost-body t)
       (puthash key overlay ghost--calls))))
@@ -2130,16 +2132,16 @@ paragraph starts on a line of its own."
       (ghost--call `((id . ,.callId) (name . ,.name) (args . nil))))
     (let ((overlay (gethash .callId ghost--calls)))
       (save-excursion
-        (goto-char (overlay-end overlay))
+        (goto-char (1+ (overlay-end overlay)))
         (insert (propertize (if .isError "    failed:\n" "    result:\n")
                             'face (if .isError 'ghost-error 'ghost-call))
                 (ghost--indent
                  (truncate-string-to-width .text 4000 nil nil "…")))
-        (move-overlay overlay (overlay-start overlay) (point)))
+        (move-overlay overlay (overlay-start overlay) (1- (point))))
       (when .isError
         (save-excursion
           (goto-char (overlay-start overlay))
-          (forward-line -1)
+          (forward-line 0)
           (add-face-text-property (point) (line-end-position)
                                   'ghost-error))))))
 
@@ -2165,7 +2167,7 @@ paragraph starts on a line of its own."
           (fold (not (overlay-get overlay 'invisible))))
       (overlay-put overlay 'invisible fold)
       (goto-char (overlay-start overlay))
-      (forward-line -1)
+      (forward-line 0)
       (save-excursion
         (when (looking-at "  [▸▾]")
           (goto-char (+ (point) 2))

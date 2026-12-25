@@ -92,6 +92,36 @@
      (should-not (string-match-p "the notes" (ghost-test--text))))
    (should (equal ghost--last-answer "Done."))))
 
+;; Emacs cannot move a line up from hidden text that meets a newline in an
+;; overlay string, as at the frame of a reply: a scroll went to the top.
+(ert-deftest ghost-test-scrolls-up-past-a-fold-that-ends-at-a-reply ()
+  (ghost-test--with-transcript
+   (ghost--event
+    (apply #'ghost-test--snapshot
+	   (mapcan (lambda (n)
+		     (let ((call (format "c%d" n)))
+		       (list (ghost-test--entry :id (* 3 n) :kind "assistant" :text ""
+						:toolCalls `[((id . ,call) (name . "read") (args (path . "/a.md")))])
+			     (ghost-test--entry :id (+ 1 (* 3 n)) :kind "tool" :callId call :name "read"
+						:text "the\nnotes" :isError nil)
+			     (ghost-test--entry :id (+ 2 (* 3 n)) :kind "assistant" :toolCalls []
+						:text (string-join (make-list 60 "Done.") "\n\n")))))
+		   (number-sequence 1 4))))
+   (with-current-buffer "*ghost*"
+     (goto-char (point-max))
+     (text-property-search-backward 'ghost-turn)
+     (let ((reply (point)))
+       (should-not (invisible-p (1- reply)))
+       (when (display-graphic-p)
+	 (save-window-excursion
+	   (switch-to-buffer (current-buffer))
+	   (set-window-start nil reply)
+	   (redisplay t)
+	   (scroll-down 1)
+	   (redisplay t)
+	   (should (< (window-start) reply))
+	   (should (= 1 (count-screen-lines (window-start) reply)))))))))
+
 (ert-deftest ghost-test-draws-an-asks-context-dimmed-with-the-region-folded ()
   (ghost-test--with-transcript
    (ghost--event
