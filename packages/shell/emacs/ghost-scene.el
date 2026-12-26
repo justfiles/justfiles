@@ -78,8 +78,8 @@
 	 (state (ghost-sprite-sheet-state scene))
          (room (if (or (eq state 'done) (string-prefix-p "talk." (symbol-name state))) 96 0))
 	 (width (min 1280 pixels))
-	 ;; The entire walk fits the middle 256 px.  For smaller
-	 ;; openings, keep at least 32 px either side of the face.
+	 ;; Keep the room centered until a walk reaches either edge,
+	 ;; then follow with at least 32 px either side of the face.
 	 (margin (min 32 (/ width 2)))
 	 (focus (+ x 64))
 	 (left (max (- (+ focus margin) width)

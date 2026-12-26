@@ -134,7 +134,9 @@ the saved files. Scene names allow letters, digits, hyphens and underscores.
   in room, furniture, foreground order. The opening begins at row 128.
   A location specifies the projected feet at `x`, `foot`, the projected
   `height` in pixels, `facing`, optional `tags` and whether furniture is in
-  front (`behind`). The dialogue location can omit facing. Map activity
+  front (`behind`). An optional `maxStaySeconds` (1–300) caps an idle
+  stop even mid-loop, so a quick peek stays brief across characters.
+  The dialogue location can omit facing. Map activity
   names to `think` or `work` in `activities`, place actions in `actions`,
   and list allowed idle walks from each location in `paths`.
 

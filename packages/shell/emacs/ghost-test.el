@@ -1206,6 +1206,8 @@
 
 (ert-deftest ghost-test-scene-crops-the-same-frame-at-every-width ()
   (let ((scene (ghost-test--scene)))
+    ;; Include both sides of the room, beyond the central 256 pixels.
+    (setf (ghost-scene-offsets scene) [384 510 576 653 824])
     (should (ghost-scene-p scene))
     (dolist (route (ghost-sprite-sheet-next scene))
       (should (assq (car route) (ghost-sprite-sheet-states scene)))
@@ -1224,10 +1226,13 @@
 	    (should patch)
 	    (should (= width (apply #'+ (mapcar (lambda (s) (nth 3 s)) slices))))
 	    (should (seq-every-p (lambda (s) (= (nth 4 s) 96)) slices))
-	    (when (>= pixels 256)
-	      ;; A crop may start inside the moving patch on the left.
-	      (should (= (/ (- 1280 width) 2)
-			 (if (eq patch (car slices)) (+ x (% start 128)) start))))))))))
+	    ;; A crop may start inside the moving patch on the left.
+	    (let* ((left (if (eq patch (car slices)) (+ x (% start 128)) start))
+		   (center (/ (- 1280 width) 2))
+		   (face (- (+ x 64) left)))
+	      (should (<= 32 face (- width 32)))
+	      (when (/= left center)
+		(should (= face (if (< left center) 32 (- width 32))))))))))))
 
 (ert-deftest ghost-test-scene-cuts-from-a-walk-to-live-activity ()
   (ghost-test--with-transcript

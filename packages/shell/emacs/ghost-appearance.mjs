@@ -165,6 +165,16 @@ function painter(body, atlas, layers, effects) {
 }
 
 const duration = (frames) => frames.reduce((total, [, ms]) => total + ms, 0)
+function repeatFor(loop, remaining) {
+	const frames = []
+	for (let i = 0; remaining > 0; i++) {
+		const [tile, ms] = loop[i % loop.length]
+		frames.push([tile, min(ms, remaining)])
+		remaining -= ms
+	}
+	return frames
+}
+
 function compose(body, clips, atlas, layers, scene, idle) {
 	const { locations, actions, activities, start, paths, effects = {} } = scene
 	for (const state of ['thinking', 'working', 'writing'])
@@ -273,10 +283,17 @@ function compose(body, clips, atlas, layers, scene, idle) {
 		})
 	}
 	for (const id of Object.keys(locations)) {
-		if (!place(id).facing) continue
-		const loop = action(id, clips.get(`idle-${place(id).facing}`))
-		const count = max(1, round((staySeconds * 1000) / duration(loop)))
-		states[name(id)] = Array(count).fill(loop).flat()
+		const { facing, maxStaySeconds } = place(id)
+		if (!facing) continue
+		const loop = action(id, clips.get(`idle-${facing}`))
+		const ms = duration(loop)
+		let stay = max(1, round((staySeconds * 1000) / ms)) * ms
+		// A passing glance can end before a long idle loop finishes.
+		if (maxStaySeconds !== undefined) {
+			assert(Number.isFinite(maxStaySeconds) && maxStaySeconds >= 1 && maxStaySeconds <= 300)
+			stay = min(stay, round(maxStaySeconds * 1000))
+		}
+		states[name(id)] = repeatFor(loop, stay)
 		const routes = choices(id)
 		if (routes.length) next[name(id)] = routes
 	}
@@ -285,13 +302,7 @@ function compose(body, clips, atlas, layers, scene, idle) {
 	// Leave time for a reply at the dialogue spot before taking the first step.
 	const exit = next[name(actions.talk)] ?? choices(actions.talk)
 	function listen(key, clip) {
-		const breath = action(actions.talk, clip)
-		states[key] = []
-		for (let i = 0, remaining = 8000; remaining > 0; i++) {
-			const [tile, ms] = breath[i % breath.length]
-			states[key].push([tile, min(ms, remaining)])
-			remaining -= ms
-		}
+		states[key] = repeatFor(action(actions.talk, clip), 8000)
 		next[key] = exit.length ? exit : ['idle']
 	}
 	listen('listen', clips.get('listen.neutral') ?? clips.get('idle-front'))

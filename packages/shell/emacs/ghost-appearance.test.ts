@@ -58,7 +58,7 @@ function room(root: string, id: string, alternate: boolean) {
 	save(join(dir, 'scene.json'), {
 		locations: {
 			a: { x: 566, foot: 245, height: 100, facing: 'sw' },
-			b: { x: 650, foot: 245, height: 100, facing: 'east', tags: ['open'] },
+			b: { x: 650, foot: 245, height: 100, facing: 'east', tags: ['open'], maxStaySeconds: 2.25 },
 			c: { x: 603, foot: 252, height: 110 }
 		},
 		start: 'a',
@@ -102,6 +102,10 @@ test.skipIf(spawnSync('magick', ['-version']).status !== 0)(
 					)
 					expect(next.listen).toEqual(['walk-c.a'])
 					expect(states.idle).toHaveLength(avatar === slow ? 10 : 4)
+					expect(holds(states['at-b'])).toEqual(
+						avatar === slow ? [500, 500, 500, 500, 250] : [500, 500, 500, 500]
+					)
+					expect(next['at-b']).toEqual(['walk-b.a'])
 					expect(next.idle).toHaveLength(avatar === slow ? 1 : 6)
 					if (avatar === fast) {
 						expect(xs(states['talk.angry'])).toEqual(xs(states.done))
