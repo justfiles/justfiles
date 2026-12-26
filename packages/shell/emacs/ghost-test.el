@@ -216,13 +216,17 @@
 
 (ert-deftest ghost-test-voice-follows-only-visible-live-text ()
   (ghost-test--with-transcript
-   (let ((ghost-voice-mode nil) (visible t) players
+   (let ((ghost-voice-mode nil) (visible t) players commands
 	 (snapshot (ghost-test--snapshot)))
      (should (file-readable-p ghost--voice-file))
+     (should (file-readable-p ghost--voice-script))
      (cl-letf (((symbol-function 'ghost--visible-p) (lambda () visible))
+	       ((symbol-function 'process-send-string)
+		(lambda (_ command) (push command commands)))
 	       ((symbol-function 'make-process)
-		(lambda (&rest _)
-		  (car (push (make-pipe-process :name "voice-test" :noquery t) players)))))
+		(lambda (&rest args)
+		  (car (push (make-pipe-process :name "voice-test" :noquery t
+						:filter (plist-get args :filter)) players)))))
        (ghost--event '((type . "text") (delta . "off")))
        (setq ghost-voice-mode t)
        (setf (alist-get 'busy (alist-get 'status snapshot)) t)
@@ -241,13 +245,22 @@
        (ghost--event '((type . "text") (delta . "o")))
        (should (= 1 (length players)))
        (should (process-live-p (car players)))
+       (funcall (process-filter (car players)) (car players) "1")
+       (should (timerp ghost--voice-timer))
        (sleep-for 0.25)
-       (should-not (process-live-p (car players)))
+       (should-not ghost--voice-timer)
+       (should (process-live-p (car players)))
        (ghost--event '((type . "text") (delta . "!")))
-       (should (= 2 (length players)))
+       (should (= 1 (length players)))
+       (should (equal commands '("1" "0" "1")))
+       (funcall (process-filter (car players)) (car players) "1")
+       (should (timerp ghost--voice-timer))
        (ghost--event `((type . "entry")
 		       (entry . ,(ghost-test--entry :id 1 :kind "assistant"
 					    :text "Hello!" :toolCalls []))))
+       (should (process-live-p (car players)))
+       (setq visible nil)
+       (ghost--windows-changed nil)
        (should-not (process-live-p (car players)))
        (should-not ghost--voice-timer)))))
 
@@ -368,6 +381,36 @@
 (defun ghost-test--ask-entry (id)
   "An event with the ask ID."
   `((type . "entry") (entry . ,(ghost-test--entry :id id :kind "user" :text "Hi" :askId "a"))))
+
+(ert-deftest ghost-test-voice-waits-for-playback-even-after-a-short-reply ()
+  (ghost-test--with-transcript
+   (save-window-excursion
+     (ghost-test--with-visible-positions
+      (let ((ghost-voice-mode t) player)
+	(ghost--show)
+	(ghost--event (ghost-test--snapshot
+		       (ghost-test--entry :id 1 :kind "user" :askId "a"
+					  :text (mapconcat #'identity (make-list 100 "Hi") "\n"))))
+	(with-selected-window (get-buffer-window "*ghost*")
+	  (goto-char (point-min))
+	  (set-window-start nil 1))
+	(cl-letf (((symbol-function 'make-process)
+		   (lambda (&rest args)
+		     (setq player (make-pipe-process :name "voice-test" :noquery t
+						     :filter (plist-get args :filter))))))
+	  ;; A single watch update can deliver the whole reply before its status.
+	  (ghost--event '((type . "text") (delta . "Sure.")))
+	  (should (= 1 (window-start (get-buffer-window "*ghost*"))))
+	  (ghost--event '((type . "entry")
+			  (entry (id . 2) (kind . "assistant") (text . "Sure.") (toolCalls . []))))
+	  (ghost--event '((type . "status") (status (busy))))
+	  (sleep-for 0.25)
+	  (should (process-live-p player))
+	  (funcall (process-filter player) player "1")
+	  (should (timerp ghost--voice-timer))
+	  (sleep-for 0.25)
+	  (should-not (process-live-p player))
+	  (should-not ghost--voice-timer)))))))
 
 (ert-deftest ghost-test-keeps-the-end-in-view-unless-moved-away ()
   (ghost-test--with-transcript

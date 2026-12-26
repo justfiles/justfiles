@@ -1054,6 +1054,7 @@ when non-nil."
   (when (process-live-p ghost--watch)
     (process-put ghost--watch 'ghost-stopping t)
     (delete-process ghost--watch))
+  (ghost--stop-voice)
   (setq ghost--watch nil ghost--status nil ghost--running nil)
   (ghost--update-activity)
   (force-mode-line-update t))
@@ -1069,6 +1070,7 @@ when non-nil."
   "Start the watch PROC again when it lost a daemon it was connected to."
   (unless (or (not (eq proc ghost--watch)) (process-live-p proc)
               (process-get proc 'ghost-stopping))
+    (ghost--stop-voice)
     (setq ghost--watch nil ghost--status nil ghost--running nil)
     (ghost--update-activity)
     (force-mode-line-update t)
@@ -1716,37 +1718,66 @@ Wake on frame boundaries, including strokes shorter than the activity tick."
 ;; Keep one player going while text arrives, without queuing sounds.
 (defconst ghost--voice-file
   (expand-file-name "ghost-voice.wav" (file-name-directory (or load-file-name buffer-file-name))))
+(defconst ghost--voice-script
+  (expand-file-name "ghost-voice.js" (file-name-directory ghost--voice-file)))
 (defvar ghost--voice-player nil)
-(defvar ghost--voice-timer nil)
+(defvar ghost--voice-timer nil
+  "Pause timer, `starting' until playback begins, or nil while silent.")
 
 (defun ghost--stop-voice ()
-  (when ghost--voice-timer (cancel-timer ghost--voice-timer))
+  (when (timerp ghost--voice-timer) (cancel-timer ghost--voice-timer))
   (when (process-live-p ghost--voice-player) (delete-process ghost--voice-player))
   (setq ghost--voice-timer nil ghost--voice-player nil))
 
 ;;;###autoload
 (define-minor-mode ghost-voice-mode
   "Play blips while a reply streams into a visible `*ghost*' window.
-Uses macOS afplay.  Adjust the level with `ghost-voice-volume'."
+Scrolling up keeps the sound on.  Hiding the window stops it.
+Uses macOS AVFoundation.  Adjust the level with `ghost-voice-volume'."
   :global t :group 'ghost
   (cond ((not ghost-voice-mode) (ghost--stop-voice))
-        ((not (and (executable-find "afplay") (file-readable-p ghost--voice-file)))
-         (setq ghost-voice-mode nil)
-         (user-error "Ghost voice needs afplay and %s" ghost--voice-file))))
+	((not (and (executable-find "osascript") (file-readable-p ghost--voice-file)
+		   (file-readable-p ghost--voice-script)))
+	 (setq ghost-voice-mode nil)
+	 (user-error "Ghost voice needs macOS, ghost-voice.js and ghost-voice.wav"))))
+
+(defun ghost--pause-voice ()
+  "Keep the player ready across pauses in the same reply."
+  (setq ghost--voice-timer nil)
+  (if (and ghost--partial (process-live-p ghost--voice-player))
+      (process-send-string ghost--voice-player "0")
+    (ghost--stop-voice)))
+
+(defun ghost--extend-voice ()
+  "Count the pause from the start of playback or the latest text."
+  (when (timerp ghost--voice-timer) (cancel-timer ghost--voice-timer))
+  (setq ghost--voice-timer (run-at-time 0.18 nil #'ghost--pause-voice)))
+
+(defun ghost--voice-output (player output)
+  "Handle PLAYER's start acknowledgement or an error from osascript."
+  (when (eq player ghost--voice-player)
+    (if (equal output "1")
+	(ghost--extend-voice)
+      (ghost--stop-voice)
+      (message "Ghost voice: %s" (string-trim output)))))
 
 (defun ghost--voice (text)
   (when (and ghost-voice-mode (> ghost-voice-volume 0)
 	     (ghost--visible-p) (string-match-p "[^[:space:]]" text))
-    (unless (process-live-p ghost--voice-player)
-      (let ((default-directory temporary-file-directory)
-	    (volume (number-to-string (min 1 ghost-voice-volume))))
-	(setq ghost--voice-player
-	      (ignore-errors
+    (with-demoted-errors "Ghost voice: %S"
+      (unless (process-live-p ghost--voice-player)
+	(ghost--stop-voice)
+	(let ((default-directory temporary-file-directory)
+	      (volume (number-to-string (min 1 ghost-voice-volume))))
+	  (setq ghost--voice-player
 		(make-process :name "ghost-voice" :connection-type 'pipe
-			      :noquery t :sentinel #'ignore
-			      :command (list "afplay" "-v" volume ghost--voice-file))))))
-    (when ghost--voice-timer (cancel-timer ghost--voice-timer))
-    (setq ghost--voice-timer (run-at-time 0.18 nil #'ghost--stop-voice))))
+			      :noquery t :sentinel #'ignore :filter #'ghost--voice-output
+			      :command (list "osascript" "-l" "JavaScript" ghost--voice-script
+					     ghost--voice-file volume)))))
+      (cond ((timerp ghost--voice-timer) (ghost--extend-voice))
+	    ((not ghost--voice-timer)
+	     (process-send-string ghost--voice-player "1")
+	     (setq ghost--voice-timer 'starting))))))
 
 ;;;; Transcript events
 
@@ -1980,7 +2011,8 @@ Its paths lead into the workspace of the input it answers, when known."
     (when (and (equal .kind "assistant") ghost--partial)
       (delete-region ghost--partial (point-max))
       (set-marker ghost--partial nil)
-      (setq ghost--partial nil))
+      (setq ghost--partial nil)
+      (unless ghost--voice-timer (ghost--stop-voice)))
     (goto-char (or ghost--partial (point-max)))
     (pcase .kind
       ("user"
@@ -2259,7 +2291,6 @@ Kept, it would hide the new log's entries up to it."
 (defun ghost--update-activity ()
   "Follow what the ghost is doing on the activity line, timed from each change."
   (let ((label (ghost--activity-label)))
-    (when (and ghost--voice-timer (not (eq label 'writing))) (ghost--stop-voice))
     (unless (equal label (car ghost--activity))
       (setq ghost--activity (and label (cons label (current-time))))
       (when ghost--sprite (ghost--sprite-step (ghost--sprite-state))))
