@@ -85,7 +85,7 @@ test.skipIf(spawnSync('magick', ['-version']).status !== 0)(
 			const keys = new Set()
 			for (const avatar of [slow, fast])
 				for (const stage of [first, second]) {
-					const { key, states, next, offsets, activities } = build(avatar.dir, stage)
+					const { key, states, next, stays, offsets, activities } = build(avatar.dir, stage)
 					keys.add(key)
 					expect(activities.writing).toBe(stage === first ? 'work' : 'think')
 					expect(holds(states.work)).toEqual(
@@ -101,10 +101,12 @@ test.skipIf(spawnSync('magick', ['-version']).status !== 0)(
 						avatar === fast ? [1500, 1500, 1500, 1500, 1500, 500] : Array(16).fill(500)
 					)
 					expect(next.listen).toEqual(['walk-c.a'])
-					expect(states.idle).toHaveLength(avatar === slow ? 10 : 4)
-					expect(holds(states['at-b'])).toEqual(
-						avatar === slow ? [500, 500, 500, 500, 250] : [500, 500, 500, 500]
-					)
+					expect(holds(states.idle)).toEqual([500, 500])
+					expect(holds(states['at-b'])).toEqual([500, 500])
+					expect(stays).toEqual({
+						idle: [1000, avatar === slow ? 9000 : 3000],
+						'at-b': [1000, 2250]
+					})
 					expect(next['at-b']).toEqual(['walk-b.a'])
 					expect(next.idle).toHaveLength(avatar === slow ? 1 : 6)
 					if (avatar === fast) {

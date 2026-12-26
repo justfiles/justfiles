@@ -7,7 +7,7 @@
 (require 'seq)
 
 (cl-defstruct ghost-sprite-sheet
-  image size columns states state since (tile 0) next body)
+  image size columns states state since (tile 0) next body stays limit)
 
 (defun ghost-sprite--states (states count)
   "Validate STATES against COUNT tiles and cache each loop's duration."
@@ -89,22 +89,29 @@ With BODY use the portrait rectangle of a full character sheet directly."
   "Sample SHEET at the current time, optionally switching to STATE.
 Return seconds to the next pose, or nil for a still.  Play done once.
 When a clip has successors, pick one at the end instead of looping.
+For a variable stay, choose the departure time once on arrival.
 A delayed tick skips past missed frames instead of replaying them."
   (let* ((now (current-time))
 	 (states (ghost-sprite-sheet-states sheet))
 	 (state (or state (ghost-sprite-sheet-state sheet) 'idle)))
     (unless (assq state states) (setq state 'idle))
     (unless (eq state (ghost-sprite-sheet-state sheet))
-      (setf (ghost-sprite-sheet-state sheet) state
-	    (ghost-sprite-sheet-since sheet) now))
+      (let ((stay (alist-get state (ghost-sprite-sheet-stays sheet))))
+	(setf (ghost-sprite-sheet-state sheet) state
+	      (ghost-sprite-sheet-since sheet) now
+	      (ghost-sprite-sheet-limit sheet)
+	      (when stay
+		(let ((lo (aref stay 0)) (hi (aref stay 1)))
+		  (+ lo (random (1+ (- hi lo)))))))))
     (pcase-let* ((`(,duration ,frames) (alist-get state states))
 		 (listen (string-prefix-p "listen." (symbol-name state)))
+		 (limit (or (ghost-sprite-sheet-limit sheet) (if listen 8000 duration)))
                  (choices (or (alist-get state (ghost-sprite-sheet-next sheet))
                               (and listen [idle])
 			      (and (eq state 'done) [idle])))
 		 (age (time-subtract now (ghost-sprite-sheet-since sheet)))
 		 (elapsed (max 0 (floor (* 1000 (float-time age))))))
-      (if (and choices (>= elapsed (if listen 8000 duration)))
+      (if (and choices (>= elapsed limit))
 	  (ghost-sprite-step sheet (aref choices (random (length choices))))
 	(let ((ms (% elapsed duration)))
 	  (cl-loop for pair across frames
@@ -113,7 +120,7 @@ A delayed tick skips past missed frames instead of replaying them."
 			    (setf (ghost-sprite-sheet-tile sheet) (aref pair 0))
 			    (when (or choices (> (length frames) 1))
 			      (let ((delay (- (aref pair 1) ms)))
-                                (/ (if listen (min delay (- 8000 elapsed)) delay) 1000.0))))
+				(/ (if choices (min delay (- limit elapsed)) delay) 1000.0))))
 		   else do (cl-decf ms (aref pair 1))))))))
 
 (defun ghost-sprite-slice (sheet size y)

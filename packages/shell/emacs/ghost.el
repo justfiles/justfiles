@@ -253,9 +253,6 @@ do compact and banner.  Use `ghost-reload-appearance' to reload the files."
 (defvar ghost--last-answer nil
   "The text of the newest answer, for `ghost-copy-answer'.")
 
-(defvar-local ghost--reply-date nil
-  "Local date of the last reply in the current session.")
-
 (defvar-local ghost--latest-time nil
   "Overlay highlighting the newest visible message's timestamp.")
 
@@ -432,7 +429,7 @@ Outstanding asks are never aborted."
       (run-hooks 'ghost-selection-change-hook)
       (when-let* ((buffer (get-buffer "*ghost*")))
         (with-current-buffer buffer
-	  (setq default-directory ghost-root ghost--reply-date nil)
+	  (setq default-directory ghost-root)
           (let ((inhibit-read-only t)) (erase-buffer))
           (remove-overlays)))
       (ghost--install-lighter)
@@ -1325,15 +1322,9 @@ The window stays through `delete-other-windows', as a sidebar does."
 	    (setq high (1- mid)))))
       (if (< budget 0) "" (concat (substring text 0 low) "…"))))))
 
-(defun ghost--model-and-date (pixels)
-  "Show the model and, when it fits in PIXELS, the last reply date."
-  (let* ((model (propertize (or (let-alist ghost--status .context.model) "") 'face 'ghost-model))
-	 (date (and ghost--reply-date
-		    (propertize ghost--reply-date 'face 'shadow 'help-echo "Last reply")))
-	 (both (and date (concat model (propertize "  ·  " 'face 'shadow) date))))
-    (cond ((string-empty-p model) (or date ""))
-	  ((and both (<= (string-pixel-width both) pixels)) both)
-	  (t model))))
+(defun ghost--model ()
+  "Return the model label for the agent header."
+  (propertize (or (let-alist ghost--status .context.model) "") 'face 'ghost-model))
 
 (defun ghost--scene-status ()
   "Keep availability visible as the room narrows."
@@ -1348,9 +1339,9 @@ The window stays through `delete-other-windows', as a sidebar does."
 	 (reserved (+ cell (string-pixel-width right)))
 	 (pixels (- (+ space cell) reserved))
 	 (budget (- pixels name-width (* 2 cell)))
-	 (info (and (> budget 0) (ghost--model-and-date budget)))
-	 (left (if (and info (not (string-empty-p info)) (<= (string-pixel-width info) budget))
-		   (concat name "  " info)
+	 (model (ghost--model))
+	 (left (if (and (not (string-empty-p model)) (<= (string-pixel-width model) budget))
+		   (concat name "  " model)
 		 name)))
     (string-replace
      "%" "%%"
@@ -1382,7 +1373,7 @@ The window stays through `delete-other-windows', as a sidebar does."
 	 (left (if top
 		   (propertize (ghost--name) 'face (if (or lite (> (frame-char-height) 36))
 						       'ghost-label 'ghost-agent-name))
-		 (ghost--model-and-date pixels))))
+		 (ghost--model))))
     (when (and image (not ghost--sprite) (> size ghost--portrait-size))
       (setq image (copy-sequence image))
       (setf (image-property image :height) size))
@@ -1969,7 +1960,7 @@ The entries `ghost-clear' hid are left out, under a line that says so."
      (erase-buffer)
      (clrhash ghost--calls)
      (when ghost--partial (set-marker ghost--partial nil))
-     (setq ghost--partial nil ghost--answering nil ghost--last-answer nil ghost--reply-date nil
+     (setq ghost--partial nil ghost--answering nil ghost--last-answer nil
            ghost--last-id nil)
      (let-alist transcript
        (ghost--drop-stale-mark .entries)
@@ -1979,12 +1970,6 @@ The entries `ghost-clear' hid are left out, under a line that says so."
                  (if (ghost--hidden-p entry) (ghost--skip entry) (ghost--entry entry)))
                .entries)
        (when .partial (ghost--delta .partial))))))
-
-(defun ghost--remember-answer (text at)
-  "Keep TEXT for copying and its date AT for the header, even when hidden."
-  (setq ghost--last-answer text
-	ghost--reply-date
-	(and at (ignore-errors (format-time-string "%d %b %Y" (encode-time (iso8601-parse at)))))))
 
 (defun ghost--entry (entry)
   "Insert ENTRY where entries go: at the end, before an answer being written.
@@ -2014,13 +1999,12 @@ Its paths lead into the workspace of the input it answers, when known."
            (setq ghost--sprite-cue cue)
            (ghost--text text html)
            (put-text-property (1- (point)) (point) 'ghost-answer-end t)
-           (ghost--remember-answer text .at)))
+           (setq ghost--last-answer text)))
        (when .error
          (insert (propertize (format "  %s\n" .error) 'face 'ghost-error)))
        (seq-do #'ghost--call .toolCalls))
       ("tool" (ghost--result entry))
       ("reset"
-       (setq ghost--reply-date nil)
        (ghost--rule "new session")
        (when (and .handoff (not (string-empty-p .handoff)))
          (insert (propertize (string-trim-right .handoff) 'face 'shadow) "\n"))
@@ -2266,8 +2250,9 @@ Kept, it would hide the new log's entries up to it."
     (setq ghost--last-id (max .id (or ghost--last-id .id)))
     (pcase .kind
       ("user" (setq ghost--answering (and .askId t)))
-      ("assistant" (unless (string-empty-p .text) (ghost--remember-answer (car (ghost--reply .text nil)) .at)))
-      ("reset" (setq ghost--answering nil ghost--reply-date nil)))))
+      ("assistant" (unless (string-empty-p .text)
+		     (setq ghost--last-answer (car (ghost--reply .text nil)))))
+      ("reset" (setq ghost--answering nil)))))
 
 ;;;; The activity line
 

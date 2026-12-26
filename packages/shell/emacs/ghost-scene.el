@@ -48,6 +48,13 @@
 	      (make-ghost-scene
 	       :image image :offsets offsets
 	       :states states
+	       :stays (mapcar (pcase-lambda (`(,state . ,range))
+				(unless (and (assq state states) (vectorp range) (= (length range) 2)
+					     (seq-every-p #'integerp range)
+					     (<= 1000 (aref range 0) (aref range 1) 300000))
+				  (error "Invalid idle stay for %s" state))
+				(cons state range))
+			      (alist-get 'stays data))
                :resume (ghost-scene--bindings data 'resume states)
                :activities (ghost-scene--bindings data 'activities states)
                :next (mapcar (pcase-lambda (`(,state . ,choices))

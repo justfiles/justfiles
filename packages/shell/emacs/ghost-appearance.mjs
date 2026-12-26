@@ -184,6 +184,7 @@ function compose(body, clips, atlas, layers, scene, idle) {
 	const { draw, backdrop } = painter(body, atlas, layers, effects)
 	const states = Object.create(null),
 		next = Object.create(null),
+		stays = Object.create(null),
 		offsets = [],
 		patches = [],
 		seen = new Map()
@@ -283,19 +284,18 @@ function compose(body, clips, atlas, layers, scene, idle) {
 		})
 	}
 	for (const id of Object.keys(locations)) {
-		const { facing, maxStaySeconds } = place(id)
+		const { facing, maxStaySeconds = 300 } = place(id)
 		if (!facing) continue
-		const loop = action(id, clips.get(`idle-${facing}`))
-		const ms = duration(loop)
-		let stay = max(1, round((staySeconds * 1000) / ms)) * ms
-		// A passing glance can end before a long idle loop finishes.
-		if (maxStaySeconds !== undefined) {
-			assert(Number.isFinite(maxStaySeconds) && maxStaySeconds >= 1 && maxStaySeconds <= 300)
-			stay = min(stay, round(maxStaySeconds * 1000))
-		}
-		states[name(id)] = repeatFor(loop, stay)
+		assert(Number.isFinite(maxStaySeconds) && maxStaySeconds >= 1 && maxStaySeconds <= 300)
+		states[name(id)] = action(id, clips.get(`idle-${facing}`))
 		const routes = choices(id)
-		if (routes.length) next[name(id)] = routes
+		if (routes.length) {
+			next[name(id)] = routes
+			// Sample once per visit in Emacs. A 12s target gives 2–22s before room limits.
+			const shortest = max(1, min(staySeconds, maxStaySeconds) / 6)
+			const longest = min(maxStaySeconds, 2 * staySeconds - shortest)
+			stays[name(id)] = [round(shortest * 1000), round(longest * 1000)]
+		}
 	}
 	states.think = action(actions.think, clips.get(`think-${place(actions.think).facing}`), 'think')
 	states.work = action(actions.work, clips.get(`work-${place(actions.work).facing}`), 'work')
@@ -328,6 +328,7 @@ function compose(body, clips, atlas, layers, scene, idle) {
 			offsets,
 			states,
 			next,
+			stays,
 			activities,
 			resume: { think: name(actions.think), work: name(actions.work) }
 		}

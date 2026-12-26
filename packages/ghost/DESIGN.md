@@ -78,11 +78,10 @@ opens in the workspace of the input it answers, which the watch gives
 with each entry.
 
 The default `ghost-avatar` setting, `scene`, shows a room above the agent's
-status in graphical Emacs. The 96 px opening stays centered as the sidebar
-changes width. Below 256 px it follows the character at the edge. Above
-1280 px the room stays centered at its full width. The line below keeps the
-name and availability, adding input tokens, model and last reply date as
-space permits.
+status in graphical Emacs. The 96 px opening stays centered until the
+character reaches an edge, then follows the walk. Above 1280 px the room
+stays centered at its full width. The line below keeps the name and
+availability, adding input tokens and model as space permits.
 
 ### Pair a character with a room
 
@@ -120,7 +119,9 @@ the saved files. Scene names allow letters, digits, hyphens and underscores.
   `east`, `ne`, `back`, `nw`, `west`, `sw`. Name clips like `work-sw`. A bare
   direction is also accepted for standing. Each frame is a pair of tile
   index and duration in milliseconds. Set `walkSpeed` as a multiplier and
-  `staySeconds` as the target stay, rounded to whole idle loops. The highest
+  `staySeconds` as the target average. Emacs draws a new duration on each
+  arrival. A 12-second target gives 2–22 seconds before room limits.
+  The idle animation loops until departure. The highest
   matching tag weight in `preferences` determines the relative chance of
   visiting a reachable destination. Untagged locations have weight one.
 * Dialogue requires one `talk.neutral` clip. The existing `talk-front` or
