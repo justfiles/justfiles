@@ -167,6 +167,23 @@ transcripts. The transcript has its own mode line with shortcuts and
 activity. The global mode line shows the agent's name and activity
 without a second portrait.
 
+### Directed playback in Emacs
+
+Load `ghost-appearance` directly to animate a character without a conversation.
+`ghost-appearance-capabilities` takes an agent directory and returns its
+default scene, speaking emotions, reactions and activities. Call
+`(ghost-appearance-prepare agent 96 scene)` before playback. A nil scene
+selects the portrait alone. Preparation waits for the cache on a miss and
+signals an error if the requested art is unavailable.
+
+`(ghost-appearance-sample performance action elapsed-ms emotion)` advances
+the portrait and optional room together and returns milliseconds to the
+next frame in either view. Use `talk` and `listen` with an emotion symbol,
+or `idle`, `thinking` and `working`. The caller resets elapsed time for
+each cut. Speech repeats without the entrance effect. Directed poses stay
+in place until interrupted. Use `ghost-sprite-slice` and `ghost-scene-row`
+on the two views to draw the sampled instant.
+
 ### Standalone portraits
 
 For an animated portrait put `sprites.png` and `sprites.json` beside

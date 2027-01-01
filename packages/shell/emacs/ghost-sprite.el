@@ -85,6 +85,20 @@ With BODY use the portrait rectangle of a full character sheet directly."
                         (error-message-string err))
                nil)))))
 
+(defun ghost-sprite-sample (sheet state elapsed)
+  "Select STATE at ELAPSED milliseconds without following successors.
+Return milliseconds until the next frame.  The caller owns the clock."
+  (pcase-let* ((`(,duration ,frames) (or (alist-get state (ghost-sprite-sheet-states sheet))
+                                        (error "Unknown pose %s" state)))
+               (ms (% elapsed duration)))
+    (setf (ghost-sprite-sheet-state sheet) state)
+    (cl-loop for pair across frames
+             if (< ms (aref pair 1))
+             return (progn
+                      (setf (ghost-sprite-sheet-tile sheet) (aref pair 0))
+                      (- (aref pair 1) ms))
+             else do (cl-decf ms (aref pair 1)))))
+
 (defun ghost-sprite-step (sheet &optional state)
   "Sample SHEET at the current time, optionally switching to STATE.
 Return seconds to the next pose, or nil for a still.  Play done once.
@@ -113,18 +127,13 @@ A delayed tick skips past missed frames instead of replaying them."
 		 (elapsed (max 0 (floor (* 1000 (float-time age))))))
       (if (and choices (>= elapsed limit))
 	  (ghost-sprite-step sheet (aref choices (random (length choices))))
-	(let ((ms (% elapsed duration)))
-	  (cl-loop for pair across frames
-		   if (< ms (aref pair 1))
-		   return (progn
-			    (setf (ghost-sprite-sheet-tile sheet) (aref pair 0))
-			    (when (or choices (> (length frames) 1))
-			      (let ((delay (- (aref pair 1) ms)))
-				(/ (if choices (min delay (- limit elapsed)) delay) 1000.0))))
-		   else do (cl-decf ms (aref pair 1))))))))
+	(let ((delay (ghost-sprite-sample sheet state elapsed)))
+	  (when (or choices (> (length frames) 1))
+	    (/ (if choices (min delay (- limit elapsed)) delay) 1000.0)))))))
 
-(defun ghost-sprite-slice (sheet size y)
-  "Display half a SIZE pixel tile from SHEET at vertical offset Y."
+(defun ghost-sprite-slice (sheet size y &optional height)
+  "Display HEIGHT pixels of a SIZE pixel tile from SHEET at offset Y.
+HEIGHT defaults to half the portrait."
   (let* ((tile (ghost-sprite-sheet-tile sheet))
 	 (columns (ghost-sprite-sheet-columns sheet))
 	 (scale (/ (float size) (ghost-sprite-sheet-size sheet)))
@@ -135,7 +144,7 @@ A delayed tick skips past missed frames instead of replaying them."
     (unless (= scale (image-property image :scale))
       (setq image (copy-sequence image))
       (setf (image-property image :scale) scale))
-    `((slice ,u ,(+ y v) ,size ,(/ size 2))
+    `((slice ,u ,(+ y v) ,size ,(or height (/ size 2)))
       ,image)))
 
 (provide 'ghost-sprite)

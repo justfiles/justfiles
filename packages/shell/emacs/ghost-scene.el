@@ -83,7 +83,8 @@
 	 (tile (ghost-sprite-sheet-tile scene))
 	 (x (aref (ghost-scene-offsets scene) tile))
 	 (state (ghost-sprite-sheet-state scene))
-         (room (if (or (eq state 'done) (string-prefix-p "talk." (symbol-name state))) 96 0))
+         (room (if (or (eq state 'done) (string-prefix-p "talk." (symbol-name state))
+                       (string-prefix-p "repeat-" (symbol-name state))) 96 0))
 	 (width (min 1280 pixels))
 	 ;; Keep the room centered until a walk reaches either edge,
 	 ;; then follow with at least 32 px either side of the face.

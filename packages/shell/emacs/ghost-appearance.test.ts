@@ -62,6 +62,7 @@ function room(root: string, id: string, alternate: boolean) {
 			c: { x: 603, foot: 252, height: 110 }
 		},
 		start: 'a',
+		effects: { sparkles: alternate },
 		paths: { a: ['b'], b: ['a'], c: ['a'] },
 		actions: { work: alternate ? 'b' : 'a', think: alternate ? 'a' : 'b', talk: 'c' },
 		activities: { thinking: 'think', working: 'work', writing: alternate ? 'think' : 'work' }
@@ -96,6 +97,11 @@ test.skipIf(spawnSync('magick', ['-version']).status !== 0)(
 					expect(xs(states.think)).toEqual(new Set([stage === first ? 650 : 566]))
 					expect(xs(states.done)).toEqual(new Set([603]))
 					expect(next.done).toEqual(['listen'])
+					if (stage === second) {
+						expect(holds(states.done)).toEqual([50, 50, 50])
+						expect(holds(states['repeat-done'])).toEqual([150])
+						expect(xs(states['repeat-done'])).toEqual(xs(states.done))
+					} else expect(states['repeat-done']).toBeUndefined()
 					expect(xs(states.listen)).toEqual(xs(states.done))
 					expect(holds(states.listen)).toEqual(
 						avatar === fast ? [1500, 1500, 1500, 1500, 1500, 500] : Array(16).fill(500)

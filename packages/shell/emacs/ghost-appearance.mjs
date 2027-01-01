@@ -220,8 +220,7 @@ function compose(body, clips, atlas, layers, scene, idle) {
 		}
 		return [seen.get(key), ms]
 	}
-	function action(id, clip, mode) {
-		let t = 0
+	function action(id, clip, mode, t = 0) {
 		const frames = []
 		for (const [tile, ms] of clip) {
 			let left = ms
@@ -312,6 +311,8 @@ function compose(body, clips, atlas, layers, scene, idle) {
 		const hold = key === 'done' ? 'listen' : clip.replace(/^talk\./, 'listen.')
 		if (hold !== 'listen' && clips.has(hold)) listen(hold, clips.get(hold))
 		states[key] = action(actions.talk, frames, 'talk')
+		// Directed speech may outlast the gesture. Repeat without the entrance.
+		if (effects.sparkles) states[`repeat-${key}`] = action(actions.talk, frames, 'talk', 435)
 		next[key] = [states[hold] ? hold : 'listen']
 	}
 	const image = new Uint32Array(W * strip * (2 + Math.ceil(patches.length / 10)))
