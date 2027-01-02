@@ -602,7 +602,7 @@ releases.
 ### Portable controls
 
 Use `@justfiles/app/view` for a region that can be described as data. Keep its function
-headless. Return a tree of stacks, text, buttons and fields. Rows, toolbars and cards are
+headless. Start with stacks, text, buttons and fields. Rows, toolbars and cards are
 functions that combine those controls. Compose styles by spreading typed props. For example,
 this editor accepts Return to submit and Shift-Return for a new line.
 
@@ -637,6 +637,43 @@ regions side by side or show one at a time based on available width. Keep the lo
 owner above that choice so a resize cannot reset drafts. The shell owns focus, scrolling,
 clipboard access and specialized surfaces such as a document viewer. The tree travels inside
 the normal GUI bundle and needs no new host entry.
+
+#### Values, keys and labels
+
+A field sends its change message with a new string value. Use the same convention for
+`color` (a hex color) and `choice` (the selected string from an array of value and label
+pairs). A `toggle` sends a boolean. Supply `label` for assistive technology and set
+`showLabel` to display the label too. Use `pressed` on a button for a selected tool.
+A button with an absolute HTTP or HTTPS `href` follows the link in a standalone browser.
+Inside an app frame it sends its press message to the host instead. Other URLs and
+disabled links have no navigation target.
+
+Give nodes a semantic `name` when the host needs to style or find them. For example,
+each gallery tile can have the name `project` and a different project slug as its `key`.
+The renderer exposes these as `data-name` and `data-key`. Scope DOM lookups to the
+corresponding mount and region. In headless tests, `find(tree, { name, key })` returns
+the first match or null. Use a unique `anchor` when another control needs to reference
+the node via `controls` or `describedBy`.
+
+Use a field's `focus`, `blur` and `submit` for editing decisions. The optional `keys`
+map on a field or stack binds Escape, ArrowUp, ArrowDown or Delete to a message.
+It consumes the innermost matching unmodified key and skips composition. Only Escape
+passes from an editor to the enclosing stack. Leave platform shortcuts and pointer
+capture in the host. Route equivalent actions to the same messages.
+
+#### Platform surfaces
+
+For an editor, canvas or thumbnail, put `surface({ name: 'thumbnail', id: path })`
+at its position in the tree. Pass a `surface` function to `View`. It receives the leaf
+and returns the platform element using resources held by the host. A thumbnail inside
+a button must be non-interactive. A missing implementation throws. Return null to
+represent a deliberately empty surface.
+
+An ID defaults to being the surface's React key. Use a stable explicit key when the
+same editor must survive switching documents. Keep its ancestors and position stable
+too. Resize or hide adjacent panes without replacing the editor. Keep file bytes,
+callbacks and DOM objects outside the tree. A surface should own only the behavior
+that needs its platform. Its toolbar, prompts and menu actions still use portable views.
 
 ## Capabilities
 
