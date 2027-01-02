@@ -42,7 +42,7 @@
 		"react": "^19",
 		"react-dom": "^19",
 		"typescript": "catalog:",
-		"vite": "^8.0.16",
+		"vite": "^6.4.6",
 		"vitest": "^4.1.6"
 	}
 }
