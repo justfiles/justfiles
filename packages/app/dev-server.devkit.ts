@@ -107,7 +107,9 @@ export async function kernelEndpoint(
 	}
 	if (path !== '/_dispatch' || req.method !== 'POST') return false
 	try {
-		const result = await kernel.dispatch(appId, (await readJson(req)) as Message)
+		// Only the action: a page must not choose the actor it dispatches as.
+		const { type, params } = (await readJson(req)) as Message
+		const result = await kernel.dispatch(appId, { type, params })
 		res.setHeader('content-type', 'application/json')
 		res.end(JSON.stringify(result ?? null))
 	} catch (error) {

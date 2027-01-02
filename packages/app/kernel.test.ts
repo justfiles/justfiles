@@ -505,7 +505,7 @@ test('a state-less reducer retries when sync changes its snapshot', async () => 
 	)
 	await fs.mkdir('/state', { recursive: true })
 	await fs.writeFile(`/state/${appId}.json`, new TextEncoder().encode(JSON.stringify({ count: 1 })))
-	const dispatched = k.dispatch(appId, { type: 'read', params: {} })
+	const dispatched = k.dispatch(appId, { type: 'increment', params: {} })
 	await running
 	await fs.writeFile(`/state/${appId}.json`, new TextEncoder().encode(JSON.stringify({ count: 2 })))
 	release()
@@ -515,7 +515,7 @@ test('a state-less reducer retries when sync changes its snapshot', async () => 
 	expect(await k.state(appId)).toEqual({ count: 2 })
 })
 
-test('reloadBundle drops capabilities and procedure names cached from the old bundle', async () => {
+test('reloadBundle drops capabilities and actions cached from the old bundle', async () => {
 	const fs = volume(memStore())
 	const calls: string[] = []
 	const k = kernel({
@@ -543,7 +543,9 @@ test('reloadBundle drops capabilities and procedure names cached from the old bu
 
 	await k.reloadBundle(appId)
 
-	expect(await k.dispatch(appId, { type: 'oldProcedure', params: {} })).toBe('handled:oldProcedure')
+	await expect(k.dispatch(appId, { type: 'oldProcedure', params: {} })).rejects.toThrow(
+		'unknown action: oldProcedure'
+	)
 	expect(await k.dispatch(appId, { type: 'newProcedure', params: {} })).toBe('newProcedure')
 	expect(calls).toEqual(['old:oldProcedure', 'new:newProcedure'])
 })

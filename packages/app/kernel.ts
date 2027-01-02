@@ -16,6 +16,7 @@ import { capabilityResolver } from './kernel.capability.ts'
 import { commandRuntime } from './kernel.command.ts'
 import { stateStore } from './kernel.state.ts'
 import { subscriptionRuntime } from './kernel.subscription.ts'
+import { CMD_RESULT_PREFIX, SUB_EVENT_PREFIX } from './sdk.ts'
 
 export type {
 	ActionMeta,
@@ -82,6 +83,10 @@ export interface Kernel {
 	install: (app: AppBundle) => Promise<AppId> // after install, we get stable appId
 	uninstall: (appId: AppId) => Promise<void>
 	subscribe: (handler: KernelEventHandler) => Unsubscribe
+	// Call a PUBLIC action, as discovery advertises it: a name the app does not declare,
+	// or whose audience excludes the caller, is refused. The caller is the agent when
+	// `actor` is 'agent' and the GUI otherwise, so a host must set `actor` itself and
+	// never forward one it received.
 	dispatch: (appId: AppId, message: Message) => Promise<unknown>
 	// Resolve once the app is idle — the per-app queue is drained AND no command
 	// is in flight — at a committed version >= `seq`. A command runs outside the
@@ -93,6 +98,7 @@ export interface Kernel {
 	state: (appId: AppId) => Promise<unknown> // current persisted state, or the app initial state
 	// Reload capabilities, procedures, and subscriptions after an external bundle write.
 	reloadBundle: (appId: AppId) => Promise<void>
+	// The public actions offered to the agent.
 	actions: (appId: AppId) => Promise<Record<string, ActionMeta>>
 	app: (appId: AppId) => Promise<InstalledApp> // manifest (entry paths) + read assets by path
 	list: () => Promise<AppManifest[]> // installed-app catalog for the host launcher (hidden ids omitted)
@@ -155,6 +161,22 @@ function hidden(id: string): boolean {
 	return id.startsWith('.')
 }
 
+// A name a caller may use at all. The type is checked because a wire message can carry
+// anything, and `['add']` would otherwise look up `add`; the prefixes address the
+// kernel's own deliveries, so even an app that advertises one cannot make it public.
+function isPublicName(name: unknown): boolean {
+	return (
+		typeof name === 'string' &&
+		!name.startsWith(CMD_RESULT_PREFIX) &&
+		!name.startsWith(SUB_EVENT_PREFIX)
+	)
+}
+
+// The one audience rule, for what a caller discovers and what it may dispatch.
+function offeredTo(caller: 'gui' | 'agent', { audience = 'both' }: ActionMeta): boolean {
+	return audience === 'both' || audience === caller
+}
+
 export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kernel {
 	// The app store owns the `/applications/<id>` bundle layout; the state store
 	// owns each app's guarded state transactions + commit version; the capability resolver
@@ -163,7 +185,7 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 	const store = apps(fs, fetchAsset)
 	const states = stateStore(fs)
 	const resolver = capabilityResolver(
-		async (appId) => (await loadSandbox(appId)).capabilities?.() ?? {}
+		async (appId) => (await loadBundle(appId)).sandbox.capabilities?.() ?? {}
 	)
 	// Resolve the capability seam against THIS kernel. A factory is called with the
 	// kernel itself, so a kernel-reflective capability (devkit) gets the exact
@@ -187,25 +209,25 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 	const caps = typeof capabilities === 'function' ? capabilities(self) : capabilities
 	let disposed = false
 	// The command runtime (Part B) runs an edge's emitted Command off-queue and
-	// re-enters its Result via `dispatch`. It owns the in-flight count `settled`
+	// re-enters its Result via `deliver`. It owns the in-flight count `settled`
 	// waits on (via `commands.pending`).
 	const commands = commandRuntime({
 		resolve: resolver.resolve,
 		invoke: caps ? invoke : undefined,
-		dispatch,
+		dispatch: deliver,
 		onError: backgroundError
 	})
 	// The subscription reconciler (Part D) keeps the streams an app's state
-	// declares alive, re-entering each event via `dispatch`. `loadDesired` rebuilds
+	// declares alive, re-entering each event via `deliver`. `loadDesired` rebuilds
 	// the set from persisted state when warming from boot.
 	const subs = subscriptionRuntime({
 		resolve: resolver.resolve,
 		subscribe: caps?.subscribe,
-		dispatch,
+		dispatch: deliver,
 		enqueue,
 		loadDesired: async (appId) => {
 			if (!(await store.has(appId))) return null
-			const sb = await loadSandbox(appId)
+			const { sandbox: sb } = await loadBundle(appId)
 			return (await sb.subscriptions?.((await states.read(appId)).value)) ?? []
 		},
 		onError: backgroundError
@@ -216,11 +238,11 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 	// begins. This orders local reducer events. The volume guard below also protects
 	// the transaction from a synced write that lands while the reducer is running.
 	const queues = new Map<AppId, Promise<void>>()
-	// Per-app set of procedure names (Part C), derived once from the bundle's
-	// action meta (kind 'procedure'). Lets `dispatch` route a procedure call off
-	// the queue without an `actions()` RPC per dispatch. Memoized in-memory,
-	// recomputed on boot, dropped on (re)install/uninstall.
-	const procNames = new Map<AppId, Promise<Set<string>>>()
+	// Each app's action table, so `dispatch` checks and routes a call without an
+	// `actions()` RPC each time. Only good for the code it was read from: sync can
+	// replace a bundle without telling this kernel. Also dropped on reload, for a host
+	// that serves new code behind the same entry (the dev server).
+	const tables = new Map<AppId, { code: string; actions?: Record<string, ActionMeta> }>()
 	return self
 
 	// Chain `task` after the app's current tail so per-app work is strictly
@@ -242,30 +264,37 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 
 	// Load the app's sandbox: read its compiled entry and hand it to the host's
 	// `GetSandbox`. The adapters content-address the isolate, so repeated loads
-	// of the same bytes reuse it. Shared by dispatch, `allActions`, and the
-	// command executor.
-	async function loadSandbox(appId: AppId): Promise<Sandbox> {
+	// of the same bytes reuse it.
+	async function loadBundle(appId: AppId): Promise<{ code: string; sandbox: Sandbox }> {
 		const installed = await store.get(appId)
 		if (!installed) throw new Error(`app not found: ${appId}`)
-		return sandbox({ appId, code: text(await installed.read(installed.manifest.app)) })
+		const code = text(await installed.read(installed.manifest.app))
+		return { code, sandbox: await sandbox({ appId, code }) }
 	}
 
-	// The procedure names an app declares (Part C). Filtered from the bundle's
-	// action meta; memoized so routing in `dispatch` is a synchronous set lookup
-	// after the first (shared) load. The shared promise keeps concurrent first
-	// dispatches in registration order, so enqueue ordering is preserved.
-	function proceduresOf(appId: AppId): Promise<Set<string>> {
-		let cached = procNames.get(appId)
-		if (!cached) {
-			cached = (async () => {
-				const meta = await allActions(appId)
-				const set = new Set<string>()
-				for (const type in meta) if (meta[type]?.kind === 'procedure') set.add(type)
-				return set
-			})()
-			procNames.set(appId, cached)
+	// The gate on a public dispatch: the action's meta, or a refusal. Runs in the app's
+	// queue, so calls never race to fill `tables`. A sandbox with no `actions` method
+	// (a bare test host) declares nothing more to enforce; an EMPTY table declares that
+	// nothing is callable.
+	async function publicAction(
+		appId: AppId,
+		bundle: { code: string; sandbox: Sandbox },
+		message: Message
+	): Promise<ActionMeta | undefined> {
+		if (!isPublicName(message.type)) throw new Error(`unknown action: ${message.type}`)
+		let table = tables.get(appId)
+		if (table?.code !== bundle.code) {
+			const actions = bundle.sandbox.actions && ((await bundle.sandbox.actions()) ?? {})
+			table = { code: bundle.code, actions }
+			tables.set(appId, table)
 		}
-		return cached
+		if (!table.actions) return undefined
+		const meta = Object.hasOwn(table.actions, message.type)
+			? table.actions[message.type]
+			: undefined
+		if (!meta || !offeredTo(message.actor === 'agent' ? 'agent' : 'gui', meta))
+			throw new Error(`unknown action: ${message.type}`)
+		return meta
 	}
 
 	// Kernel-mediated capability invocation for a procedure's `app.cap` methods.
@@ -354,7 +383,7 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 		const appId = await store.install(app)
 		assertActive()
 		// The bundle changed — its declared capabilities, procedures, and
-		// `subscriptions(state)` may have too. Drop the memoized caps/procs and stop
+		// `subscriptions(state)` may have too. Drop the memoized caps/actions and stop
 		// the running streams, then re-warm against the NEW bundle so streams the
 		// installed state declares (incl. an unconditional `init` stream) come up
 		// without waiting for a first dispatch/snapshot (Part D).
@@ -369,25 +398,24 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 		await store.uninstall(appId)
 		assertActive()
 		// State and per-app data outlive the bundle dir, and the memoized
-		// caps/procs/streams are keyed off it — tear them all down here, the one
+		// caps/actions/streams are keyed off it — tear them all down here, the one
 		// place that crosses the stores into the runtime subsystems.
 		await states.drop(appId)
 		await fs.rm(`/data/${appId}`, { recursive: true, force: true })
 		subs.stop(appId)
 		resolver.forget(appId)
-		procNames.delete(appId)
+		tables.delete(appId)
 		if (!hidden(appId)) emit({ type: 'app.uninstalled', appId })
 	}
 
 	// Public dispatch. The queue is occupied SYNCHRONOUSLY (before any await) so a
 	// fire-and-forget `dispatch` is immediately visible to `settled`. The queued
-	// router then decides: a procedure (Part C) is a caller that must block
-	// nothing — it is kicked off OUTSIDE the queue and the slot returns at once,
-	// so it never deadlocks against its own `settled`. A plain message runs
-	// serialized via `dispatchNow`; the agent default is that a plain agent
-	// dispatch which changed state resolves with the SETTLED state (act →
-	// converged model), while the GUI gets the immediate result and renders via
-	// push.
+	// router checks the call (see `publicAction`), then decides: a procedure (Part C)
+	// is a caller that must block nothing — it is kicked off OUTSIDE the queue and the
+	// slot returns at once, so it never deadlocks against its own `settled`. A plain
+	// message runs serialized via `dispatchNow`; the agent default is that a plain
+	// agent dispatch which changed state resolves with the SETTLED state (act →
+	// converged model), while the GUI gets the immediate result and renders via push.
 	function dispatch(appId: AppId, message: Message): Promise<unknown> {
 		assertActive()
 		// First touch of this app (post-boot/reinstall) warms its streams, so a
@@ -401,12 +429,13 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 		})
 		enqueue(appId, async () => {
 			assertActive()
-			if ((await proceduresOf(appId)).has(message.type)) {
+			const bundle = await loadBundle(appId)
+			if ((await publicAction(appId, bundle, message))?.kind === 'procedure') {
 				// Off-queue: kick it off, return so the slot frees immediately.
-				runProcedure(appId, message).then(settle, reject)
+				runProcedure(appId, bundle.sandbox, message).then(settle, reject)
 				return
 			}
-			const committed = await dispatchNow(appId, message)
+			const committed = await dispatchNow(appId, bundle.sandbox, message)
 			assertActive()
 			// Settle off-queue too — `settled` waits for the queue to drain, so
 			// awaiting it inside the slot would deadlock.
@@ -419,10 +448,18 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 
 	type Committed = { result: unknown; state?: unknown; seq: number }
 
-	async function dispatchNow(appId: AppId, message: Message): Promise<Committed> {
+	// Re-entry for messages the kernel or the app's own procedure produced: a command
+	// result, a stream event, a `t.commit`. Same queue, but no public check — these are
+	// exactly the edges `dispatch` refuses, so this never leaves the kernel.
+	function deliver(appId: AppId, message: Message): Promise<Committed> {
+		return enqueue(appId, async () => {
+			assertActive()
+			return dispatchNow(appId, (await loadBundle(appId)).sandbox, message)
+		})
+	}
+
+	async function dispatchNow(appId: AppId, sb: Sandbox, message: Message): Promise<Committed> {
 		assertActive()
-		if (!(await store.has(appId))) throw new Error(`app not found: ${appId}`)
-		const sb = await loadSandbox(appId)
 		for (;;) {
 			const snapshot = await states.read(appId)
 			// The bundle is a pure reducer. If sync changes the file during this await,
@@ -451,13 +488,12 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 	// re-enters the per-app queue and reports its `seq`), waits via `settled`,
 	// and reads capabilities through the kernel — all without the procedure
 	// itself occupying the queue, so a long procedure never freezes the GUI.
-	async function runProcedure(appId: AppId, message: Message): Promise<unknown> {
+	async function runProcedure(appId: AppId, sb: Sandbox, message: Message): Promise<unknown> {
 		assertActive()
-		const sb = await loadSandbox(appId)
 		if (!sb.runProcedure) throw new Error(`procedures unsupported by sandbox: ${appId}`)
 		const handle: RawAppHandle = {
 			state: (await states.read(appId)).value,
-			dispatch: (m) => enqueue(appId, () => dispatchNow(appId, m)).then(({ seq }) => ({ seq })),
+			dispatch: (m) => deliver(appId, m).then(({ seq }) => ({ seq })),
 			settled: (seq, opts) => settled(appId, seq, opts),
 			invoke: (capability, method, ...args) =>
 				invokeCapability(appId, capability, method, args, message.actor)
@@ -485,14 +521,14 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 		assertActive()
 		await enqueue(appId, async () => {
 			resolver.forget(appId)
-			procNames.delete(appId)
+			tables.delete(appId)
 			if (subs.stop(appId) && (await store.has(appId))) subs.ensure(appId)
 		})
 		assertActive()
 	}
 
 	async function initialState(appId: AppId): Promise<unknown> {
-		return (await loadSandbox(appId)).initialState?.()
+		return (await loadBundle(appId)).sandbox.initialState?.()
 	}
 
 	async function actions(appId: AppId): Promise<Record<string, ActionMeta>> {
@@ -500,20 +536,11 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 		// Agent first-touch is often listing tools before it dispatches — warm
 		// streams here too so they don't stay cold until the first action.
 		subs.ensure(appId)
-		const all = await allActions(appId)
+		const all = (await (await loadBundle(appId)).sandbox.actions?.()) ?? {}
 		assertActive()
-		const out: Record<string, ActionMeta> = {}
-		for (const type in all) {
-			// 'gui' procedures are for the GUI client only — keep them off the
-			// agent's tool surface (Part C audience).
-			if (all[type]?.audience === 'gui') continue
-			out[type] = all[type] as ActionMeta
-		}
-		return out
-	}
-
-	async function allActions(appId: AppId): Promise<Record<string, ActionMeta>> {
-		return (await (await loadSandbox(appId)).actions?.()) ?? {}
+		return Object.fromEntries(
+			Object.entries(all).filter(([name, meta]) => isPublicName(name) && offeredTo('agent', meta))
+		)
 	}
 
 	function subscribe(handler: KernelEventHandler): Unsubscribe {
@@ -542,7 +569,7 @@ export function kernel({ fs, sandbox, capabilities, fetchAsset }: System): Kerne
 		disposed = true
 		subs.dispose()
 		resolver.clear()
-		procNames.clear()
+		tables.clear()
 		queues.clear()
 		handlers.clear()
 	}

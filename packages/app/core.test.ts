@@ -60,6 +60,21 @@ test('result edges are not dispatchable by their plain name', async () => {
 	).rejects.toThrow(/unknown action: filesLoaded/)
 })
 
+test('names inherited from Object.prototype resolve to no edge or procedure', async () => {
+	const handle = {
+		state: initialState,
+		dispatch: async () => ({ seq: 0 }),
+		settled: async () => initialState,
+		invoke: async () => undefined
+	}
+	for (const type of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+		await expect(app.dispatch({ type, params: {} }, ctx(initialState))).rejects.toThrow(
+			`unknown action: ${type}`
+		)
+		await expect(app.runProcedure(type, {}, handle)).rejects.toThrow(`unknown procedure: ${type}`)
+	}
+})
+
 test('a commit edge is dispatchable by name (for procedures) but stays off the surface', async () => {
 	// Not agent-visible: a curated procedure dispatches it, an agent can't forge it.
 	expect(app.actions.loaded).toBeUndefined()

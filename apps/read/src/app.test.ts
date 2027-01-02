@@ -1,4 +1,4 @@
-import { appBundleFromMemory, type GetSandbox, kernel } from '@justfiles/app'
+import { appBundleFromMemory, createAppController, type GetSandbox, kernel } from '@justfiles/app'
 import { capabilityRegistry, implementCapability } from '@justfiles/app/capabilities'
 import { reader } from '@justfiles/app/capabilities/reader'
 import { volumeCapability } from '@justfiles/app/capabilities/volume/host'
@@ -122,6 +122,29 @@ test('saves pasted markdown and persists read state beside it', async () => {
 	state = (await instance.state(appId)) as ReadState
 	expect(state.items).toHaveLength(1)
 	expect(await fs.exists('/reading/hello-world-2')).toBe(false)
+})
+
+test('the GUI loads and the agent reads, each through its own action', async () => {
+	const { instance, appId } = await start()
+	const agent = createAppController(instance, { windows: { open() {}, close() {} } })
+	const gui = (type: string, params: unknown) => instance.dispatch(appId, { type, params })
+	await gui('save', { input: '# Hello world\n\nA note.' })
+	const slug = 'hello-world'
+
+	expect(await gui('load', { slug })).toEqual({
+		kind: 'markdown',
+		text: '# Hello world\n\nA note.'
+	})
+	expect(await agent.run(appId, 'read', { slug })).toBe('# Hello world\n\nA note.')
+	await expect(gui('read', { slug })).rejects.toThrow('unknown action: read')
+	await expect(agent.run(appId, 'load', { slug })).rejects.toThrow('unknown action: load')
+
+	const before = await instance.state(appId)
+	for (const type of ['saved', 'indexed', 'selected', '__cmd/fileWritten', '__sub/treeChanged']) {
+		await expect(gui(type, {})).rejects.toThrow(`unknown action: ${type}`)
+		await expect(agent.run(appId, type, {})).rejects.toThrow(`unknown action: ${type}`)
+	}
+	expect(await instance.state(appId)).toEqual(before)
 })
 
 test('saves URLs without remote images and records failures without files', async () => {

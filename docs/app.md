@@ -422,9 +422,14 @@ procedures: (p) => ({
 ```
 
 `p.procedure({ schema, run, description?, audience? })` validates params before `run`.
-`audience` is `'both'` by default, `'gui'`, or `'agent'`. A `'gui'` procedure is omitted from the
-agent's discovered action list. Audience is interface metadata, not an authorization boundary; enforce
-real privileges in capabilities and schemas.
+`audience` defaults to `'both'`. Use `'gui'` or `'agent'` to limit a procedure to one caller.
+The typed GUI client and agent discovery reflect that choice. The kernel checks the advertised
+name and audience on every public call. Hosts set the caller identity. Private commits and
+`__cmd/` and `__sub/` replies stay internal. Keep capability grants and schema validation in place.
+
+Existing SDK bundles already declare their actions. Handwritten bundles on the standard hosts
+must supply an action table. An empty table exposes no actions. A custom sandbox that omits the
+optional metadata method retains legacy dispatch for ordinary names and cannot enforce audiences.
 
 The `app` handle provides every procedure-side API:
 

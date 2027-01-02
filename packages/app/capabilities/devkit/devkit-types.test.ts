@@ -114,7 +114,9 @@ export const app = defineApp({
 	})
 })`
 
-const VIEW = `import { type Action, button, field, stack, text, type ViewNode } from '@justfiles/app/view'
+const VIEW = `import { defineApp } from '@justfiles/app'
+import * as v from 'valibot'
+import { type Action, button, field, stack, text, type ViewNode } from '@justfiles/app/view'
 import type { app } from './app'
 interface Submit { type: 'submit' }
 type Message =
@@ -135,6 +137,19 @@ export const view = (draft: string, slugs: string[]): ViewNode<Message> =>
 		slugs.length === 0 && text('Nothing saved'),
 		...slugs.map(row)
 	)
+const minimal = defineApp({
+	init: 0,
+	update: t => ({
+		increment: t.on(v.number(), (n, by) => n + by),
+		saved: t.commit(v.number(), (_, n) => n),
+		'__cmd/private': t.on(v.number(), (_, n) => n)
+	})
+})
+export const valid: Action<typeof minimal> = { type: 'increment', params: 1 }
+// @ts-expect-error Reserved result address.
+export const reserved: Action<typeof minimal> = { type: '__cmd/private', params: 1 }
+// @ts-expect-error Private commit.
+export const hidden: Action<typeof minimal> = { type: 'saved', params: 1 }
 // @ts-expect-error Not an action of the app.
 call({ type: 'remove', params: { slug: 'a' } })
 // @ts-expect-error The params belong to the action.

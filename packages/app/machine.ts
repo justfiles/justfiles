@@ -66,7 +66,8 @@ export function buildMachine<State, Effect>(
 	return {
 		init,
 		async step(state, message) {
-			const edge = edges[message.type]
+			// Own names only: a message may be called `toString`.
+			const edge = Object.hasOwn(edges, message.type) ? edges[message.type] : undefined
 			if (!edge) throw new Error(`unknown action: ${message.type}`)
 			let payload: unknown = message.params
 			if (edge.schema) {

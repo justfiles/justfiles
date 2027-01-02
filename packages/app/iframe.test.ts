@@ -59,6 +59,27 @@ test('the GUI invokes the host and receives state through its port', async () =>
 	port2.close()
 })
 
+test('the GUI cannot choose the actor it invokes as', async () => {
+	const { port1, port2 } = new MessageChannel()
+	const received: unknown[] = []
+	guiHost(port1 as unknown as MessagePort, {
+		invoke: async (message) => {
+			received.push(message)
+		}
+	})
+
+	const invoked = nextMessage(port2)
+	port2.postMessage({
+		type: 'invoke',
+		id: 'request-1',
+		action: { type: 'read', params: { slug: 'a' }, actor: 'agent', appId: 'other.app' }
+	})
+	await invoked
+	expect(received).toStrictEqual([{ type: 'read', params: { slug: 'a' } }])
+	port1.close()
+	port2.close()
+})
+
 test('state arriving during import reaches mount and titles stay bounded', async () => {
 	let boot: ((event: MessageEvent) => Promise<void>) | undefined
 	const gate = Promise.withResolvers<void>()

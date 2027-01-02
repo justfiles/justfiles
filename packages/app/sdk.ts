@@ -29,15 +29,15 @@ type Capabilities = Record<
 
 // `p.procedure({...})` — the imperative facade (Part C). `run` receives the
 // validated params and an AppHandle bound to State. Bound to State/Caps by the
-// surrounding `defineApp`, so each call only infers the per-procedure schema S
-// and return type R (preserved for `Client<A>`).
+// surrounding `defineApp`, so each call only infers the per-procedure schema S,
+// return type R and audience A (preserved for `Client<A>`).
 export interface Procedures<State, Caps extends Capabilities> {
-	procedure<S extends StandardSchemaV1, R>(def: {
-		audience?: ProcedureAudience
+	procedure<S extends StandardSchemaV1, R, A extends ProcedureAudience = 'both'>(def: {
+		audience?: A
 		description?: string
 		schema: S
 		run: (params: Infer<S>, app: AppHandle<State, Caps>) => MaybePromise<R>
-	}): ProcedureDef<S, State, Caps, R>
+	}): ProcedureDef<S, State, Caps, R, A>
 }
 
 interface AppSpec<
@@ -193,7 +193,11 @@ export function defineApp<
 	// joins the same `actions` map with `kind: 'procedure'`, so the kernel can
 	// route a dispatch to `runProcedure` by name and the agent can list them.
 	const procBuilder: Procedures<State, Caps> = {
-		procedure: (def) => ({ __kind: 'procedure', audience: def.audience ?? 'both', ...def })
+		procedure: (def) => ({
+			...def,
+			__kind: 'procedure',
+			audience: (def.audience ?? 'both') as NonNullable<typeof def.audience>
+		})
 	}
 	const procs = (spec.procedures?.(procBuilder) ?? {}) as ProcedureDefs<State, Caps>
 	for (const name in procs) {
@@ -218,7 +222,7 @@ export function defineApp<
 			return computeSubs(state ?? spec.init)
 		},
 		async runProcedure(name, params, app): Promise<unknown> {
-			const def = procs[name]
+			const def = Object.hasOwn(procs, name) ? procs[name] : undefined
 			if (!def) throw new Error(`unknown procedure: ${name}`)
 			const schema = def.schema as StandardSchemaV1
 			const r = await schema['~standard'].validate(params)
@@ -303,30 +307,31 @@ type ProcParamsOf<Def> =
 type ProcResultOf<Def> =
 	Def extends ProcedureDef<infer _S, infer _ST, infer _C, infer R> ? Awaited<R> : never
 
-// Public `update` edges on the client. Only `t.on` edges carry a schema `S`;
-// `t.fromResult` edges (S = undefined) are internal and drop out. A dispatched
-// edge resolves with the app's State (the new model the host pushes back).
+// Exclude the default index signatures of omitted tables and the kernel's
+// reserved result and stream addresses, just as public dispatch does.
+type PublicName<K> = string extends K
+	? never
+	: Exclude<K, `${typeof CMD_RESULT_PREFIX | typeof SUB_EVENT_PREFIX}${string}`>
+
 type EdgeClient<E, State> = {
-	[K in keyof E as E[K] extends Edge<infer _St, infer S>
-		? S extends StandardSchemaV1
-			? K
-			: never
-		: never]: E[K] extends Edge<infer _St, infer S>
-		? S extends StandardSchemaV1
-			? (params: Infer<S>) => Promise<State>
-			: never
+	[K in keyof E & string as E[K] extends { readonly __edge: 'on' }
+		? PublicName<K>
+		: never]: E[K] extends { readonly schema?: infer S }
+		? (params: Infer<Extract<S, StandardSchemaV1>>) => Promise<State>
 		: never
 }
 
-// `typeof app` -> the typed client: one method per public edge (resolving with
-// the new State) and one per procedure (resolving with its `run` return type).
+type ProcClient<Procs> = {
+	[K in keyof Procs & string as Procs[K] extends { readonly audience: 'agent' }
+		? never
+		: PublicName<K>]: (params: ProcParamsOf<Procs[K]>) => Promise<ProcResultOf<Procs[K]>>
+}
+
+// `typeof app` -> the typed GUI client: one method per public edge (resolving with
+// the new State) and one per GUI procedure (resolving with its `run` return type).
 export type Client<A> =
 	A extends App<infer State, infer _Caps, infer Procs, infer Edges_>
-		? EdgeClient<Edges_, State> & {
-				[K in keyof Procs & string]: (
-					params: ProcParamsOf<Procs[K]>
-				) => Promise<ProcResultOf<Procs[K]>>
-			}
+		? EdgeClient<Edges_, State> & ProcClient<Procs>
 		: never
 
 export function createClient<A>(transport: Transport): Client<A> {
