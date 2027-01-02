@@ -1,11 +1,18 @@
-import { appBundleFromMemory, createAppController, type GetSandbox, kernel } from '@justfiles/app'
+import {
+	appBundleFromMemory,
+	createAppController,
+	createClient,
+	type GetSandbox,
+	kernel
+} from '@justfiles/app'
 import { capabilityRegistry, implementCapability } from '@justfiles/app/capabilities'
 import { reader } from '@justfiles/app/capabilities/reader'
 import { volumeCapability } from '@justfiles/app/capabilities/volume/host'
 import { volume } from '@justfiles/fs'
 import { memStore } from '@justfiles/fs/mem'
 import { afterEach, expect, test } from 'vitest'
-import { app, type ReadState } from './app.ts'
+import { app, type ReadApp, type ReadState } from './app.ts'
+import { openWindow } from './window.ts'
 
 const decoder = new TextDecoder()
 const open: ReturnType<typeof kernel>[] = []
@@ -433,4 +440,40 @@ test('saves a PDF from the clipboard', async () => {
 	})
 	expect(((await instance.state(appId)) as ReadState).items).toHaveLength(1)
 	expect(await fs.exists('/reading/a-different-name')).toBe(false)
+})
+
+test('two windows share the library but not their drafts or questions', async () => {
+	const { fs, instance, appId } = await start()
+	const show = async () => {
+		const client = createClient<ReadApp>({
+			invoke: (message) => instance.dispatch(appId, message),
+			subscribe: () => () => {}
+		})
+		const local = openWindow(client, () => {})
+		const push = async () =>
+			local.send({ type: 'state', state: (await instance.state(appId)) as ReadState })
+		await push()
+		return { local, push }
+	}
+	const one = await show()
+	const two = await show()
+	two.local.send({ type: 'draft', value: 'still writing' })
+	one.local.send({ type: 'draft', value: '# Shared note\n\nText.' })
+	one.local.send({ type: 'submit' })
+	await expect.poll(() => one.local.state.saving).toBe(0)
+	await one.push()
+	await two.push()
+	expect(two.local.state).toMatchObject({
+		draft: 'still writing',
+		model: { current: 'shared-note' }
+	})
+
+	one.local.send({ type: 'remove', slug: 'shared-note' })
+	two.local.send({ type: 'remove', slug: 'shared-note' })
+	const { question } = one.local.state.removal
+	one.local.send({ type: 'answer', question, yes: true })
+	await expect.poll(() => fs.exists('/reading/shared-note')).toBe(false)
+	await two.push()
+	expect(two.local.state).toMatchObject({ draft: 'still writing', removal: { about: null } })
+	expect(two.local.state.model.items).toEqual([])
 })

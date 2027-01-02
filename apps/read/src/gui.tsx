@@ -1,38 +1,48 @@
-import { defineReactGUI, type GUIProps } from '@justfiles/app/react'
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import type { Client } from '@justfiles/app'
+import { defineGUI } from '@justfiles/app/browser'
+import { View } from '@justfiles/app/react'
+import { type MouseEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createRoot } from 'react-dom/client'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { app, Item, ReadDocument, ReadState } from './app.ts'
+import type { Item, ReadApp, ReadDocument } from './app.ts'
 import './gui.css'
-
-const initial: ReadState = {
-	items: [],
-	current: null,
-	showRead: false,
-	selection: null,
-	pending: [],
-	failed: [],
-	revision: 0
-}
+import {
+	adder,
+	age,
+	back,
+	dismissFailed,
+	host,
+	itemActions,
+	items,
+	notice,
+	recoverFailed,
+	removal,
+	title
+} from './view.ts'
+import { currentItem, errorText, openWindow } from './window.ts'
 
 const PASTE_TEXT_MIN = 200
 
-function Read({ state, client }: GUIProps<typeof app>) {
-	const model = state ?? initial
-	const [input, setInput] = useState('')
-	const [saving, setSaving] = useState(false)
+function Read({
+	local,
+	client,
+	focus
+}: {
+	local: ReturnType<typeof openWindow>
+	client: Client<ReadApp>
+	focus: (selector: string) => void
+}) {
+	const state = useSyncExternalStore(local.subscribe, () => local.state)
+	const { send } = local
+	const { model } = state
 	const [document, setDocument] = useState<ReadDocument | null>(null)
 	const [loadError, setLoadError] = useState('')
-	const [showList, setShowList] = useState(false)
-	const [removing, setRemoving] = useState<Item | null>(null)
-	const inputRef = useRef<HTMLTextAreaElement>(null)
 	const readerRef = useRef<HTMLElement>(null)
-	const cancelRef = useRef<HTMLButtonElement>(null)
-	const current = model.items.find((item) => item.slug === model.current) ?? null
-	const unread = model.items.filter((item) => !item.read)
-	const read = model.items.length - unread.length
-	const listed = model.showRead ? model.items : unread
+	const current = currentItem(state)
 	const hidden = current?.read && !model.showRead
+	const { question, about: removing } = state.removal
+	const problem = notice(state)
 
 	// A watch event changes revision and requires another scan.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: revision is the scan trigger
@@ -40,9 +50,12 @@ function Read({ state, client }: GUIProps<typeof app>) {
 		void client.refresh({})
 	}, [client, model.revision])
 
+	// The dialog covers the button that opened it, and gives the focus back to it.
 	useEffect(() => {
-		if (removing) cancelRef.current?.focus()
-	}, [removing])
+		if (!removing) return
+		focus('.confirm [data-key="cancel"]')
+		return () => focus('.doc-actions [data-key="delete"]')
+	}, [removing, focus])
 
 	useEffect(() => {
 		let live = true
@@ -55,7 +68,7 @@ function Read({ state, client }: GUIProps<typeof app>) {
 				if (live) setDocument(next)
 			})
 			.catch((error: unknown) => {
-				if (live) setLoadError(error instanceof Error ? error.message : String(error))
+				if (live) setLoadError(errorText(error))
 			})
 		return () => {
 			live = false
@@ -85,35 +98,24 @@ function Read({ state, client }: GUIProps<typeof app>) {
 				)
 				if (!pdf) return
 				event.preventDefault()
-				setSaving(true)
-				void pdf
-					.arrayBuffer()
-					.then((bytes) => client.savePdf({ name: pdf.name, data: base64(new Uint8Array(bytes)) }))
-					.finally(() => setSaving(false))
+				void pdf.arrayBuffer().then(
+					(bytes) => {
+						const params = { name: pdf.name, data: base64(new Uint8Array(bytes)) }
+						send({ type: 'paste', action: { type: 'savePdf', params } })
+					},
+					(error) => send({ type: 'failed', error: errorText(error) })
+				)
 				return
 			}
 
 			const text = data.getData('text/plain').trim()
 			if (!isUrl(text) && text.length < PASTE_TEXT_MIN) return
 			event.preventDefault()
-			setSaving(true)
-			void client.save({ input: text }).finally(() => setSaving(false))
+			send({ type: 'paste', action: { type: 'save', params: { input: text } } })
 		}
 		window.addEventListener('paste', paste)
 		return () => window.removeEventListener('paste', paste)
-	}, [client])
-
-	const save = async () => {
-		const value = input.trim()
-		if (!value || saving) return
-		setSaving(true)
-		setInput('')
-		try {
-			await client.save({ input: value })
-		} finally {
-			setSaving(false)
-		}
-	}
+	}, [send])
 
 	const selectText = () => {
 		if (!current || !readerRef.current) return
@@ -124,65 +126,24 @@ function Read({ state, client }: GUIProps<typeof app>) {
 			void client.select({ slug: current.slug, text })
 	}
 
-	const pasteInstead = () => {
-		setInput('')
-		inputRef.current?.focus()
-	}
 	const open = (event: MouseEvent<HTMLAnchorElement>, url: string) => {
 		if (window.parent === window) return
 		event.preventDefault()
-		void client.openUrl({ url })
-	}
-	const remove = async () => {
-		if (!removing) return
-		const item = removing
-		setRemoving(null)
-		await client.remove({ slug: item.slug })
+		send({ type: 'call', action: { type: 'openUrl', params: { url } } })
 	}
 
 	return (
 		<>
 			<main
-				className={`read-app ${current ? 'has-current' : ''} ${!current || showList ? 'show-list' : ''}`}
+				className={`read-app ${current ? 'has-current' : ''} ${!current || state.showList ? 'show-list' : ''}`}
 			>
 				<aside className="list-pane">
 					<header className="list-head">
 						<div className="list-title">
-							<strong>Read</strong>
-							<span>{unread.length} unread</span>
-							{read > 0 && (
-								<button
-									type="button"
-									className="read-toggle"
-									aria-pressed={model.showRead}
-									onClick={() => void client.setShowRead({ showRead: !model.showRead })}
-								>
-									{read} read
-								</button>
-							)}
+							<View node={title(state)} send={send} />
 						</div>
 						<div className="add-row">
-							<textarea
-								ref={inputRef}
-								value={input}
-								rows={1}
-								placeholder="URL, or paste markdown"
-								onChange={(event) => setInput(event.target.value)}
-								onKeyDown={(event) => {
-									if (event.key === 'Enter' && !event.shiftKey) {
-										event.preventDefault()
-										void save()
-									}
-								}}
-							/>
-							<button
-								type="button"
-								data-primary
-								disabled={!input.trim() || saving}
-								onClick={() => void save()}
-							>
-								{saving ? 'Saving' : 'Save'}
-							</button>
+							<View node={adder(state)} send={send} />
 						</div>
 					</header>
 
@@ -203,42 +164,18 @@ function Read({ state, client }: GUIProps<typeof app>) {
 									<strong>{host(entry.url)}</strong>
 									<p title={entry.error}>{entry.error}</p>
 									<div className="fail-actions">
-										<button type="button" onClick={() => void client.save({ input: entry.url })}>
-											Retry
-										</button>
-										<button type="button" onClick={pasteInstead}>
-											Paste instead
-										</button>
+										<View node={recoverFailed(entry)} send={send} />
 										<a href={entry.url} onClick={(event) => open(event, entry.url)}>
 											Original
 										</a>
-										<button
-											type="button"
-											onClick={() => void client.dismissFailed({ url: entry.url })}
-										>
-											Dismiss
-										</button>
+										<View node={dismissFailed(entry)} send={send} />
 									</div>
 								</div>
 							</div>
 						))}
-						{listed.map((item) => (
-							<ItemRow
-								key={item.slug}
-								item={item}
-								active={item.slug === current?.slug}
-								onOpen={() => {
-									setShowList(false)
-									void client.open({ slug: item.slug })
-								}}
-							/>
-						))}
-						{!listed.length && !model.pending.length && !model.failed.length && (
-							<div className="list-empty">
-								<strong>{model.showRead ? 'Nothing saved yet' : 'All caught up'}</strong>
-								<span>Save a URL, paste Markdown, or add a document in Files.</span>
-							</div>
-						)}
+						<div className="items">
+							<View node={items(state)} send={send} />
+						</div>
 					</div>
 				</aside>
 
@@ -246,9 +183,7 @@ function Read({ state, client }: GUIProps<typeof app>) {
 					{current ? (
 						<>
 							<header className="doc-bar">
-								<button type="button" className="back-button" onClick={() => setShowList(true)}>
-									‹ Read
-								</button>
+								<View node={back()} send={send} />
 								{current.source ? <span className="source">{host(current.source)}</span> : <span />}
 								{hidden && <span className="hidden-note">hidden from list</span>}
 								<div className="doc-actions">
@@ -267,16 +202,7 @@ function Read({ state, client }: GUIProps<typeof app>) {
 											Open original ↗
 										</button>
 									)}
-									<button
-										type="button"
-										data-primary
-										onClick={() => void client.setRead({ slug: current.slug, read: !current.read })}
-									>
-										{current.read ? 'Mark unread' : 'Mark read'}
-									</button>
-									<button type="button" data-danger onClick={() => setRemoving(current)}>
-										Delete
-									</button>
+									<View node={itemActions(current)} send={send} />
 								</div>
 							</header>
 							{loadError ? (
@@ -330,52 +256,27 @@ function Read({ state, client }: GUIProps<typeof app>) {
 					)}
 				</section>
 			</main>
+			{problem && (
+				<div className="notice" role="alert">
+					<View node={problem} send={send} />
+				</div>
+			)}
 			{removing && (
 				<div className="confirm-layer">
 					<section
 						className="confirm"
 						role="alertdialog"
 						aria-modal="true"
-						aria-labelledby="delete-title"
+						aria-label={`Delete "${removing.title}"?`}
 						onKeyDown={(event) => {
-							if (event.key === 'Escape') setRemoving(null)
+							if (event.key === 'Escape') send({ type: 'answer', question, yes: false })
 						}}
 					>
-						<h2 id="delete-title">Delete "{removing.title}"?</h2>
-						<p>This removes the item and its saved document. This can't be undone.</p>
-						<div className="confirm-actions">
-							<button ref={cancelRef} type="button" onClick={() => setRemoving(null)}>
-								Cancel
-							</button>
-							<button type="button" data-danger onClick={() => void remove()}>
-								Delete
-							</button>
-						</div>
+						<View node={removal(question, removing)} send={send} />
 					</section>
 				</div>
 			)}
 		</>
-	)
-}
-
-function ItemRow({ item, active, onOpen }: { item: Item; active: boolean; onOpen: () => void }) {
-	return (
-		<button
-			type="button"
-			className={`item ${item.read ? 'read' : ''}`}
-			aria-current={active}
-			onClick={onOpen}
-		>
-			<span className="dot" />
-			<span className="item-copy">
-				<strong>{item.title}</strong>
-				<span>
-					{age(item.savedAt)}
-					{item.words > 0 && ` · ${item.words.toLocaleString()} words`}
-					{item.doc.toLowerCase().endsWith('.pdf') && <em>pdf</em>}
-				</span>
-			</span>
-		</button>
 	)
 }
 
@@ -386,14 +287,6 @@ function Empty({ title, detail }: { title: string; detail: string }) {
 			<span>{detail}</span>
 		</div>
 	)
-}
-
-function host(url: string): string {
-	try {
-		return new URL(url).hostname.replace(/^www\./, '')
-	} catch {
-		return url
-	}
 }
 
 function isUrl(value: string): boolean {
@@ -422,14 +315,6 @@ function base64(bytes: Uint8Array): string {
 	return btoa(binary)
 }
 
-function age(time: number): string {
-	const days = Math.floor((Date.now() - time) / 86_400_000)
-	if (days <= 0) return 'today'
-	if (days === 1) return 'yesterday'
-	if (days < 7) return `${days}d ago`
-	return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(time)
-}
-
 function meta(item: Item): string {
 	const parts = [item.source ? host(item.source) : 'pasted', age(item.savedAt)]
 	if (item.words) parts.push(`${item.words.toLocaleString()} words`)
@@ -443,4 +328,20 @@ function bodyMarkdown(markdown: string, title: string): string {
 	return plain === title ? markdown.slice(heading[0].length) : markdown
 }
 
-export const gui = defineReactGUI<typeof app>(Read)
+export const gui = defineGUI<ReadApp>({
+	mount(element, state, { client }) {
+		// A view's controls have no refs, and another window may share the document.
+		const focus = (selector: string) => element.querySelector<HTMLElement>(selector)?.focus()
+		const local = openWindow(client, () => focus('.add-row textarea'))
+		local.send({ type: 'state', state })
+		const root = createRoot(element)
+		root.render(<Read local={local} client={client} focus={focus} />)
+		return {
+			update: (next) => local.send({ type: 'state', state: next }),
+			unmount() {
+				local.dispose()
+				root.unmount()
+			}
+		}
+	}
+})

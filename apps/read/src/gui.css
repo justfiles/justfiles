@@ -91,14 +91,12 @@ a:focus-visible {
 	border-bottom: 1px solid var(--read-rule);
 }
 
-.list-title {
-	display: flex;
-	align-items: baseline;
+.list-title > [data-view="stack"] {
+	flex-wrap: nowrap;
 	gap: 6px;
 }
 
 .list-title strong {
-	margin-right: auto;
 	font-family: var(--read-display);
 	font-size: 15px;
 	font-variant-caps: all-small-caps;
@@ -106,21 +104,20 @@ a:focus-visible {
 	letter-spacing: 0.1em;
 }
 
-.list-title span,
-.read-toggle,
+.list-title button,
 .status,
 .source,
 .hidden-note,
-.item-copy > span,
 .kicker {
 	font-size: 11px;
 }
 
-.list-title > span {
+.list-title [data-tone="muted"],
+.items [data-tone="muted"] {
 	color: var(--read-faint);
 }
 
-.read-toggle {
+.list-title button {
 	padding: 1px 6px;
 	border: 1px solid var(--read-rule);
 	border-radius: 4px;
@@ -130,18 +127,18 @@ a:focus-visible {
 	white-space: nowrap;
 }
 
-.read-toggle:hover {
+.list-title button:hover {
 	background: color-mix(in srgb, var(--read-ink) 6%, transparent);
 }
 
-.read-toggle[aria-pressed="true"] {
+.list-title button[aria-pressed="true"] {
 	border-color: color-mix(in srgb, var(--read-focus) 42%, transparent);
 	background: var(--read-focus-soft);
 	color: var(--read-focus);
 }
 
-.add-row {
-	display: flex;
+.add-row > [data-view="stack"] {
+	flex-wrap: nowrap;
 	gap: 5px;
 }
 
@@ -150,7 +147,6 @@ a:focus-visible {
 	height: 26px;
 	min-height: 26px;
 	max-height: 6rem;
-	flex: 1;
 	resize: vertical;
 	padding: 3px 7px;
 	border: 1px solid var(--read-rule);
@@ -176,7 +172,7 @@ a:focus-visible {
 	overflow-y: auto;
 }
 
-.item,
+.items > [data-view="stack"] > button,
 .transient {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr);
@@ -192,38 +188,42 @@ a:focus-visible {
 	text-align: left;
 }
 
-.item {
+.items > [data-view="stack"] > button {
 	cursor: pointer;
 }
 
-.item:hover {
+.items button:hover {
 	background: color-mix(in srgb, var(--read-ink) 4%, transparent);
 }
 
-.item[aria-current="true"] {
+.items button[aria-current="true"] {
 	background: var(--read-window);
 	box-shadow: inset 3px 0 0 var(--read-spot);
 }
 
-.dot {
+.dot,
+.items button::before {
 	width: 6px;
 	height: 6px;
 	margin-top: 6px;
 	background: var(--read-spot);
 }
 
-.item.read .dot {
+/* The mark of a row: filled until its item is read, when the view mutes its title. */
+.items button::before {
+	content: "";
+}
+
+.items button:has(strong[data-tone="muted"])::before {
 	background: transparent;
 	box-shadow: inset 0 0 0 1px var(--read-faint);
 }
 
-.item-copy {
-	display: grid;
-	min-width: 0;
+.items button > [data-view="stack"] {
 	gap: 2px;
 }
 
-.item-copy strong,
+.items button strong,
 .transient strong {
 	overflow: hidden;
 	font-family: var(--read-text);
@@ -234,25 +234,21 @@ a:focus-visible {
 	white-space: nowrap;
 }
 
-.item.read .item-copy strong {
+.items button strong[data-tone="muted"] {
 	color: var(--read-soft);
 	font-weight: 400;
 }
 
-.item-copy > span {
-	display: flex;
-	align-items: center;
+.items button [data-axis="row"] {
 	gap: 6px;
-	color: var(--read-faint);
 }
 
-.item-copy em {
+.items span[data-key="pdf"] {
 	padding: 1px 4px;
 	border-radius: 3px;
 	background: var(--read-focus-soft);
 	color: var(--read-focus);
 	font-size: 9.5px;
-	font-style: normal;
 	letter-spacing: 0.07em;
 	text-transform: uppercase;
 }
@@ -304,6 +300,11 @@ a:focus-visible {
 	margin-top: 4px;
 }
 
+.fail-actions > [data-view="stack"],
+.doc-actions > [data-view="stack"] {
+	display: contents;
+}
+
 .fail-actions button,
 .fail-actions a {
 	padding: 1px 6px;
@@ -316,19 +317,24 @@ a:focus-visible {
 	cursor: pointer;
 }
 
-.list-empty,
-.empty {
-	display: grid;
-	place-content: center;
-	justify-items: center;
+.items div[data-key="empty"] {
 	gap: 6px;
 	padding: 30px 14px;
 	color: var(--read-faint);
 	text-align: center;
 }
 
-.list-empty strong,
-.empty strong {
+.empty {
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	gap: 6px;
+	color: var(--read-faint);
+	text-align: center;
+}
+
+.empty strong,
+.items div[data-key="empty"] strong {
 	color: var(--read-mid);
 	font-family: var(--read-text);
 	font-size: 15px;
@@ -336,8 +342,8 @@ a:focus-visible {
 	font-weight: 400;
 }
 
-.list-empty span,
-.empty span {
+.empty span,
+.items div[data-key="empty"] span {
 	max-width: 32ch;
 	font-size: 11px;
 	line-height: 1.45;
@@ -383,7 +389,7 @@ a:focus-visible {
 	margin-left: auto;
 }
 
-.back-button {
+.doc-bar > [data-key="back"] {
 	display: none;
 }
 
@@ -561,15 +567,31 @@ a:focus-visible {
 	font-size: 18px;
 }
 
-.confirm p {
+.confirm span[data-tone="muted"] {
 	margin: 8px 0 20px;
 	color: var(--read-soft);
 }
 
-.confirm-actions {
-	display: flex;
-	justify-content: flex-end;
-	gap: 8px;
+.notice {
+	position: fixed;
+	z-index: 5;
+	right: 12px;
+	bottom: 12px;
+	left: 12px;
+	width: fit-content;
+	max-width: min(32rem, calc(100% - 24px));
+	max-height: 40vh;
+	overflow-y: auto;
+	margin: 0 auto;
+	padding: 6px 6px 6px 12px;
+	border: 1px solid var(--read-rule);
+	border-radius: 8px;
+	background: var(--read-danger-soft);
+	color: var(--read-ink);
+	font-family: var(--read-ui);
+	font-size: 12px;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
 }
 
 @keyframes pulse {
@@ -603,7 +625,7 @@ a:focus-visible {
 		display: none;
 	}
 
-	.back-button {
+	.doc-bar > [data-key="back"] {
 		display: inline-flex;
 		padding: 2px 4px;
 		border: 0;
