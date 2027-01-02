@@ -7,9 +7,8 @@ import {
 } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
 import type { Client } from '@justfiles/app'
-import { defineGUI } from '@justfiles/app/browser'
+import { defineReactGUI } from '@justfiles/app/react'
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 import { DRAFT_PATH, type DrawApp, type DrawState } from './app.ts'
 import './gui.css'
 import { orderFrames, type PresentAPI, Presenter } from './present.tsx'
@@ -440,21 +439,8 @@ function Draw({ state, actions }: DrawProps) {
 
 const INITIAL: DrawState = { openPath: null, error: null }
 
-export const gui = defineGUI<DrawApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: DrawState | null) =>
-			root.render(
-				<StrictMode>
-					<Draw state={next ?? INITIAL} actions={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<DrawApp>(({ state, client }) => (
+	<StrictMode>
+		<Draw state={state ?? INITIAL} actions={client} />
+	</StrictMode>
+))

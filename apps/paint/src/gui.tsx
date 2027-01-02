@@ -1,7 +1,7 @@
 import type { Client } from '@justfiles/app'
-import { defineGUI, injectStyle } from '@justfiles/app/browser'
+import { injectStyle } from '@justfiles/app/browser'
+import { defineReactGUI } from '@justfiles/app/react'
 import { StrictMode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { createRoot } from 'react-dom/client'
 import { initialState, type PaintApp, type PaintState, type Size, type Tool } from './app.ts'
 import { canvasToPngBase64, restore, snapshot, stampLine, stampPoint } from './bitmap.ts'
 import { BACKGROUND, CANVAS_H, CANVAS_W, drawOp, newDoc, newId, type Op, replay } from './doc.ts'
@@ -82,24 +82,11 @@ const PALETTE = [
 const stateOrInitial = (value: unknown): PaintState =>
 	value && typeof value === 'object' && 'tool' in value ? (value as PaintState) : initialState
 
-export const gui = defineGUI<PaintApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: PaintState | null) =>
-			root.render(
-				<StrictMode>
-					<Paint state={stateOrInitial(next)} client={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<PaintApp>(({ state, client }) => (
+	<StrictMode>
+		<Paint state={stateOrInitial(state)} client={client} />
+	</StrictMode>
+))
 
 // An in-progress op being dragged out; committed to the doc on pointer-up.
 // `base` is the committed canvas for shape preview (restored each move).

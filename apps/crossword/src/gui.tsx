@@ -1,7 +1,6 @@
 import type { Client } from '@justfiles/app'
-import { defineGUI } from '@justfiles/app/browser'
+import { defineReactGUI } from '@justfiles/app/react'
 import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 import { type CrosswordApp, type CrosswordState, type Entry, initialState } from './app'
 import './gui.css'
 import { type Cell, cellKey, type Direction, type Slot } from './puzzle.ts'
@@ -33,25 +32,11 @@ const cellNumbers = (grid: string[]): Record<Cell, number> => {
 	return map
 }
 
-export const gui = defineGUI<CrosswordApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: CrosswordState | null) =>
-			root.render(
-				<StrictMode>
-					<Crossword state={stateOrInitial(next)} client={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<CrosswordApp>(({ state, client }) => (
+	<StrictMode>
+		<Crossword state={stateOrInitial(state)} client={client} />
+	</StrictMode>
+))
 
 function Crossword({ state, client }: { state: CrosswordState; client: Client<CrosswordApp> }) {
 	const [theme, setTheme] = useState(state.theme)

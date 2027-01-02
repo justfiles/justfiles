@@ -1,9 +1,8 @@
 import type { Client } from '@justfiles/app'
-import { defineGUI } from '@justfiles/app/browser'
+import { defineReactGUI } from '@justfiles/app/react'
 import type { ContextMenuItem, FileTreeBatchOperation } from '@pierre/trees'
 import { FileTree as PierreFileTree, useFileTree } from '@pierre/trees/react'
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 import {
 	type DirectoryResult,
 	type FilesApp,
@@ -28,24 +27,11 @@ const stateOrInitial = (value: unknown): FilesState => {
 	}
 }
 
-export const gui = defineGUI<FilesApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: FilesState | null) =>
-			root.render(
-				<StrictMode>
-					<Files state={stateOrInitial(next)} client={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<FilesApp>(({ state, client }) => (
+	<StrictMode>
+		<Files state={stateOrInitial(state)} client={client} />
+	</StrictMode>
+))
 
 function basename(path: string): string {
 	const parts = path.split('/').filter(Boolean)

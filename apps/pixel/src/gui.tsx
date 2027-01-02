@@ -1,7 +1,7 @@
 import type { Client } from '@justfiles/app'
-import { defineGUI, injectStyle } from '@justfiles/app/browser'
+import { injectStyle } from '@justfiles/app/browser'
+import { defineReactGUI } from '@justfiles/app/react'
 import { StrictMode, useEffect, useReducer, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 import { initialState, type PixelApp, type PixelState, type Tool } from './app.ts'
 import { drawLine, drawRect, gridDiff, setPixels } from './bitmap.ts'
 import { charToIndex, getPixel, MAX_COLORS, type PixelDoc, SIZES, TRANSPARENT } from './doc.ts'
@@ -419,21 +419,8 @@ function rectArgs(d: {
 	]
 }
 
-export const gui = defineGUI<PixelApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: PixelState | null) =>
-			root.render(
-				<StrictMode>
-					<Pixel state={next ?? initialState} actions={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<PixelApp>(({ state, client }) => (
+	<StrictMode>
+		<Pixel state={state ?? initialState} actions={client} />
+	</StrictMode>
+))

@@ -1,9 +1,8 @@
 import type { Client } from '@justfiles/app'
-import { defineGUI } from '@justfiles/app/browser'
+import { defineReactGUI } from '@justfiles/app/react'
 import type { AsyncFlateStreamHandler, UnzipDecoder, UnzipDecoderConstructor } from 'fflate'
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate'
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 import { type Entry, initialState, type NotesApp, type NotesState } from './app.ts'
 import type { Buffer, BufferIO, BufferState, Unsettled } from './buffer.ts'
 import { createBuffer } from './buffer.ts'
@@ -1838,21 +1837,8 @@ function Notes({ state, actions }: NotesProps) {
 	)
 }
 
-export const gui = defineGUI<NotesApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: NotesState | null) =>
-			root.render(
-				<StrictMode>
-					<Notes state={next ?? initialState} actions={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<NotesApp>(({ state, client }) => (
+	<StrictMode>
+		<Notes state={state ?? initialState} actions={client} />
+	</StrictMode>
+))

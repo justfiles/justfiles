@@ -18,9 +18,8 @@ import type {
 	ExcalidrawProps
 } from '@excalidraw/excalidraw/types'
 import type { Client } from '@justfiles/app'
-import { defineGUI } from '@justfiles/app/browser'
+import { defineReactGUI } from '@justfiles/app/react'
 import { Fragment, StrictMode, useCallback, useEffect, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 import { DRAFT_PATH, type IconApp, type IconState } from './app.ts'
 import {
 	DEFAULT_ICON_CAMERA,
@@ -825,21 +824,8 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 
 const INITIAL: IconState = { openPath: null, error: null }
 
-export const gui = defineGUI<IconApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: IconState | null) =>
-			root.render(
-				<StrictMode>
-					<IconCreator state={next ?? INITIAL} actions={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<IconApp>(({ state, client }) => (
+	<StrictMode>
+		<IconCreator state={state ?? INITIAL} actions={client} />
+	</StrictMode>
+))
