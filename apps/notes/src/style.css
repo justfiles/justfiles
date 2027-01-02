@@ -1,3 +1,5 @@
+/* `view.ts` names its nodes and the rules here find them by `data-name`. A class marks what
+   this app's shell or its surfaces draw themselves. */
 .notes {
 	display: flex;
 	flex-direction: column;
@@ -13,31 +15,38 @@
 	outline: 2px dashed var(--focus);
 	background: color-mix(in srgb, var(--focus) 6%, var(--window-bg));
 }
-/* The bar: list toggle · search-or-create field. Bare controls — mac.css
-   styles them; only layout lives here. */
-.notes-bar {
+[data-name="screen"] {
+	flex: 1;
+	min-height: 0;
+}
+/* Only the conflict and the scratch's footer wrap. */
+.notes [data-axis="row"] {
+	flex-wrap: nowrap;
+}
+/* What a surface draws takes its place in the layout itself. */
+:is([data-name="editor"], [data-name="splitter"], [data-name="tree"]) {
+	display: contents;
+}
+/* The list toggle and the search field, in the bar or at the top of the docked pane. Bare
+   controls — mac.css styles them; only layout lives here. */
+:is([data-name="bar"], [data-name="pane-head"]) {
 	flex: none;
-	display: flex;
-	align-items: center;
 	gap: 6px;
 	padding: 6px 8px;
 	border-bottom: 1px solid var(--rule);
+}
+[data-name="bar"] {
 	background: var(--surface);
 }
-.notes-bar button[aria-pressed="true"] {
-	background: var(--control-bg-active);
-}
-.notes-search {
+[data-name="search-box"] {
 	position: relative;
-	flex: 1;
-	min-width: 0;
 }
-.notes-search input {
+[data-name="search"] {
 	width: 100%;
 	box-sizing: border-box;
 }
 /* The shortcut hint, Spotlight-style: sits in the field, gone once it's used. */
-.notes-kbd {
+[data-name="search-key"] {
 	position: absolute;
 	top: 50%;
 	right: 8px;
@@ -46,68 +55,45 @@
 	opacity: 0.45;
 	pointer-events: none;
 }
-.notes-error {
-	flex: none;
-	padding: 4px 12px;
-	font-size: 12px;
-	color: var(--danger);
-}
 /* Import progress + report: a notice, not an error. */
-.notes-status {
+[data-name="status"] {
 	flex: none;
+	margin: 1em 0;
 	padding: 4px 12px;
 	font-size: 12px;
 	opacity: 0.7;
 }
 /* The conflict prompt sits where the status line does, but reads as a question that
    is waiting: full opacity, and it stays until one of the two buttons answers it. */
-.notes-conflict {
+.notes [data-name="conflict"] {
 	flex: none;
-	display: flex;
-	align-items: center;
 	flex-wrap: wrap;
 	gap: 6px 12px;
+	margin: 1em 0;
 	padding: 6px 12px;
 	font-size: 12px;
 }
-.notes-conflict button {
+[data-name="conflict"] button {
 	font-size: 12px;
 }
-.notes-body {
+[data-name="body"] {
 	position: relative;
 	flex: 1;
 	min-height: 0;
-	display: flex;
 }
 /* The docked pane: the same rows as the dropdown, pinned open. It owns the
    toggle + search (its header); the editor side stays bare. */
-.notes-side {
+[data-name="pane"] {
 	flex: none;
-	/* width is GUI state (the splitter); min-width keeps a squeezed pane usable */
-	min-width: 0;
-	display: flex;
-	flex-direction: column;
+	/* the splitter sets the width, on the root */
+	width: var(--list-width);
 	min-height: 0;
 	border-right: 1px solid var(--rule);
 	background: var(--surface);
 }
-.notes-side-head {
-	flex: none;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 6px 8px;
-	border-bottom: 1px solid var(--rule);
-}
-/* Naming a note from the pane: the same row the dropdown appends, pinned under
-   the header (the tree below shows matches, but cannot offer a row of its own). */
-.notes-side-create {
-	flex: none;
-	border-bottom: 1px solid var(--rule);
-}
-/* The scratch, pinned under the header for the same reason: it is a PLACE, not a
-   match, so the tree (and the result list) has no row to offer for it. */
-.notes-side-scratch {
+/* The scratch and the offer to create a note, pinned under the header: the tree shows the
+   matches but has no row for either. */
+[data-name="pane-row"] {
 	flex: none;
 	border-bottom: 1px solid var(--rule);
 }
@@ -128,7 +114,7 @@
 }
 .notes-splitter:hover,
 .notes-splitter:focus-visible,
-.notes-body[data-dragging] .notes-splitter {
+.notes[data-dragging] .notes-splitter {
 	/* a 1px accent line inside the 5px hit-target, not a 5px slab */
 	background: linear-gradient(
 		to right,
@@ -139,7 +125,7 @@
 	);
 }
 /* A drag must not select text in the editor it passes over. */
-.notes-body[data-dragging] {
+.notes[data-dragging] [data-name="body"] {
 	user-select: none;
 	cursor: col-resize;
 }
@@ -182,40 +168,28 @@
 .notes-menu-layer {
 	position: fixed;
 	z-index: 50;
-}
-.notes-menu {
 	min-width: 180px;
 }
-.notes-menu-note {
+[data-name="menu-note"] {
 	padding: 6px 10px;
 	font-size: 11px;
 	opacity: 0.6;
 }
-.notes-menu-danger {
-	color: var(--danger);
-}
-.notes-menu-input {
+[data-name="menu-name"] {
 	margin: 2px 6px 4px;
 	width: calc(100% - 12px);
 	box-sizing: border-box;
 }
 /* The document: the name field over the body. Two fields, one note — the name is
-   the FILENAME, never a line of the file (see gui.tsx). */
-.notes-doc {
-	flex: 1;
-	min-width: 0;
+   the FILENAME, never a line of the file (see view.ts). */
+[data-name="doc"] {
 	min-height: 0;
-	display: flex;
-	flex-direction: column;
 }
-.notes-title-row {
+[data-name="title-row"] {
 	position: relative;
 	flex: none;
-	display: flex;
-	align-items: center;
-	min-width: 0;
 }
-.notes-title {
+[data-name="title"] {
 	flex: 1;
 	min-width: 0;
 	width: auto;
@@ -232,98 +206,63 @@
 	font-weight: 600;
 	line-height: 1.3;
 }
-.notes-move {
+[data-name="move"] {
 	position: relative;
 	flex: none;
 	margin: 12px 14px 0 0;
 }
-.notes-move-trigger {
+[data-name="move-button"] {
 	display: grid;
 	place-items: center;
 	width: 28px;
 	height: 28px;
-	padding: 0;
-	border: 0;
 	border-radius: 6px;
-	background: transparent;
-	color: inherit;
 	opacity: 0.4;
 }
-.notes-move-trigger:hover,
-.notes-move-trigger:focus-visible,
-.notes-move-trigger[aria-expanded="true"] {
+[data-name="move-button"]:is(:hover, :focus-visible, [aria-expanded="true"]) {
 	background: var(--control-bg-hover);
 	opacity: 0.85;
 }
-.notes-move-picker {
+[data-name="move-icon"] {
+	display: grid;
+}
+[data-name="move-picker"] {
 	position: absolute;
 	top: calc(100% + 4px);
 	right: 0;
 	z-index: 20;
 	width: min(360px, calc(100vw - 36px));
-	padding: 10px;
 }
-.notes-move-picker > strong {
-	display: block;
+[data-name="move-title"] {
 	padding: 0 2px 8px;
 }
-.notes-move-search {
+[data-name="move-search"] {
 	width: 100%;
 	box-sizing: border-box;
 }
-.notes-move-options {
+[data-name="move-options"] {
 	max-height: 220px;
 	overflow-y: auto;
 	margin: 8px -4px;
 }
-.notes-move-option {
-	justify-content: space-between;
-	gap: 12px;
-}
-.notes-move-option[data-active="true"],
-.notes-move-option[aria-pressed="true"] {
-	background: var(--control-bg-active);
-}
-.notes-move-option span {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.notes-move-option small {
+[data-name="move-hint"] {
 	flex: none;
-	opacity: 0.55;
-}
-.notes-move-empty,
-.notes-move-destination {
 	padding: 4px 2px;
 	font-size: 12px;
 	opacity: 0.6;
 }
-.notes-move-destination {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.notes-move-actions {
-	display: flex;
-	justify-content: flex-end;
+[data-name="move-actions"] {
 	gap: 6px;
 	padding-top: 8px;
 	border-top: 1px solid var(--rule);
 }
-/* Nothing open: the name field has nothing to name, like the body has nothing to hold. */
-.notes-title:read-only {
-	opacity: 0.4;
-}
-.notes-title[aria-invalid="true"] {
+[data-name="title"][aria-invalid="true"] {
 	color: var(--danger);
 }
 /* A field-level problem, so it sits with the field — the status line is for what
    already happened elsewhere. */
-.notes-title-error {
+[data-name="problem"] {
 	flex: none;
-	margin: 0;
 	padding: 0 18px 2px;
 	font-size: 12px;
 	color: var(--danger);
@@ -346,10 +285,8 @@
 }
 /* The scratch's own footer: what this text is (nothing, yet) and the two ways to keep it.
    Swaps to the name prompt in place, so the row does not move when it is asked for. */
-.notes-scratch-foot {
+.notes [data-name="scratch-foot"] {
 	flex: none;
-	display: flex;
-	align-items: center;
 	flex-wrap: wrap;
 	justify-content: space-between;
 	gap: 8px 12px;
@@ -357,79 +294,101 @@
 	font-size: 12px;
 	opacity: 0.7;
 }
-.notes-scratch-foot button {
+[data-name="scratch-foot"] button {
 	font-size: 12px;
 }
-.notes-scratch-acts {
-	display: flex;
+:is([data-name="scratch-acts"], [data-name="scratch-name"]) {
 	gap: 6px;
 }
-/* The name prompt: the field takes the width, the button stays put. */
-.notes-scratch-name {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	flex: 1;
-	min-width: 0;
-}
-.notes-scratch-name input {
-	flex: 1;
-	min-width: 0;
+[data-name="new-name"] {
 	font-size: 12px;
 }
 /* The refusal belongs under the whole row, not beside the button. */
-.notes-scratch-foot .notes-title-error {
+[data-name="scratch-foot"] [data-name="problem"] {
 	flex-basis: 100%;
 	padding: 0;
 }
+/* The `.ds-menu` of the design system, which marks menus by class. The tree's row menu has a
+   shell of its own and wears the class itself. */
+:is([data-name="results"], [data-name="move-picker"]) {
+	background: var(--menu-bg);
+	color: var(--menu-fg);
+	border: 1px solid var(--menu-border);
+	border-radius: var(--menu-radius);
+	box-shadow: var(--menu-shadow);
+	font-family: var(--font-ui);
+	font-size: var(--text-ui);
+	min-width: var(--menu-min-width);
+	user-select: none;
+}
+[data-name="move-picker"] {
+	padding: 10px;
+}
 /* The dropdown is the ONLY thing that overlays the editor — anchored under the
    bar (top of the editor body). */
-.notes-results {
+[data-name="results"] {
 	position: absolute;
 	top: 0;
 	left: 0;
 	right: 0;
 	z-index: 10;
+	padding: var(--menu-padding) 0;
 	max-height: min(60%, 360px);
 	overflow-y: auto;
 	border-radius: 0 0 var(--menu-radius) var(--menu-radius);
 }
-/* An unusable typed name says so where it was offered, instead of being repaired into
-   a note called something else. */
-.notes-create-problem {
-	color: var(--danger);
-	opacity: 1;
-}
-.notes-item {
+/* The same system's `.ds-menu-item`, for every row that is one. */
+:is([data-name="scratch"], [data-name="result"], [data-name="folder"], .notes-menu-layer button) {
+	display: flex;
+	flex: none;
+	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
+	width: 100%;
+	padding: var(--menu-item-padding-y) var(--menu-item-padding-x);
+	cursor: default;
+	white-space: nowrap;
+	line-height: 1.4;
 }
-.notes-item-title {
+.notes-menu-layer button[data-tone="danger"] {
+	color: var(--danger);
+}
+[data-name="folder"][aria-pressed="true"] {
+	background: var(--control-bg-active);
+}
+/* The accent tone is the row the keyboard is on. */
+:is([data-name="scratch"], [data-name="result"], [data-name="folder"], .notes-menu-layer button):is(
+	[data-tone="accent"],
+	:hover,
+	:focus-visible
+) {
+	background: var(--focus);
+	color: var(--on-focus);
+	outline: none;
+}
+[data-name="result-title"] {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.notes-item[data-open] .notes-item-title {
+:is([data-name="scratch"], [data-name="result"])[aria-current="true"] [data-name="result-title"] {
 	font-weight: 600;
 }
-.notes-item-mtime {
+[data-name="detail"] {
 	font-size: 11px;
 	opacity: 0.5;
 	flex: none;
 }
-.notes-item[data-active="true"] .notes-item-mtime {
+[data-name="result"][data-tone="accent"] [data-name="detail"] {
 	opacity: 0.8;
 }
-/* The scratch row's own two parts. After `.notes-item-title` on purpose: it is more
-   specific, so it has to come later or the cascade runs backwards. */
-.notes-scratch-row .notes-item-title {
-	display: flex;
-	min-width: 0;
-	align-items: baseline;
+[data-name="folder"] [data-name="detail"] {
+	font-size: smaller;
+	opacity: 0.55;
 }
 /* What is in the scratch right now, so a note-shaped surface can still show that words
    are waiting. Takes the slack in the row and ellipsizes first. */
-.notes-scratch-row .notes-scratch-preview {
+[data-name="scratch-preview"] {
 	margin-left: 8px;
 	opacity: 0.5;
 	font-style: italic;
@@ -437,7 +396,7 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.notes-empty {
+[data-name="empty"] {
 	padding: 8px 18px;
 	font-size: 12px;
 	opacity: 0.5;

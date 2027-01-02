@@ -172,8 +172,8 @@ test('a half-typed name follows the words, not the address', () => {
 	// The words lost their address — a save that failed because the note was deleted
 	// underneath. The draft is the only record of the name that was asked for.
 	expect(draftSurvives('/Kyoto.md', null)).toBe(true)
-	// …and gained one again, when those same words were re-created.
-	expect(draftSurvives(null, '/Kyoto 2.md')).toBe(true)
+	// Only a confirmed re-creation can take the draft to a new address.
+	expect(draftSurvives(null, '/Kyoto 2.md')).toBe(false)
 	// A different note (an agent `open`): committing would rename a note nobody looked at.
 	expect(draftSurvives('/Kyoto.md', '/Osaka.md')).toBe(false)
 	// Nothing at either end is still "the same nothing".

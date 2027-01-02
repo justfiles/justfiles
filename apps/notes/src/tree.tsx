@@ -1,9 +1,12 @@
+import { View } from '@justfiles/app/react'
 import type { ContextMenuItem, ContextMenuOpenContext, FileTreeBatchOperation } from '@pierre/trees'
 import { FileTree, useFileTree } from '@pierre/trees/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Entry } from './app.ts'
-import { joinPath, matchNotes, parentDir } from './notes.ts'
+import { joinPath, matchNotes } from './notes.ts'
+import { type RowMenu, type RowMenuMessage, rowMenu, rowMenuView } from './row-menu.ts'
+import type { Command } from './window.ts'
 
 // The docked pane's tree. `@pierre/trees` owns the hard parts — virtualized
 // rows, expansion, drag-and-drop, the context-menu trigger — so this file is
@@ -42,14 +45,13 @@ export type NotesTreeProps = {
 	query: string
 	onOpen: (path: string) => void
 	onSelectDir: (dir: string) => void
-	onCreate: (dir: string, title: string) => void
-	onMkdir: (path: string) => void
 	// Awaited, and it answers WHERE the note ended up (`null` = it did not move). The drop
 	// path needs it at `to`: anything else — refused, or deduped to a free name — leaves the
 	// model holding a row no listing will mention, which has to be repaired. A multi-item
 	// drop is applied ONE AT A TIME (see `persistDrop`).
 	onRename: (from: string, to: string) => Promise<string | null>
-	onRemove: (path: string) => void
+	// What the row menu asks for.
+	onCommand: (command: Command) => void
 }
 
 export function NotesTree(props: NotesTreeProps) {
@@ -222,7 +224,8 @@ export function NotesTree(props: NotesTreeProps) {
 				model={model}
 				className="notes-tree"
 				renderContextMenu={(item, context) => (
-					<MenuLayer item={item} context={context} {...props} />
+					// A menu opened on another row starts over: a question or a name is about one row.
+					<MenuLayer key={item.path} item={item} context={context} onCommand={props.onCommand} />
 				)}
 			/>
 		</div>
@@ -271,10 +274,25 @@ function applyPathDiff(
 // `overflow: hidden` and painted under the editor (it is a static, z-index-less
 // child of the pane). `data-file-tree-context-menu-root` tells the tree that
 // clicks inside this portaled surface are not outside clicks.
-function MenuLayer(
-	props: NotesTreeProps & { item: ContextMenuItem; context: ContextMenuOpenContext }
-) {
-	const { anchorRect } = props.context
+function MenuLayer({
+	item,
+	context,
+	onCommand
+}: {
+	item: ContextMenuItem
+	context: ContextMenuOpenContext
+	onCommand: (command: Command) => void
+}) {
+	const [menu, dispatch] = useReducer(
+		(state: RowMenu, message: RowMenuMessage) => rowMenu.update(state, message).state,
+		rowMenu.init
+	)
+	const send = (message: RowMenuMessage) => {
+		if (message.type !== 'call') return dispatch(message)
+		context.close({ restoreFocus: false })
+		onCommand(message.command)
+	}
+	const { anchorRect } = context
 	// Flip up / pull left near an edge, sized off the menu's own max box — enough
 	// for a 4-row menu, and cheaper than a measure-then-reposition pass.
 	const place = {
@@ -283,9 +301,22 @@ function MenuLayer(
 			? { bottom: Math.max(4, window.innerHeight - anchorRect.top + 2) }
 			: { top: anchorRect.bottom + 2 })
 	}
+	const row = {
+		path: fromTree(item.path),
+		name: item.name,
+		folder: item.kind === 'directory'
+	}
 	return createPortal(
-		<div className="notes-menu-layer" data-file-tree-context-menu-root="true" style={place}>
-			<RowMenu {...props} />
+		// biome-ignore lint/a11y/noStaticElementInteractions: it only keeps typing in the menu's field from reaching the app's shortcuts.
+		<div
+			className="ds-menu notes-menu-layer"
+			data-file-tree-context-menu-root="true"
+			style={place}
+			onKeyDown={(event) => {
+				if (event.target instanceof HTMLInputElement) event.stopPropagation()
+			}}
+		>
+			<View node={rowMenuView(menu, row)} send={send} />
 		</div>,
 		document.body
 	)
@@ -301,123 +332,3 @@ const MENU_H = 160
 // alone so it bubbles out.
 const isFileDrag = (event: React.DragEvent) =>
 	Array.from(event.dataTransfer.types).includes('Files')
-
-// A new child of a folder, or a new sibling of a file.
-function dirOf(item: ContextMenuItem): string {
-	const path = fromTree(item.path)
-	return item.kind === 'directory' ? path : parentDir(path)
-}
-
-type MenuMode = 'menu' | 'note' | 'folder' | 'rename' | 'delete'
-
-// The row menu is a plain `ds-menu` (it is slotted into the tree's light DOM, so
-// the app's stylesheet applies). Everything that needs input or confirmation
-// happens IN the menu: the app runs in a sandboxed iframe with no
-// `allow-modals`, so `prompt()`/`confirm()` are not available either.
-function RowMenu(
-	props: NotesTreeProps & { item: ContextMenuItem; context: ContextMenuOpenContext }
-) {
-	const [mode, setMode] = useState<MenuMode>('menu')
-	const { item } = props
-	const folder = item.kind === 'directory'
-	const path = fromTree(item.path)
-	const close = () => props.context.close({ restoreFocus: false })
-
-	if (mode === 'delete') {
-		return (
-			<div className="ds-menu notes-menu">
-				<div className="notes-menu-note">
-					Delete {folder ? 'folder and contents' : 'note'} “{item.name}”?
-				</div>
-				<button
-					type="button"
-					className="ds-menu-item notes-menu-danger"
-					onClick={() => {
-						close()
-						props.onRemove(path)
-					}}
-				>
-					Delete
-				</button>
-				<button type="button" className="ds-menu-item" onClick={() => setMode('menu')}>
-					Cancel
-				</button>
-			</div>
-		)
-	}
-
-	if (mode !== 'menu') {
-		const label = mode === 'note' ? 'New note' : mode === 'folder' ? 'New folder' : 'Rename to'
-		return (
-			<NameForm
-				label={label}
-				initial={mode === 'rename' ? item.name : ''}
-				onCancel={() => setMode('menu')}
-				onSubmit={(name) => {
-					close()
-					if (mode === 'note') props.onCreate(dirOf(item), name)
-					else if (mode === 'folder') props.onMkdir(joinPath(dirOf(item), name))
-					// Just the new name in the same folder — keeping a note's extension is the
-					// `rename` procedure's job, so the agent and this menu cannot disagree.
-					else void props.onRename(path, joinPath(parentDir(path), name))
-				}}
-			/>
-		)
-	}
-
-	return (
-		<div className="ds-menu notes-menu">
-			<button type="button" className="ds-menu-item" onClick={() => setMode('note')}>
-				New note{folder ? ' here' : ''}
-			</button>
-			<button type="button" className="ds-menu-item" onClick={() => setMode('folder')}>
-				New folder{folder ? ' here' : ''}
-			</button>
-			<button type="button" className="ds-menu-item" onClick={() => setMode('rename')}>
-				Rename…
-			</button>
-			<button
-				type="button"
-				className="ds-menu-item notes-menu-danger"
-				onClick={() => setMode('delete')}
-			>
-				Delete…
-			</button>
-		</div>
-	)
-}
-
-function NameForm(props: {
-	label: string
-	initial: string
-	onCancel: () => void
-	onSubmit: (name: string) => void
-}) {
-	const [name, setName] = useState(props.initial)
-	const submit = () => {
-		const trimmed = name.trim()
-		if (trimmed) props.onSubmit(trimmed)
-		else props.onCancel()
-	}
-	return (
-		<div className="ds-menu notes-menu">
-			<div className="notes-menu-note">{props.label}</div>
-			<input
-				// biome-ignore lint/a11y/noAutofocus: the menu opened for this field — typing must land in it without a second click.
-				autoFocus
-				className="notes-menu-input"
-				value={name}
-				placeholder="Name"
-				onChange={(e) => setName(e.target.value)}
-				onKeyDown={(e) => {
-					e.stopPropagation()
-					if (e.key === 'Enter') submit()
-					else if (e.key === 'Escape') props.onCancel()
-				}}
-			/>
-			<button type="button" className="ds-menu-item" onClick={submit}>
-				OK
-			</button>
-		</div>
-	)
-}

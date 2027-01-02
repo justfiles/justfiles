@@ -690,6 +690,26 @@ Renders state, dispatches actions, owns transient state (docs/app.md §9). Delib
 - **`revision` bump** (open file changed on disk) → GUI re-reads via `readNote`, so an agent/Files edit to
   the open note shows live.
 
+### The window and its controls
+
+`screen` in `src/view.ts` describes the window, including the folder picker in `src/move-picker.ts`.
+Controls send messages to the `notesWindow` Part in `src/window.ts`. The GUI runs the resulting effects
+through the buffer machines and client.
+
+- The search field submits the highlighted row's message. The view clamps the highlight against the
+  current listing so a pushed change cannot leave the field pointing past the end.
+- While a name is being saved, the field is read-only. Return followed by blur submits once. A
+  failed rename leaves the draft available for retry. A move or a successful re-creation of deleted
+  content carries the draft along. An unrelated note opened by Ghost gets its own title.
+- The folder picker belongs to one note. Switching to another closes it. An earlier move cannot
+  close a picker that was reopened or given a new choice.
+- Pierre owns the row menu's lifetime and placement. Its controls have their own view and Part in
+  `src/row-menu.ts`. Keying the menu by path prevents Delete confirmation from following a change of row.
+
+The browser keeps the same editor textarea mounted across note and scratch changes to preserve
+selection, undo and text composition. It also owns the Pierre tree, splitter, move icon, file drops,
+imports, keyboard shortcuts and hover events.
+
 ### The tree (the docked pane)
 
 The pane is a `@pierre/trees` `FileTree` (`src/tree.tsx`) — the same tree `app-code` uses, so the OS has
@@ -703,7 +723,7 @@ owns only the seam:
   matching paths, so the dropdown and the tree rank identically and there is no second search session to
   keep in sync. Folders are implied by their children, so a filtered view feeds notes only.
 - **CRUD is the row menu, and naming happens *in* the menu.** New note / New folder / Rename… / Delete…
-  render as a `ds-menu` that swaps to a small text field or a confirm step. Two reasons it is not the
+  render in a `ds-menu` (`src/row-menu.ts`) that swaps to a small text field or a confirm step. Two reasons it is not the
   library's inline rename: the inline input does not survive the context menu's own close/focus path, and
   a new note needs a **name** before it exists (§4), which the same field gives us for free
   (`onCreate(dir, title)` → `create({ title })`). Sandboxed iframes have no `allow-modals`, so
@@ -760,13 +780,13 @@ There is no Notes "look".
   `<input>`; actions are `<button>`. `mac.css` styles these with zero-specificity `:where()` defaults
   (native control fill, border, radius, focus ring) — so they look right untouched. **Don't restyle bare
   controls.**
-- **Consume tokens; never hardcode.** Any layout CSS goes through `injectStyle(css, 'app-notes')` (app.md
-  §9), scoped under a root class, using `var(--window-bg)`, `var(--text)`, `var(--rule)`, `var(--focus)`,
+- **Consume tokens; never hardcode.** Any layout CSS goes in `src/style.css`, which finds the view's
+  controls by `data-name`, using `var(--window-bg)`, `var(--text)`, `var(--rule)`, `var(--focus)`,
   `var(--space)`, `--font-ui`, `--text-ui`, … This is also how the app gets **dark mode for free** — the
   tokens re-point under `prefers-color-scheme: dark`; a single hardcoded colour breaks that.
-- **Reuse `ds-*` where it already fits.** The search dropdown's result rows are exactly a menu list —
-  render them as `.ds-menu` / `.ds-menu-item`, which already carry the macOS selection highlight
-  (`--focus` / `--on-focus`), hover/active, and dark mode. An optional File menu is the `menu` named export
+- **Reuse `ds-*` where it already fits.** The search dropdown's result rows are exactly a menu list. A
+  portable view carries no class, so `style.css` gives them the `.ds-menu` / `.ds-menu-item` look from the
+  same tokens (`--menu-*`, `--focus` / `--on-focus`), which keeps the highlight and dark mode in step. An optional File menu is the `menu` named export
   (app.md §9); the host renders it via `.ds-menubar` / `.ds-menu`, so it matches every other app.
 - **Promote, don't fork.** If Notes needs a primitive the system lacks, add it to `packages/design`, not to
   `app-notes`. The clear candidate is a **command/search palette** (floating panel + filter input +
