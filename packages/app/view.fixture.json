@@ -1,0 +1,97 @@
+{
+	"state": { "draft": "https://example.com/a", "showRead": false, "current": null },
+	"view": {
+		"type": "stack",
+		"gap": "medium",
+		"children": [
+			{
+				"type": "stack",
+				"axis": "row",
+				"gap": "small",
+				"align": "baseline",
+				"children": [
+					{ "type": "text", "value": "Read", "strong": true, "grow": true },
+					{ "type": "text", "value": "1 unread", "size": "small", "tone": "muted" },
+					{
+						"type": "button",
+						"key": "show-read",
+						"kind": "plain",
+						"pressed": false,
+						"press": {
+							"type": "app",
+							"action": { "type": "setShowRead", "params": { "showRead": true } }
+						},
+						"children": [{ "type": "text", "value": "2 read" }]
+					}
+				]
+			},
+			{
+				"type": "stack",
+				"axis": "row",
+				"gap": "small",
+				"children": [
+					{
+						"type": "field",
+						"key": "draft",
+						"label": "URL or markdown",
+						"placeholder": "URL, or paste markdown",
+						"multiline": true,
+						"grow": true,
+						"change": { "type": "draft", "value": "https://example.com/a" },
+						"submit": { "type": "submit" }
+					},
+					{
+						"type": "button",
+						"key": "save",
+						"kind": "primary",
+						"disabled": false,
+						"press": { "type": "submit" },
+						"children": [{ "type": "text", "value": "Save" }]
+					}
+				]
+			},
+			null,
+			{
+				"type": "button",
+				"key": "attention",
+				"kind": "plain",
+				"current": false,
+				"press": {
+					"type": "app",
+					"action": { "type": "open", "params": { "slug": "attention" } }
+				},
+				"children": [
+					{
+						"type": "stack",
+						"children": [
+							{ "type": "text", "value": "Attention & <tabs>", "strong": true, "truncate": true },
+							{ "type": "text", "value": "300 words", "size": "small", "tone": "muted" }
+						]
+					}
+				]
+			}
+		]
+	},
+	"steps": [
+		{ "key": "save", "press": true, "message": { "type": "submit" } },
+		{
+			"key": "draft",
+			"edit": "# Note\n\nBody",
+			"message": { "type": "draft", "value": "# Note\n\nBody" }
+		},
+		{ "key": "draft", "return": true, "message": { "type": "submit" } },
+		{
+			"key": "show-read",
+			"press": true,
+			"message": {
+				"type": "app",
+				"action": { "type": "setShowRead", "params": { "showRead": true } }
+			}
+		},
+		{
+			"key": "attention",
+			"press": true,
+			"message": { "type": "app", "action": { "type": "open", "params": { "slug": "attention" } } }
+		}
+	]
+}

@@ -83,7 +83,7 @@ test('bundles the React GUI adapter against declared imports', async () => {
 	}
 	const sources: Record<string, string> = {
 		[react]:
-			"export const createElement = (type, props) => ({ type, props, marker: 'react marker' })",
+			"export const createElement = (type, props) => ({ type, props, marker: 'react marker' }); export const useInsertionEffect = () => {}; export const useState = (value) => [value, () => {}]",
 		[reactDom]:
 			"export const createRoot = () => ({ render: () => 'react dom marker', unmount() {} })"
 	}

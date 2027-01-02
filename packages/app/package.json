@@ -19,6 +19,7 @@
 		"./dialog-host": "./dialog-host.ts",
 		"./browser": "./browser.ts",
 		"./react": "./react.ts",
+		"./view": "./view.ts",
 		"./runtime-specs": "./runtime-specs.ts",
 		"./vite": "./vite.ts",
 		"./dev-server": "./dev-server.ts",
@@ -88,6 +89,10 @@
 			"./react": {
 				"types": "./dist/react.d.ts",
 				"default": "./dist/react.js"
+			},
+			"./view": {
+				"types": "./dist/view.d.ts",
+				"default": "./dist/view.js"
 			},
 			"./runtime-specs": {
 				"types": "./dist/runtime-specs.d.ts",

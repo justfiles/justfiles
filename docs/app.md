@@ -185,6 +185,7 @@ The platform supplies these bare imports:
 @justfiles/app
 @justfiles/app/browser
 @justfiles/app/react
+@justfiles/app/view
 @justfiles/app/capabilities/volume
 @justfiles/app/capabilities/notify
 @justfiles/app/capabilities/email
@@ -590,6 +591,45 @@ reset. A failed build shows a host error while retaining the working GUI; storag
 trigger rebuilds. The headless runtimes remain different: Vite/Node in development, browser Workers
 in Frieren, and Bun Workers on Mac. Verify host capabilities and native shortcuts/downloads around
 releases.
+
+### Portable controls
+
+Use `@justfiles/app/view` for a region that can be described as data. Keep its function
+headless. Return a tree of stacks, text, buttons and fields. Rows, toolbars and cards are
+functions that combine those controls. Compose styles by spreading typed props. For example,
+this editor accepts Return to submit and Shift-Return for a new line.
+
+```ts
+import { button, field, stack, type ViewNode } from '@justfiles/app/view'
+
+type Edit = { type: 'draft'; value: string } | { type: 'submit' }
+
+export function editor(draft: string): ViewNode<Edit> {
+	const submit = { type: 'submit' } as const
+	const spacing = { gap: 'medium' } as const
+	return stack(
+		{ ...spacing, axis: 'row' },
+		field({
+			key: 'draft', label: 'New note', multiline: true, grow: true,
+			change: { type: 'draft', value: draft }, submit
+		}),
+		button({ kind: 'primary', disabled: !draft.trim(), press: submit }, 'Save')
+	)
+}
+```
+
+Render this region inside the React shell with `<View node={editor(draft)} send={send} />`
+from `@justfiles/app/react`. An edit replaces the change message's `value` with the current
+text. Update the local draft synchronously so the caret stays in place. Reject empty submissions
+in the transition too, since Return can send the same message as the button. An app action can
+travel as an `Action<typeof app>` descriptor with `type` and `params`. The receiving handler
+decides when to call the typed client. Keep messages JSON-safe and functions outside the tree.
+
+Use stable keys for repeated data. A row wraps when space runs out. The shell can place
+regions side by side or show one at a time based on available width. Keep the local state
+owner above that choice so a resize cannot reset drafts. The shell owns focus, scrolling,
+clipboard access and specialized surfaces such as a document viewer. The tree travels inside
+the normal GUI bundle and needs no new host entry.
 
 ## Capabilities
 

@@ -101,3 +101,63 @@ v.nonexistentFn()`
 	const found = await errors(project({ 'src/app.ts': bad }, { app: 'src/app.ts' }))
 	expect(found.length).toBeGreaterThan(0)
 })
+
+const VIEW_APP = `import { defineApp } from '@justfiles/app'
+import * as v from 'valibot'
+export const app = defineApp({
+	init: { current: null as string | null },
+	update: (t) => ({
+		open: t.on(v.object({ slug: v.string() }), (state, { slug }) => ({ ...state, current: slug }))
+	}),
+	procedures: (p) => ({
+		save: p.procedure({ schema: v.object({ input: v.string() }), run: async () => 1 })
+	})
+})`
+
+const VIEW = `import { type Action, button, field, stack, text, type ViewNode } from '@justfiles/app/view'
+import type { app } from './app'
+interface Submit { type: 'submit' }
+type Message =
+	| { type: 'draft'; value: string }
+	| Submit
+	| { type: 'app'; action: Action<typeof app> }
+const call = (action: Action<typeof app>): Message => ({ type: 'app', action })
+const row = (slug: string): ViewNode<Message> =>
+	button({ key: slug, press: call({ type: 'open', params: { slug } }) }, slug)
+export const view = (draft: string, slugs: string[]): ViewNode<Message> =>
+	stack(
+		{ gap: 'small' },
+		stack(
+			{ axis: 'row' },
+			field({ label: 'Add', change: { type: 'draft', value: draft }, submit: { type: 'submit' } }),
+			button({ press: call({ type: 'save', params: { input: draft } }), disabled: !draft }, 'Save')
+		),
+		slugs.length === 0 && text('Nothing saved'),
+		...slugs.map(row)
+	)
+// @ts-expect-error Not an action of the app.
+call({ type: 'remove', params: { slug: 'a' } })
+// @ts-expect-error The params belong to the action.
+call({ type: 'open', params: { input: 'a' } })
+// @ts-expect-error Not a message of this view.
+export const unknown: ViewNode<Message> = stack({}, button({ press: { type: 'typo' } }, 'x'))
+// @ts-expect-error An edit needs a place for its text.
+field({ label: 'Add', change: { type: 'submit' } })
+// @ts-expect-error An edit can carry any text.
+export const narrow: ViewNode<{ type: 'draft'; value: '' }> = field({ label: 'Add', change: { type: 'draft', value: '' } })
+// @ts-expect-error A message is data, not a callback.
+button({ press: () => {} }, 'Go')
+// @ts-expect-error A message is data, not a callback.
+field({ label: 'Add', change: { type: 'draft', value: '' }, submit: () => {} })
+// @ts-expect-error Spacing is a token.
+stack({ gap: 12 })`
+
+test('a portable view accepts its own messages and public actions, and nothing else', async () => {
+	const found = await errors(
+		project(
+			{ 'src/app.ts': VIEW_APP, 'src/gui.ts': VIEW },
+			{ app: 'src/app.ts', gui: 'src/gui.ts' }
+		)
+	)
+	expect(found.map((d) => `${d.code} ${d.message}`)).toEqual([])
+})
