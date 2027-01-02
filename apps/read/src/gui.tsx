@@ -1,38 +1,35 @@
-import { defineReactGUI, type GUIProps } from '@justfiles/app/react'
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import type { Client } from '@justfiles/app'
+import { defineGUI } from '@justfiles/app/browser'
+import { View } from '@justfiles/app/react'
+import type { Surface } from '@justfiles/app/view'
+import { type MouseEvent, memo, useEffect, useState, useSyncExternalStore } from 'react'
+import { createRoot } from 'react-dom/client'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { app, Item, ReadDocument, ReadState } from './app.ts'
+import type { Item, ReadApp } from './app.ts'
 import './gui.css'
-
-const initial: ReadState = {
-	items: [],
-	current: null,
-	showRead: false,
-	selection: null,
-	pending: [],
-	failed: [],
-	revision: 0
-}
+import { type Page, screen } from './view.ts'
+import { currentItem, errorText, openWindow, type ReadMessage } from './window.ts'
 
 const PASTE_TEXT_MIN = 200
 
-function Read({ state, client }: GUIProps<typeof app>) {
-	const model = state ?? initial
-	const [input, setInput] = useState('')
-	const [saving, setSaving] = useState(false)
-	const [document, setDocument] = useState<ReadDocument | null>(null)
-	const [loadError, setLoadError] = useState('')
-	const [showList, setShowList] = useState(false)
-	const [removing, setRemoving] = useState<Item | null>(null)
-	const inputRef = useRef<HTMLTextAreaElement>(null)
-	const readerRef = useRef<HTMLElement>(null)
-	const cancelRef = useRef<HTMLButtonElement>(null)
-	const current = model.items.find((item) => item.slug === model.current) ?? null
-	const unread = model.items.filter((item) => !item.read)
-	const read = model.items.length - unread.length
-	const listed = model.showRead ? model.items : unread
-	const hidden = current?.read && !model.showRead
+type Send = (message: ReadMessage) => void
+
+function Read({
+	local,
+	client,
+	focus
+}: {
+	local: ReturnType<typeof openWindow>
+	client: Client<ReadApp>
+	focus: (name: string) => void
+}) {
+	const state = useSyncExternalStore(local.subscribe, () => local.state)
+	const { send } = local
+	const { model } = state
+	const current = currentItem(state)
+	const loaded = useDocument(client, current)
+	const removing = state.removal.about
 
 	// A watch event changes revision and requires another scan.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: revision is the scan trigger
@@ -40,40 +37,12 @@ function Read({ state, client }: GUIProps<typeof app>) {
 		void client.refresh({})
 	}, [client, model.revision])
 
+	// The dialog covers the button that opened it, and gives the focus back to it.
 	useEffect(() => {
-		if (removing) cancelRef.current?.focus()
-	}, [removing])
-
-	useEffect(() => {
-		let live = true
-		setDocument(null)
-		setLoadError('')
-		if (!current) return () => undefined
-		void client
-			.load({ slug: current.slug })
-			.then((next) => {
-				if (live) setDocument(next)
-			})
-			.catch((error: unknown) => {
-				if (live) setLoadError(error instanceof Error ? error.message : String(error))
-			})
-		return () => {
-			live = false
-		}
-	}, [client, current])
-
-	const pdfUrl = useMemo(() => {
-		if (document?.kind !== 'pdf') return null
-		const bytes = new Uint8Array(document.bytes)
-		return URL.createObjectURL(new Blob([bytes.buffer], { type: 'application/pdf' }))
-	}, [document])
-
-	useEffect(
-		() => () => {
-			if (pdfUrl) URL.revokeObjectURL(pdfUrl)
-		},
-		[pdfUrl]
-	)
+		if (!removing) return
+		focus('cancel')
+		return () => focus('delete')
+	}, [removing, focus])
 
 	useEffect(() => {
 		const paste = (event: ClipboardEvent) => {
@@ -85,316 +54,127 @@ function Read({ state, client }: GUIProps<typeof app>) {
 				)
 				if (!pdf) return
 				event.preventDefault()
-				setSaving(true)
-				void pdf
-					.arrayBuffer()
-					.then((bytes) => client.savePdf({ name: pdf.name, data: base64(new Uint8Array(bytes)) }))
-					.finally(() => setSaving(false))
+				void pdf.arrayBuffer().then(
+					(bytes) => {
+						const params = { name: pdf.name, data: base64(new Uint8Array(bytes)) }
+						send({ type: 'paste', action: { type: 'savePdf', params } })
+					},
+					(error) => send({ type: 'failed', error: errorText(error) })
+				)
 				return
 			}
 
 			const text = data.getData('text/plain').trim()
 			if (!isUrl(text) && text.length < PASTE_TEXT_MIN) return
 			event.preventDefault()
-			setSaving(true)
-			void client.save({ input: text }).finally(() => setSaving(false))
+			send({ type: 'paste', action: { type: 'save', params: { input: text } } })
 		}
 		window.addEventListener('paste', paste)
 		return () => window.removeEventListener('paste', paste)
-	}, [client])
+	}, [send])
 
-	const save = async () => {
-		const value = input.trim()
-		if (!value || saving) return
-		setSaving(true)
-		setInput('')
-		try {
-			await client.save({ input: value })
-		} finally {
-			setSaving(false)
-		}
-	}
-
-	const selectText = () => {
-		if (!current || !readerRef.current) return
+	const selectText = (event: MouseEvent<HTMLElement>) => {
+		const reader = (event.target as Element).closest('[data-name="reader"]')
+		if (!current || !reader) return
 		const selection = window.getSelection()
 		const node = selection?.anchorNode
-		const text = node && readerRef.current.contains(node) ? (selection?.toString() ?? '') : ''
+		const text = node && reader.contains(node) ? (selection?.toString() ?? '') : ''
 		if (text.trim() !== (model.selection?.text ?? ''))
 			void client.select({ slug: current.slug, text })
 	}
 
-	const pasteInstead = () => {
-		setInput('')
-		inputRef.current?.focus()
+	const surface = ({ name }: Surface) => {
+		if (!current || !loaded) return null
+		const { title, source } = current
+		if (name === 'pdf') return <iframe className="pdf" src={loaded.content} title={title} />
+		if (name === 'markdown')
+			return <Prose markdown={loaded.content} title={title} source={source} send={send} />
 	}
-	const open = (event: MouseEvent<HTMLAnchorElement>, url: string) => {
+
+	return (
+		<main onMouseUp={selectText}>
+			<View
+				node={screen(state, loaded?.page ?? 'loading', Date.now())}
+				send={send}
+				surface={surface}
+			/>
+		</main>
+	)
+}
+
+// `content` is the Markdown itself, or the object URL of a PDF.
+type Loaded = { item: Item; page: Page; content: string }
+
+// The document of `item` once it is here, never that of the item before.
+function useDocument(client: Client<ReadApp>, item: Item | null): Loaded | null {
+	const [loaded, setLoaded] = useState<Loaded | null>(null)
+	useEffect(() => {
+		if (!item) return
+		let live = true
+		let url = ''
+		void client
+			.load({ slug: item.slug })
+			.then((next) => {
+				if (!live) return
+				if (next.kind === 'pdf')
+					url = URL.createObjectURL(
+						new Blob([new Uint8Array(next.bytes)], { type: 'application/pdf' })
+					)
+				setLoaded({ item, page: next.kind, content: next.kind === 'pdf' ? url : next.text })
+			})
+			.catch((error: unknown) => {
+				if (live) setLoaded({ item, page: { error: errorText(error) }, content: '' })
+			})
+		return () => {
+			live = false
+			setLoaded(null)
+			if (url) URL.revokeObjectURL(url)
+		}
+	}, [client, item])
+	return loaded?.item === item ? loaded : null
+}
+
+// Drawn again only for another document, so typing a draft keeps its links and selection.
+const Prose = memo(function Prose({
+	markdown,
+	title,
+	source,
+	send
+}: {
+	markdown: string
+	title: string
+	source: string | null
+	send: Send
+}) {
+	const open = (event: MouseEvent, url: string) => {
 		if (window.parent === window) return
 		event.preventDefault()
-		void client.openUrl({ url })
+		send({ type: 'call', action: { type: 'openUrl', params: { url } } })
 	}
-	const remove = async () => {
-		if (!removing) return
-		const item = removing
-		setRemoving(null)
-		await client.remove({ slug: item.slug })
-	}
-
 	return (
-		<>
-			<main
-				className={`read-app ${current ? 'has-current' : ''} ${!current || showList ? 'show-list' : ''}`}
+		<div className="prose">
+			<ReactMarkdown
+				remarkPlugins={[remarkGfm]}
+				skipHtml
+				components={{
+					img: () => null,
+					a: ({ children, href }) => {
+						const url = linkUrl(href, source)
+						return url ? (
+							<a href={url} target="_blank" rel="noreferrer" onClick={(event) => open(event, url)}>
+								{children}
+							</a>
+						) : (
+							children
+						)
+					}
+				}}
 			>
-				<aside className="list-pane">
-					<header className="list-head">
-						<div className="list-title">
-							<strong>Read</strong>
-							<span>{unread.length} unread</span>
-							{read > 0 && (
-								<button
-									type="button"
-									className="read-toggle"
-									aria-pressed={model.showRead}
-									onClick={() => void client.setShowRead({ showRead: !model.showRead })}
-								>
-									{read} read
-								</button>
-							)}
-						</div>
-						<div className="add-row">
-							<textarea
-								ref={inputRef}
-								value={input}
-								rows={1}
-								placeholder="URL, or paste markdown"
-								onChange={(event) => setInput(event.target.value)}
-								onKeyDown={(event) => {
-									if (event.key === 'Enter' && !event.shiftKey) {
-										event.preventDefault()
-										void save()
-									}
-								}}
-							/>
-							<button
-								type="button"
-								data-primary
-								disabled={!input.trim() || saving}
-								onClick={() => void save()}
-							>
-								{saving ? 'Saving' : 'Save'}
-							</button>
-						</div>
-					</header>
-
-					<div className="item-list">
-						{model.pending.map((entry) => (
-							<div className="transient" key={entry.startedAt}>
-								<span className="dot pulse" />
-								<div>
-									<strong>{host(entry.url)}</strong>
-									<span className="status fetching">fetching</span>
-								</div>
-							</div>
-						))}
-						{model.failed.map((entry) => (
-							<div className="transient failed" key={entry.url}>
-								<span className="dot" />
-								<div>
-									<strong>{host(entry.url)}</strong>
-									<p title={entry.error}>{entry.error}</p>
-									<div className="fail-actions">
-										<button type="button" onClick={() => void client.save({ input: entry.url })}>
-											Retry
-										</button>
-										<button type="button" onClick={pasteInstead}>
-											Paste instead
-										</button>
-										<a href={entry.url} onClick={(event) => open(event, entry.url)}>
-											Original
-										</a>
-										<button
-											type="button"
-											onClick={() => void client.dismissFailed({ url: entry.url })}
-										>
-											Dismiss
-										</button>
-									</div>
-								</div>
-							</div>
-						))}
-						{listed.map((item) => (
-							<ItemRow
-								key={item.slug}
-								item={item}
-								active={item.slug === current?.slug}
-								onOpen={() => {
-									setShowList(false)
-									void client.open({ slug: item.slug })
-								}}
-							/>
-						))}
-						{!listed.length && !model.pending.length && !model.failed.length && (
-							<div className="list-empty">
-								<strong>{model.showRead ? 'Nothing saved yet' : 'All caught up'}</strong>
-								<span>Save a URL, paste Markdown, or add a document in Files.</span>
-							</div>
-						)}
-					</div>
-				</aside>
-
-				<section className="doc-pane">
-					{current ? (
-						<>
-							<header className="doc-bar">
-								<button type="button" className="back-button" onClick={() => setShowList(true)}>
-									‹ Read
-								</button>
-								{current.source ? <span className="source">{host(current.source)}</span> : <span />}
-								{hidden && <span className="hidden-note">hidden from list</span>}
-								<div className="doc-actions">
-									{current.source ? (
-										<a
-											className="ds-button"
-											href={current.source}
-											target="_blank"
-											rel="noreferrer"
-											onClick={(event) => current.source && open(event, current.source)}
-										>
-											Open original ↗
-										</a>
-									) : (
-										<button type="button" disabled>
-											Open original ↗
-										</button>
-									)}
-									<button
-										type="button"
-										data-primary
-										onClick={() => void client.setRead({ slug: current.slug, read: !current.read })}
-									>
-										{current.read ? 'Mark unread' : 'Mark read'}
-									</button>
-									<button type="button" data-danger onClick={() => setRemoving(current)}>
-										Delete
-									</button>
-								</div>
-							</header>
-							{loadError ? (
-								<Empty title="Could not open this item" detail={loadError} />
-							) : document?.kind === 'pdf' && pdfUrl ? (
-								<iframe className="pdf" src={pdfUrl} title={current.title} />
-							) : document?.kind === 'markdown' ? (
-								<article ref={readerRef} className="reader" onMouseUp={selectText}>
-									<div className="reader-inner">
-										<header className="reader-head">
-											<p className="kicker">{meta(current)}</p>
-											<h1>{current.title}</h1>
-										</header>
-										<div className="prose">
-											<ReactMarkdown
-												remarkPlugins={[remarkGfm]}
-												skipHtml
-												components={{
-													img: () => null,
-													a: ({ children, href }) => {
-														const url = linkUrl(href, current.source)
-														return url ? (
-															<a
-																href={url}
-																target="_blank"
-																rel="noreferrer"
-																onClick={(event) => open(event, url)}
-															>
-																{children}
-															</a>
-														) : (
-															children
-														)
-													}
-												}}
-											>
-												{bodyMarkdown(document.text, current.title)}
-											</ReactMarkdown>
-										</div>
-									</div>
-								</article>
-							) : (
-								<Empty title="Opening document" detail="Reading from the shared folder…" />
-							)}
-						</>
-					) : (
-						<Empty
-							title="A quiet reading list"
-							detail="Choose an item, or save something worth keeping."
-						/>
-					)}
-				</section>
-			</main>
-			{removing && (
-				<div className="confirm-layer">
-					<section
-						className="confirm"
-						role="alertdialog"
-						aria-modal="true"
-						aria-labelledby="delete-title"
-						onKeyDown={(event) => {
-							if (event.key === 'Escape') setRemoving(null)
-						}}
-					>
-						<h2 id="delete-title">Delete "{removing.title}"?</h2>
-						<p>This removes the item and its saved document. This can't be undone.</p>
-						<div className="confirm-actions">
-							<button ref={cancelRef} type="button" onClick={() => setRemoving(null)}>
-								Cancel
-							</button>
-							<button type="button" data-danger onClick={() => void remove()}>
-								Delete
-							</button>
-						</div>
-					</section>
-				</div>
-			)}
-		</>
-	)
-}
-
-function ItemRow({ item, active, onOpen }: { item: Item; active: boolean; onOpen: () => void }) {
-	return (
-		<button
-			type="button"
-			className={`item ${item.read ? 'read' : ''}`}
-			aria-current={active}
-			onClick={onOpen}
-		>
-			<span className="dot" />
-			<span className="item-copy">
-				<strong>{item.title}</strong>
-				<span>
-					{age(item.savedAt)}
-					{item.words > 0 && ` · ${item.words.toLocaleString()} words`}
-					{item.doc.toLowerCase().endsWith('.pdf') && <em>pdf</em>}
-				</span>
-			</span>
-		</button>
-	)
-}
-
-function Empty({ title, detail }: { title: string; detail: string }) {
-	return (
-		<div className="empty">
-			<strong>{title}</strong>
-			<span>{detail}</span>
+				{bodyMarkdown(markdown, title)}
+			</ReactMarkdown>
 		</div>
 	)
-}
-
-function host(url: string): string {
-	try {
-		return new URL(url).hostname.replace(/^www\./, '')
-	} catch {
-		return url
-	}
-}
+})
 
 function isUrl(value: string): boolean {
 	try {
@@ -422,20 +202,6 @@ function base64(bytes: Uint8Array): string {
 	return btoa(binary)
 }
 
-function age(time: number): string {
-	const days = Math.floor((Date.now() - time) / 86_400_000)
-	if (days <= 0) return 'today'
-	if (days === 1) return 'yesterday'
-	if (days < 7) return `${days}d ago`
-	return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(time)
-}
-
-function meta(item: Item): string {
-	const parts = [item.source ? host(item.source) : 'pasted', age(item.savedAt)]
-	if (item.words) parts.push(`${item.words.toLocaleString()} words`)
-	return parts.join(' · ')
-}
-
 function bodyMarkdown(markdown: string, title: string): string {
 	const heading = markdown.match(/^#\s+(.+)\n+/)
 	if (!heading?.[1]) return markdown
@@ -443,4 +209,21 @@ function bodyMarkdown(markdown: string, title: string): string {
 	return plain === title ? markdown.slice(heading[0].length) : markdown
 }
 
-export const gui = defineReactGUI<typeof app>(Read)
+export const gui = defineGUI<ReadApp>({
+	mount(element, state, { client }) {
+		// A view's controls have no refs, and another window may share the document.
+		const focus = (name: string) =>
+			element.querySelector<HTMLElement>(`[data-name="${name}"]`)?.focus()
+		const local = openWindow(client, () => focus('draft'))
+		local.send({ type: 'state', state })
+		const root = createRoot(element)
+		root.render(<Read local={local} client={client} focus={focus} />)
+		return {
+			update: (next) => local.send({ type: 'state', state: next }),
+			unmount() {
+				local.dispose()
+				root.unmount()
+			}
+		}
+	}
+})

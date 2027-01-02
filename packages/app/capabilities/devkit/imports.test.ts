@@ -135,7 +135,10 @@ describe('Devkit import resolver', () => {
 			{ cache: memoryCache(), fetch: fakeFetch(graph()) }
 		)
 		const input = project(
-			"import { defineReactGUI } from '@justfiles/app/react'; export const gui = defineReactGUI(() => null)"
+			`import { defineReactGUI, View } from '@justfiles/app/react'
+import { text } from '@justfiles/app/view'
+import { createElement } from 'react'
+export const gui = defineReactGUI(() => createElement(View, { node: text('portable view'), send() {} }))`
 		)
 		input.files = { 'gui.ts': input.files['app.ts']! }
 		input.entries = { gui: 'gui.ts' }
@@ -146,6 +149,7 @@ describe('Devkit import resolver', () => {
 		const output = result.outputs[0]?.text ?? ''
 		expect(output).toContain('react create element marker')
 		expect(output).toContain('react dom client marker')
+		expect(output).toContain('portable view')
 		expect(output).not.toMatch(/from\s*["'](?:@justfiles\/app|react)/)
 	}, 60_000)
 
@@ -428,6 +432,8 @@ function graph(): Record<string, Fixture> {
 		[reactCode]: {
 			text: `import { dependency } from "/dependency@1.0.0/es2022/dependency.mjs";
 export const createElement = (type, props) => ({ type, props, marker: 'react create element marker' });
+export const useInsertionEffect = () => {};
+export const useState = (value) => [value, () => {}];
 export default dependency`
 		},
 		[reactJsxCode]: {

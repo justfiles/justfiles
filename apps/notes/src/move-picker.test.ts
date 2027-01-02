@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { folderPathInput } from './move-picker.tsx'
+import { folderPathInput } from './move-picker.ts'
 
 describe('folderPathInput', () => {
 	test.each([

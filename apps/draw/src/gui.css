@@ -1,65 +1,49 @@
 /* Layout only — colours read platform tokens (@justfiles/design), so Draw reads
    as native chrome and gets dark mode for free. Excalidraw provides its own
    canvas UI; this file only styles the thin file-management bar on top. */
-.draw {
-	display: flex;
-	flex-direction: column;
+[data-name="draw"],
+[data-name="browsing"],
+[data-name="presenting"] {
 	height: 100%;
 	width: 100%;
 	background: var(--window-bg);
 	color: var(--text);
 }
 
-.draw-bar {
+[data-name="bar"] {
 	flex: none;
-	display: flex;
-	align-items: center;
-	gap: 8px;
+	flex-wrap: nowrap;
 	padding: 6px 10px;
 	background: var(--surface);
 	border-bottom: 1px solid var(--rule);
 }
-.draw-name {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+[data-name="title"] {
 	font-size: 13px;
 	font-weight: 600;
 }
-.draw-name[data-draft="true"] {
+/* The unsaved draft. */
+[data-name="title"][data-tone="muted"] {
 	font-weight: 400;
+	color: inherit;
 	opacity: 0.6;
 }
-.draw-spacer {
-	flex: 1;
-}
-.draw-bar input {
-	flex: 1;
-	min-width: 0;
-	box-sizing: border-box;
-}
-.draw-error {
+[data-name="error"] {
 	flex: none;
 	max-width: 40%;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 	font-size: 12px;
-	color: var(--danger);
 }
 
-/* The canvas host. Excalidraw fills it. */
-.draw-body {
+[data-name="body"] {
 	position: relative;
-	flex: 1;
 	min-height: 0;
-	display: flex;
 }
-.draw-canvas {
-	flex: 1;
+[data-name="canvas"] {
 	min-height: 0;
+}
+/* The canvas host. Excalidraw fills it. */
+.draw-canvas {
 	position: relative;
+	height: 100%;
 }
 
 /* Isolate Excalidraw's controls from the platform sheet.
@@ -81,24 +65,21 @@
 	all: revert;
 }
 
-/* Presentation mode. The app chrome and Excalidraw's own UI (desktop
-   `.layer-ui__wrapper`, mobile `.App-top-bar` / `.App-bottom-bar`) are hidden so
-   only the canvases and our slide bar remain. */
-.draw[data-presenting="true"] .draw-bar,
-.draw[data-presenting="true"] .layer-ui__wrapper,
-.draw[data-presenting="true"] .App-top-bar,
-.draw[data-presenting="true"] .App-bottom-bar {
+/* Presentation mode. Excalidraw's own UI (desktop `.layer-ui__wrapper`, mobile
+   `.App-top-bar` / `.App-bottom-bar`) is hidden so only the canvases and our
+   slide bar remain. */
+[data-name="presenting"] .layer-ui__wrapper,
+[data-name="presenting"] .App-top-bar,
+[data-name="presenting"] .App-bottom-bar {
 	display: none;
 }
-.draw-present-bar {
+[data-name="slides"] {
 	position: absolute;
 	z-index: 5;
 	bottom: 12px;
 	left: 50%;
 	transform: translateX(-50%);
-	display: flex;
-	align-items: center;
-	gap: 8px;
+	flex-wrap: nowrap;
 	padding: 6px 10px;
 	border: 1px solid var(--rule);
 	border-radius: 999px;
@@ -106,18 +87,23 @@
 	opacity: 0.35;
 	transition: opacity 150ms ease;
 }
-.draw-present-bar:hover {
+[data-name="slides"]:hover {
 	opacity: 1;
 }
-.draw-present-count {
+[data-name="count"] {
 	font-size: 12px;
 	font-variant-numeric: tabular-nums;
 }
 
-/* Gallery view — replaces the canvas; a simple responsive tile grid. */
-.draw-gallery {
-	flex: 1;
-	min-height: 0;
+/* Gallery view — a simple responsive tile grid over the canvas, which keeps its
+   scene and its size. Isolating it holds Excalidraw's own layers below the tiles;
+   visibility cannot hide it, since its buttons set their own. */
+[data-name="browsing"] [data-name="canvas"] {
+	isolation: isolate;
+}
+[data-name="tiles"] {
+	position: absolute;
+	inset: 0;
 	overflow-y: auto;
 	padding: 16px;
 	display: grid;
@@ -126,12 +112,12 @@
 	align-content: start;
 	background: var(--window-bg);
 }
-.draw-gallery-empty {
+[data-name="empty"] {
 	padding: 24px;
 	opacity: 0.5;
 	font-size: 13px;
 }
-.draw-tile {
+[data-name="tile"] {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -139,10 +125,11 @@
 	border: 1px solid var(--rule);
 	border-radius: 8px;
 	background: var(--surface);
-	color: inherit;
+	font: revert;
+	text-align: center;
 	cursor: pointer;
 }
-.draw-tile:hover {
+[data-name="tile"]:hover {
 	border-color: var(--text);
 }
 .draw-thumb {
@@ -159,10 +146,6 @@
 	max-width: 100%;
 	max-height: 100%;
 }
-.draw-tile-name {
+[data-name="tile-title"] {
 	font-size: 12px;
-	text-align: center;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }

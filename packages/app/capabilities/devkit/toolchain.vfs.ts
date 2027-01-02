@@ -7,6 +7,7 @@
 // per-bundler glue stays tens of lines each.
 
 import { init, parse } from 'es-module-lexer'
+import { sdkRuntimeSpecs } from '../../runtime-specs.ts'
 import type { CompileResult, Diagnostic, OutputFile, ProjectInput, Range } from './toolchain.ts'
 
 // Devkit bundles every bare specifier it supports into the emitted entry from the
@@ -83,6 +84,8 @@ export function resolveRelative(
 // Both compile paths use this after checking the SDK runtime and declared import map.
 // Keep their error clearer than each bundler's generic resolution failure.
 export function unsupportedImport(spec: string): string {
+	if (sdkRuntimeSpecs.includes(spec))
+		return `The SDK bundled with Code lacks "${spec}". Update Code to use this module.`
 	return `External npm package "${spec}" is not supported in app-code. Use packages/create-app for a full package project.`
 }
 

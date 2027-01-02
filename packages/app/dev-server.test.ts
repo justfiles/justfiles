@@ -83,11 +83,11 @@ async function start(root: string, deny?: string[], backend?: AiBackend) {
 		async state() {
 			return fetch(`${base}/_state`).then((response) => response.json())
 		},
-		async dispatch(type: string, params: Record<string, unknown> = {}) {
+		async dispatch(type: string, params: Record<string, unknown> = {}, extra = {}) {
 			const response = await fetch(`${base}/_dispatch`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ type, params })
+				body: JSON.stringify({ type, params, ...extra })
 			})
 			if (!response.ok) throw new Error(await response.text())
 			return response.json()
@@ -117,6 +117,21 @@ test('dev files and reducer state survive restarting the server', async () => {
 	await expect
 		.poll(() => reopened.dispatch('read', { path: '/note.md' }), { timeout: 10_000 })
 		.toBe('Edited while running')
+}, 30_000)
+
+test('a page cannot claim to be the agent', async () => {
+	const root = await project()
+	const entry = join(root, 'src/app.ts')
+	const source = await readFile(entry, 'utf8')
+	await writeFile(
+		entry,
+		source.replace("read: { kind: 'procedure' }", "read: { kind: 'procedure', audience: 'agent' }")
+	)
+	const server = await start(root)
+	await expect(server.dispatch('read', { path: '/note.md' }, { actor: 'agent' })).rejects.toThrow(
+		'unknown action: read'
+	)
+	expect(await server.dispatch('increment')).toEqual({ count: 1 })
 }, 30_000)
 
 test('projects with the same app id have separate storage', async () => {

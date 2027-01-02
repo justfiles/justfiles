@@ -5,6 +5,23 @@ A freeform sketchpad backed by [Excalidraw](https://excalidraw.com), built as a 
 Frames double as slides: `orderFrames` sorts them by reading order rather than z-order, so a
 board can be presented without rearranging it.
 
+## Source
+
+- `src/app.ts` owns which drawing is open and the last save error, shared with Ghost.
+- `src/window.ts` keeps the name being typed, the gallery and the current slide private to one
+  window.
+- `src/view.ts` describes the bar, name prompt, gallery and slide bar as one tree of data. It and
+  the window module run without React or the DOM, and neither holds a scene.
+- `src/gui.tsx` owns the Excalidraw canvas, loading, autosave and thumbnails, and asks through the
+  host's dialogs.
+- `src/present.tsx` holds the canvas on the current slide. Its keys send the slide bar's messages.
+- `src/gui.css` finds each part of the tree by its `data-name`.
+
+The canvas stays mounted under the gallery, because Excalidraw drops its scene when it unmounts.
+`@justfiles/drawing` holds the steps of New and of saving under a name, shared by Draw and Icon.
+New asks before it replaces a draft that holds something, and ignores a yes that arrives after the
+draft or the open drawing has changed.
+
 ## Develop
 
 ```sh

@@ -8,6 +8,28 @@ Item folders keep readable title-based names. A hidden `/.index` tree maps SHA-2
 those folders, so repeated URLs, pasted text, and PDFs can be found without scanning the library.
 `refresh` adds missing index entries for folders saved by older versions.
 
+## Structure
+
+- `src/app.ts` owns the list, open item, read filter and selected text shared with Ghost.
+- `src/window.ts` keeps drafts, narrow-window navigation, confirmations and errors private to one
+  window. Closing the window discards this state.
+- `src/view.ts` describes both panes, links, failure notices and the deletion prompt as one
+  tree of data. Both the view and window modules run without React or the DOM.
+- `src/gui.tsx` renders Markdown or a PDF in a document surface. It also handles document
+  loading, links inside an article, text selection, the clipboard and focus.
+- `src/gui.css` finds each part of the tree by its `data-name`.
+
+A failed save returns the draft to an empty field. If you've already started another draft, the
+failed one gets a separate Retry button. A deletion prompt closes when someone else deletes or
+replaces the item.
+
+## PDF preview in the app frame
+
+The shared app frame blocks nested frames with `frame-src 'none'`. In Chromium this also
+blocks the embedded PDF viewer, even when Read has loaded the saved bytes successfully.
+Saving and loading a PDF and displaying it in the sandbox are separate checks. A future
+viewer needs to work within the host policy.
+
 ## Develop
 
 ```sh

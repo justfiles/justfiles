@@ -1,11 +1,12 @@
-/* The app's own layout, scoped under `.cw` and injected on import. Colours come
-   from the platform tokens (`--window-bg`, `--rule`, `--focus`, `--danger`); the
-   platform sheet (`@justfiles/design/mac`) already styles the bare `<input>` and
-   `<button>`, so only the grid — which has no analogue in the design system —
-   carries its own chrome. */
+/* The app's own layout, scoped under `.cw` and injected on import. It finds the nodes of
+   `view.ts` by their names and by the state they carry. Colours come from the platform
+   tokens (`--window-bg`, `--rule`, `--focus`, `--danger`); the platform sheet
+   (`@justfiles/design/mac`) already styles the theme field and the ordinary buttons, so
+   only the grid — which has no analogue in the design system — carries its own chrome. */
 .cw {
-	display: flex;
-	flex-direction: column;
+	height: 100%;
+}
+.cw [data-name="crossword"] {
 	height: 100%;
 	width: 100%;
 	overflow: auto;
@@ -14,7 +15,8 @@
 }
 
 /* Setup and standby views: one centred column. */
-.cw-panel {
+.cw [data-name="setup"],
+.cw [data-name="waiting"] {
 	display: grid;
 	align-content: start;
 	gap: 12px;
@@ -23,43 +25,38 @@
 	width: 100%;
 	max-width: 32rem;
 }
-.cw-panel-wide {
+.cw [data-name="waiting"] {
 	max-width: 46rem;
 }
-.cw-title {
-	margin: 0;
+.cw [data-name="title"] {
 	font-size: 1.4em;
 	font-weight: 600;
 	letter-spacing: 0.02em;
 	text-transform: uppercase;
 }
-.cw-subtitle {
-	margin: 0;
+.cw [data-name="subtitle"] {
 	opacity: 0.7;
 }
 
 /* A waiting-on-the-agent placeholder, and its failed twin. Dashed, so it reads as
    provisional rather than as content. */
-.cw-standby,
-.cw-error {
-	margin: 0;
+.cw [data-name="standby"],
+.cw [data-name="error"] {
 	padding: 16px 24px;
 	border: 2px dashed var(--rule);
 	border-radius: 5px;
 	letter-spacing: 0.02em;
 	opacity: 0.7;
 }
-.cw-error {
+.cw [data-name="error"] {
 	border-color: var(--danger);
-	color: var(--danger);
 	opacity: 1;
 }
-.cw-error-inset {
-	padding: 16px;
+.cw [data-name="game"] + [data-name="error"] {
+	margin: 16px;
 }
 
-.cw-briefing {
-	margin: 0;
+.cw [data-name="briefing"] {
 	padding: 8px 12px;
 	overflow: auto;
 	background: var(--surface);
@@ -71,7 +68,7 @@
 }
 
 /* Playing: grid on the left, clues on the right, stacking under 720px. */
-.cw-game {
+.cw [data-name="game"] {
 	display: grid;
 	flex: 1;
 	min-height: 0;
@@ -81,17 +78,16 @@
 	grid-template-columns: 1fr;
 }
 @media (min-width: 720px) {
-	.cw-game {
+	.cw [data-name="game"] {
 		grid-template-columns: minmax(280px, 600px) minmax(240px, 1fr);
 	}
 }
 
-.cw-board {
+.cw [data-name="board"] {
 	display: grid;
 	gap: 12px;
 }
-.cw-board-title {
-	margin: 0;
+.cw [data-name="board"] h1 {
 	font-size: 1em;
 	font-weight: 600;
 	letter-spacing: 0.02em;
@@ -100,44 +96,51 @@
 
 /* The grid draws its rules with a background showing through 2px gaps — one
    border declaration instead of per-cell edges that would double up. */
-.cw-grid {
-	display: grid;
+.cw [data-name="grid"] {
 	width: 100%;
+	min-width: auto;
 	aspect-ratio: 1;
 	gap: 2px;
 	padding: 2px;
 	background: var(--rule);
 	border: 2px solid var(--rule);
 }
+.cw [data-name="row"] {
+	flex-wrap: nowrap;
+	gap: 2px;
+	min-height: 0;
+}
 
-.cw-cell {
+/* Letters and clues keep the browser's own button type, not the window's. */
+.cw [data-name="cell"],
+.cw [data-name="clue"] {
+	font: revert;
+}
+.cw [data-name="cell"] {
 	position: relative;
-	box-sizing: border-box;
 	margin: 0;
-	padding: 0;
 	appearance: none;
-	border: 0;
 	border-radius: 0;
 	background: var(--control-bg);
+	color: revert;
 	cursor: pointer;
 }
-.cw-cell-block {
+.cw [data-name="block"] {
 	background: var(--text);
-	cursor: default;
 }
 /* The rest of the word being typed: a wash of the selection blue, still clearly
    behind the cell that has the caret. */
-.cw-cell-in-slot {
+.cw [data-name="cell"][data-tone="accent"] {
 	background: color-mix(in srgb, var(--focus) 22%, var(--control-bg));
 }
-.cw-cell-selected {
+.cw [data-name="cell"][aria-current="true"] {
 	z-index: 1;
 	background: color-mix(in srgb, var(--focus) 45%, var(--control-bg));
 	outline: 2px solid var(--focus);
 	outline-offset: -2px;
 }
 
-.cw-cell-number {
+.cw [data-name="number"] {
 	position: absolute;
 	top: 1px;
 	left: 2px;
@@ -145,7 +148,7 @@
 	line-height: 1;
 	opacity: 0.7;
 }
-.cw-cell-letter {
+.cw [data-name="letter"] {
 	position: absolute;
 	inset: 0;
 	display: grid;
@@ -153,44 +156,35 @@
 	font-size: clamp(14px, 3.2vmin, 28px);
 	font-weight: 700;
 }
-.cw-cell-wrong {
-	color: var(--danger);
+.cw [data-name="letter"][data-tone="danger"] {
 	text-decoration: line-through;
 }
-.cw-cell-revealed {
+.cw [data-name="letter"][data-tone="accent"] {
 	color: var(--focus);
 }
 
-.cw-solved {
+.cw [data-name="solved"] {
 	padding: 16px 20px;
 	background: color-mix(in srgb, var(--focus) 18%, var(--window-bg));
 	border: 2px solid var(--focus);
 	border-radius: 5px;
 }
-.cw-solved h2 {
-	margin: 0;
+.cw [data-name="solved"] h2 {
 	font-size: 1em;
 	font-weight: 600;
 }
 
-.cw-tools {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
-}
-
-.cw-clues {
+.cw [data-name="clues"] {
 	display: grid;
-	min-width: 0;
 	gap: 20px;
 	overflow: auto;
 }
 @media (min-width: 720px) {
-	.cw-clues {
+	.cw [data-name="clues"] {
 		max-height: calc(100vh - 3rem);
 	}
 }
-.cw-clues h2 {
+.cw [data-name="clues"] h2 {
 	margin: 0 0 8px;
 	font-size: 0.8em;
 	font-weight: 700;
@@ -198,39 +192,32 @@
 	text-transform: uppercase;
 	opacity: 0.8;
 }
-.cw-clue-list {
-	display: grid;
+.cw [data-name="clue-list"] {
 	gap: 8px;
-	margin: 0;
-	padding: 0;
-	list-style: none;
 }
 /* A clue is a button for the keyboard and the hit target, but should read as a
-   line of text — so it opts out of the platform's control chrome. */
-.cw-clue {
+   line of text. */
+.cw [data-name="clue"] {
 	display: grid;
 	grid-template-columns: 2rem 1fr;
 	align-items: start;
 	gap: 8px;
 	width: 100%;
 	padding: 4px 6px;
-	border: 0;
 	border-radius: 4px;
-	background: transparent;
-	color: inherit;
 	text-align: left;
 	line-height: 1.35;
 	cursor: pointer;
 }
-.cw-clue:hover {
+.cw [data-name="clue"]:hover {
 	background: color-mix(in srgb, var(--text) 8%, transparent);
 }
-.cw-clue-active,
-.cw-clue-active:hover {
+.cw [data-name="clue"][aria-current="true"],
+.cw [data-name="clue"][aria-current="true"]:hover {
 	background: var(--focus);
 	color: var(--on-focus);
 }
-.cw-clue-number {
+.cw [data-name="clue-number"] {
 	text-align: right;
 	font-weight: 700;
 	opacity: 0.8;

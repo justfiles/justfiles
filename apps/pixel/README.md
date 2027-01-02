@@ -13,6 +13,17 @@ pnpm build    # emit dist/manifest.json, dist/app.js, dist/gui.js
 
 Bundle id: `justfiles.pixel`.
 
+## Code
+
+- `src/app.ts` owns the artwork, the active tool and the active colour, shared with the agent.
+- `src/window.ts` keeps the zoom and the grid lines private to one window. It also drops a confirmed
+  resize when the window has closed or the pixels have changed since it asked.
+- `src/view.ts` describes the whole screen as one tree of data. Both it and the window module run
+  without React or the DOM.
+- `src/gui.tsx` draws the canvas and handles pointer capture, stroke and shape previews,
+  and styling. It also keeps the undo timeline and asks the
+  host to confirm a resize.
+
 ## Agent text I/O
 
 The canvas is a palette-indexed char grid, so an agent reads and writes it as

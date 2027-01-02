@@ -18,11 +18,13 @@ export type Message<Type extends string = string, Params = unknown> = {
 
 // One edge of the machine: pure and synchronous. Returns the next state, or the
 // next state paired with an `Effect` for the layer above to carry out. The
-// machine treats `Effect` opaquely; callers pin it (e.g. to `Command`).
+// machine treats `Effect` opaquely; callers pin it (e.g. to `Command`). A returned
+// array is always read as the pair, so an array state must be returned as
+// `[state, undefined]` when there is no effect.
 export type Transition<State, Payload, Effect> = (
 	state: State,
 	payload: Payload
-) => State | [State, Effect]
+) => State | [State, Effect | undefined]
 
 // A stored edge: an optional input schema (validated before the transition runs)
 // and the transition itself. `S` carries the schema's type so a builder above can
@@ -64,7 +66,8 @@ export function buildMachine<State, Effect>(
 	return {
 		init,
 		async step(state, message) {
-			const edge = edges[message.type]
+			// Own names only: a message may be called `toString`.
+			const edge = Object.hasOwn(edges, message.type) ? edges[message.type] : undefined
 			if (!edge) throw new Error(`unknown action: ${message.type}`)
 			let payload: unknown = message.params
 			if (edge.schema) {

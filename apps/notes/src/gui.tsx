@@ -1,9 +1,19 @@
-import type { Client } from '@justfiles/app'
-import { defineGUI } from '@justfiles/app/browser'
+import { type Client, createLocal } from '@justfiles/app'
+import { defineReactGUI, View } from '@justfiles/app/react'
+import type { Surface } from '@justfiles/app/view'
 import type { AsyncFlateStreamHandler, UnzipDecoder, UnzipDecoderConstructor } from 'fflate'
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate'
-import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
+import {
+	type CSSProperties,
+	StrictMode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore
+} from 'react'
 import { type Entry, initialState, type NotesApp, type NotesState } from './app.ts'
 import type { Buffer, BufferIO, BufferState, Unsettled } from './buffer.ts'
 import { createBuffer } from './buffer.ts'
@@ -18,11 +28,9 @@ import {
 	screenEntry,
 	zipEntryName
 } from './import.ts'
-import { MoveNoteControl } from './move-picker.tsx'
 import {
 	cutKept,
 	displayPath,
-	draftSurvives,
 	failedWith,
 	illegalName,
 	isUnder,
@@ -39,6 +47,14 @@ import {
 	splitSelection
 } from './notes.ts'
 import { NotesTree } from './tree.tsx'
+import { found, hover, type Shown, screen } from './view.ts'
+import {
+	type Caret,
+	type Destination,
+	notesWindow,
+	ON_SCRATCH,
+	type WindowEffect
+} from './window.ts'
 import './style.css'
 
 const AUTOSAVE_MS = 800
@@ -276,18 +292,6 @@ async function planDrop(files: File[]): Promise<ImportPlan> {
 	return planImport(entries, 'Imported', screen)
 }
 
-function relativeTime(mtimeNs: number): string {
-	const ms = mtimeNs / 1e6
-	const diff = Date.now() - ms
-	if (!Number.isFinite(diff)) return ''
-	const mins = Math.round(diff / 60000)
-	if (mins < 1) return 'now'
-	if (mins < 60) return `${mins}m`
-	const hours = Math.round(mins / 60)
-	if (hours < 24) return `${hours}h`
-	return `${Math.round(hours / 24)}d`
-}
-
 interface NotesProps {
 	state: NotesState
 	actions: Client<NotesApp>
@@ -323,26 +327,21 @@ function Notes({ state, actions }: NotesProps) {
 	// being read. `failed` is the same surface with a reason and a way back (window focus).
 	const [scratchState, setScratchState] = useState<'loading' | 'ready' | 'failed'>('loading')
 
-	// The bar's search field doubles as the palette (DESIGN.md §5): focusing it
-	// drops the recency list down; typing filters; Enter opens-or-creates. The
-	// docked list pane is the same list, pinned — a GUI-local preference.
-	const [query, setQuery] = useState('')
-	const [searchFocused, setSearchFocused] = useState(false)
-	// The name field, while the user is editing it. `null` = not editing, so the field shows
-	// the truth (the buffer's own path) and an agent rename appears in it with no bookkeeping.
-	//
-	// On the SCRATCH it is also what OPENS the save prompt: the scratch has no name line to
-	// edit (§6), so a draft is the whole state of "the user is naming this" — `''` on the way
-	// in, `null` again on cancel. No second flag to keep level with it, and every path that
-	// already drops the draft (opening a note, creating one, going back to the scratch) closes
-	// the prompt for free.
-	const [titleDraft, setTitleDraft] = useState<string | null>(null)
-	const [titleError, setTitleError] = useState<string | null>(null)
-	const [dropOpen, setDropOpen] = useState(false)
-	const [listOpen, setListOpen] = useState(readListPref)
+	// Everything else this window keeps to itself: the search, the name being typed and the
+	// folder picker (window.ts). `local.state` is current as soon as a message is sent, which
+	// Return and Escape in the name field rely on: both blur it, and by then the draft must be
+	// gone. What a message asks for runs through the ref, so it is this render's answer.
+	const run = useRef<(effect: WindowEffect) => void>(() => {})
+	const [local] = useState(() =>
+		createLocal(
+			{ ...notesWindow, init: { ...notesWindow.init, listOpen: readListPref() } },
+			(effect) => run.current(effect)
+		)
+	)
+	const view = useSyncExternalStore(local.subscribe, () => local.state)
+	const { listOpen, dropOpen, query } = view
 	const [listWidth, setListWidth] = useState(readWidthPref)
 	const [entries, setEntries] = useState<Entry[]>([])
-	const [active, setActive] = useState(0)
 	const [dragging, setDragging] = useState(false)
 	// Import feedback (transient, GUI-local): "Importing… 120/400", then the report.
 	const [status, setStatus] = useState<string | null>(null)
@@ -357,36 +356,29 @@ function Notes({ state, actions }: NotesProps) {
 	// read at write time — never remembered, because folders are deleted underneath it.
 	const dirRef = useRef('/')
 	const editorRef = useRef<HTMLTextAreaElement>(null)
-	const searchRef = useRef<HTMLInputElement>(null)
-	// Hung on whichever row the keyboard is on, and on no other: the highlight is the only thing
-	// that says where Return will go, so arrowing past the bottom of the dropdown has to bring
-	// the list with it. React hands the element to this the moment the selection lands on a row
-	// (and hands the row it left a `null`), which is exactly when the scroll is owed — `nearest`
-	// then scrolls only if the row is actually out of sight, so a visible selection never jumps.
-	const activeRowRef = useCallback((el: HTMLElement | null) => {
-		el?.scrollIntoView({ block: 'nearest' })
-	}, [])
-	// The input that NAMES things — the note's name field, or the scratch's save prompt. Only
-	// ever one of them is mounted, which is what lets ⌘S say "put the user where the name is
-	// asked for" without knowing which surface is up.
-	const titleRef = useRef<HTMLInputElement>(null)
-	// The draft, as a ref as well as state: Esc and Enter both blur the field, and a blur
-	// handler reading React state would still see the draft they just abandoned and commit it.
-	const draftRef = useRef<string | null>(null)
-	// Which note the live draft was typed for — the buffer's address when the first keystroke
-	// landed in the field. `null` is a real value here: a detached buffer still holds the words
-	// the draft is about (see the effect below).
-	const draftForRef = useRef<string | null>(null)
-	const setDraft = useCallback((next: string | null) => {
-		draftRef.current = next
-		setTitleDraft(next)
-	}, [])
+	const rootRef = useRef<HTMLDivElement>(null)
+
+	// A view's controls have no refs, so they are found by name within this window.
+	const control = useCallback(
+		(name: string) => rootRef.current?.querySelector<HTMLInputElement>(`[data-name="${name}"]`),
+		[]
+	)
 
 	// The search field is the way in — ⌘O, ⌘N, Esc from the body, and every dead end (a
 	// deleted note, a fresh launch) all land here, because naming is how a note begins.
 	const focusSearch = useCallback(() => {
-		searchRef.current?.focus()
-		searchRef.current?.select()
+		control('search')?.focus()
+		control('search')?.select()
+	}, [control])
+
+	// `start` is the top of a note, where naming it leads: that is what makes two fields read
+	// as one document. `end` is the scratch's, which is appended to, not overwritten.
+	const focusEditor = useCallback((caret?: Caret) => {
+		const el = editorRef.current
+		el?.focus()
+		if (!caret) return
+		const at = caret === 'start' ? 0 : (el?.value.length ?? 0)
+		el?.setSelectionRange(at, at)
 	}, [])
 
 	// Read through a ref, so the machine — built once — always calls the current actions.
@@ -421,7 +413,11 @@ function Notes({ state, actions }: NotesProps) {
 		// buffer has no claim on what is there — a conflict the user has answered.
 		save: async (path, text, base) =>
 			await actionsRef.current.save(base === null ? { path, text } : { path, text, base }),
-		create: (text) => createIn(nameRef.current, text, dirRef.current),
+		create: async (text) => {
+			const to = await createIn(nameRef.current, text, dirRef.current)
+			local.send({ type: 'followed', from: null, to })
+			return to
+		},
 		read: async (path) => (await actionsRef.current.readNote({ path })).text
 	})
 
@@ -545,14 +541,16 @@ function Notes({ state, actions }: NotesProps) {
 	// The buffer follows a note to a new address — its own rename, or a folder's — and so does
 	// the name field's draft: same words, same draft, new place. ONE function because they are
 	// one fact, and two call sites (the agent's rename, and ours) that must not drift: the
-	// effect below reads `draftForRef` to decide whether a path change means "a different
-	// note", and a stale target there would answer that question wrong.
+	// window compares addresses to decide whether a path change means "a different note", and
+	// a stale one there would answer that question wrong.
 	const followMove = useCallback(
 		(from: string, to: string) => {
+			const was = buf.snapshot().path
 			buf.moved(from, to)
-			draftForRef.current = buf.snapshot().path
+			const now = buf.snapshot().path
+			if (was !== null && now !== null) local.send({ type: 'followed', from: was, to: now })
 		},
-		[buf]
+		[buf, local]
 	)
 
 	// Debounced autosave: `text` is the reset trigger — each keystroke restarts the
@@ -663,11 +661,8 @@ function Notes({ state, actions }: NotesProps) {
 			focusSearch()
 			return
 		}
-		// At the END of what is already there: a scratch is appended to, not overwritten.
-		const el = editorRef.current
-		el?.focus()
-		el?.setSelectionRange(el.value.length, el.value.length)
-	}, [openPath, scratchState, focusSearch])
+		focusEditor('end')
+	}, [openPath, scratchState, focusSearch, focusEditor])
 
 	// The name to re-create under, kept level with the buffer's address: while it holds a
 	// note, that note's name is the one its words belong to.
@@ -680,15 +675,10 @@ function Notes({ state, actions }: NotesProps) {
 	//
 	// Here rather than at each call site: the GUI clears the draft on its own transitions, but
 	// only the buffer knows when something else moved it.
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (buffer.path !== null) nameRef.current = noteTitle(buffer.path)
-		if (draftRef.current === null) return
-		if (draftSurvives(draftForRef.current, buffer.path)) draftForRef.current = buffer.path
-		else {
-			setDraft(null)
-			setTitleError(null)
-		}
-	}, [buffer.path, setDraft])
+		local.send({ type: 'held', path: buffer.path })
+	}, [buffer.path, local])
 
 	// Reflect the open note's filename as the document title — hosts with a native
 	// title bar (e.g. desktop) show it there; on Mac the centered header below is
@@ -771,26 +761,15 @@ function Notes({ state, actions }: NotesProps) {
 			// The scratch is about to leave the screen, so its words go to disk now rather than
 			// waiting out a debounce the user cannot see.
 			if (!(await settleScratch())) return
-			setDropOpen(false)
-			setQuery('')
-			setDraft(null)
-			setTitleError(null)
+			local.send({ type: 'shown' })
 			// Opening a note supersedes a folder click as the "where am I" hint.
 			selectedDirRef.current = null
 			await actions.open({ path })
 			editorRef.current?.focus()
 			if (listing) void refresh() // the flushed note's mtime may reorder the list
 		},
-		[settle, settleScratch, setDraft, actions, listing, refresh]
+		[settle, settleScratch, local, actions, listing, refresh]
 	)
-
-	// Enter in the name field goes to the top of the body — Obsidian's move, and the thing
-	// that makes two fields read as one document.
-	const focusBody = useCallback(() => {
-		const el = editorRef.current
-		el?.focus()
-		el?.setSelectionRange(0, 0)
-	}, [])
 
 	// One submission, however many times it is submitted. Enter REPEATS while held, and the
 	// Create row stays clickable until the buffer has cleared and the surface is dismissed —
@@ -822,10 +801,7 @@ function Notes({ state, actions }: NotesProps) {
 				return
 			}
 			if (!(await settleScratch())) return
-			setDropOpen(false)
-			setQuery('')
-			setDraft(null)
-			setTitleError(null)
+			local.send({ type: 'shown' })
 			// Aim at the folder through the HINT, not by writing `dirRef` directly: every
 			// render recomputes that from the hint (`createDir`), so a render between here and
 			// the write — and typing causes one — would otherwise put the note back at the root.
@@ -838,14 +814,14 @@ function Notes({ state, actions }: NotesProps) {
 				setStatus(
 					`Could not create “${title}” — ${failure instanceof Error ? failure.message : String(failure)}`
 				)
-				setQuery(title) // nothing was written, so the name stays where they typed it
+				local.send({ type: 'notCreated', title })
 				return
 			}
 			// Focus once the buffer has rendered, cursor at the top of the empty body.
-			requestAnimationFrame(focusBody)
+			requestAnimationFrame(() => focusEditor('start'))
 			if (listing) void refresh()
 		},
-		[buf, settle, settleScratch, setDraft, createIn, liveDir, actions, focusBody, listing, refresh]
+		[buf, settle, settleScratch, local, createIn, liveDir, actions, focusEditor, listing, refresh]
 	)
 
 	const createNote = useCallback(
@@ -910,11 +886,8 @@ function Notes({ state, actions }: NotesProps) {
 	// The name field belongs to a NOTE and is not rendered on the scratch at all (§6): a
 	// scratch has no filename to show, so showing an empty one invites the user to name a thing
 	// that does not exist yet, and "nameless" is the whole point of the surface. Naming happens
-	// once, at the moment of keeping (`namePrompt` below).
+	// once, at the moment of keeping (`scratchFoot` in view.ts).
 	const noteName = buffer.path !== null ? noteTitle(buffer.path) : onScratch ? '' : nameRef.current
-	const shownName = titleDraft ?? noteName
-	// The scratch's save prompt is open. Derived from the draft, not a flag beside it.
-	const naming = onScratch && titleDraft !== null
 
 	// Keep the scratch: the words go somewhere permanent and LEAVE the scratch — a move, not
 	// a copy, exactly as Emacs's `C-x C-s` in `*scratch*`, JetBrains' "move to project" and
@@ -1000,39 +973,12 @@ function Notes({ state, actions }: NotesProps) {
 		void refresh()
 	}, [promoteScratch, actions, refresh])
 
-	// The caret at the END of the scratch: it is appended to, not overwritten. Deferred a
-	// frame, because the textarea is still showing the note it held when this is called.
-	const focusScratchEnd = useCallback(() => {
-		requestAnimationFrame(() => {
-			const el = editorRef.current
-			el?.focus()
-			el?.setSelectionRange(el.value.length, el.value.length)
-		})
-	}, [])
-
 	// ⌘S on a note means what it means everywhere else — land it now — and never anything
 	// destructive, so the reflex is safe wherever it is pressed. (Autosave has usually done it
 	// already; being told so is the point.)
 	const saveNow = useCallback(async () => {
 		if (await settle()) setStatus('Saved')
 	}, [settle])
-
-	// Ask for a name — the scratch's save prompt (§6). It opens in the footer, on the gesture
-	// that needs it, rather than sitting above the buffer as a permanent empty field: a scratch
-	// has no filename until it stops being a scratch, and the question is only worth asking
-	// once, at the moment of keeping.
-	//
-	// `draftForRef` is set the way the first keystroke in a name field sets it, because a
-	// prompt opened with no keystroke still has to say what its draft is ABOUT (see the
-	// `buffer.path` effect — a stale target there would drop the name mid-type).
-	const openNamePrompt = useCallback(() => {
-		if (!editable) return
-		draftForRef.current = buf.snapshot().path
-		setDraft('')
-		setTitleError(null)
-		// The input mounts on the next render, so the focus waits for it.
-		requestAnimationFrame(() => titleRef.current?.focus())
-	}, [editable, buf, setDraft])
 
 	// Back to the scratch. `newNote` is what makes the reducer — and the agent — say the user
 	// is on it; the note buffer settles on the way out. A navigation, so it dismisses the
@@ -1042,12 +988,10 @@ function Notes({ state, actions }: NotesProps) {
 			if (!(await settle())) return
 			await actions.newNote({})
 		}
-		setDropOpen(false)
-		setQuery('')
-		setDraft(null)
-		setTitleError(null)
-		focusScratchEnd()
-	}, [openPath, settle, actions, setDraft, focusScratchEnd])
+		local.send({ type: 'shown' })
+		// Deferred a frame, because the textarea is still showing the note it held.
+		requestAnimationFrame(() => focusEditor('end'))
+	}, [openPath, settle, actions, local, focusEditor])
 
 	// Where the name field lands, and whether it landed. Three answers, not two, because a
 	// name can fail in two unrelated ways:
@@ -1065,32 +1009,22 @@ function Notes({ state, actions }: NotesProps) {
 	//
 	// So the draft is cleared only once the rename (or the recreation) is really on disk.
 	const commitTitle = useCallback(
-		async (raw: string, keep: boolean): Promise<boolean> => {
+		async (raw: string, keep: boolean): Promise<{ ok: boolean; problem?: string }> => {
 			const held = buf.snapshot().path
 			const name = raw.trim()
-			const revert = () => {
-				setDraft(null)
-				setTitleError(null)
-			}
 			// A name that cannot be used. Enter keeps the draft in the field with the reason under
 			// it — that is where the user is, and it is what they are about to fix; a blur reverts
 			// and says so in the status line, because fighting a click for focus is worse than
 			// dropping a name that was never applied.
 			const refuse = (why: string) => {
-				if (keep) setTitleError(why)
-				else {
-					revert()
-					setStatus(why)
-				}
-				return false
+				if (keep) return { ok: false, problem: why }
+				setStatus(why)
+				return { ok: true }
 			}
 			// Cleared, or unchanged: the field goes back to showing what is on disk. Neither is
 			// an error — emptying the field is not a request for a nameless note, there is no
 			// such thing.
-			if (name === '' || name === noteName) {
-				revert()
-				return true
-			}
+			if (name === '' || name === noteName) return { ok: true }
 			// Judged before anything is derived from it: a name with a `/` in it that happens to
 			// sanitize back to the note's current one must still be refused, not quietly accepted
 			// as a no-op.
@@ -1106,10 +1040,7 @@ function Notes({ state, actions }: NotesProps) {
 			// A tidy that lands where the note already is: `Kyoto  trip` collapses to `Kyoto trip`,
 			// which is neither a rename nor a clash with itself. Asked of the TARGET, because the
 			// collapse is exactly what makes it differ from the typed name checked above.
-			if (target === held) {
-				revert()
-				return true
-			}
+			if (target === held) return { ok: true }
 			// Advisory, and knowingly so: it reads a listing, which is a snapshot, so `claimPath`
 			// in the reducer stays the authority and still numbers rather than overwrites. What
 			// this buys is the common case — telling someone the name is taken while they are
@@ -1125,12 +1056,11 @@ function Notes({ state, actions }: NotesProps) {
 			// them only says where they should land again and the settle is what lands them.
 			// `nameRef` is set BEFORE that settle (it is where the create reads the name) and stays
 			// set if it fails, so the retry uses the name the user chose.
-			let landed: boolean
 			// `moveNote` answers with the path, which is more than this needs: a note deduped to
 			// `Kyoto 2` HAS been renamed, and the field will show that name because it reads it
 			// from the buffer. Only "it did not move at all" keeps the draft.
-			if (held !== null) landed = (await moveNote(held, target)) !== null
-			else if (onScratch) {
+			if (held !== null) return { ok: (await moveNote(held, target)) !== null }
+			if (onScratch) {
 				const kept = await promoteScratch((text) => createIn(clean, text, dirRef.current))
 				if (kept !== null) {
 					// Two things can be worth saying, and the copy is the actionable one. The advisory
@@ -1143,22 +1073,23 @@ function Notes({ state, actions }: NotesProps) {
 						setStatus(
 							`A note called “${clean}” already existed — kept as “${displayPath(kept.path)}”`
 						)
-					await actions.open({ path: kept.path })
+					// `create` opens the note too, so if the editor has moved on already, leave it.
+					if (buf.snapshot().path === null) {
+						local.send({ type: 'followed', from: ON_SCRATCH, to: kept.path })
+						await actions.open({ path: kept.path })
+					}
 					if (listing) void refresh()
 				}
-				landed = kept !== null
-			} else {
-				nameRef.current = clean
-				landed = await settle()
+				return { ok: kept !== null }
 			}
-			if (landed) revert()
-			return landed
+			nameRef.current = clean
+			return { ok: await settle() }
 		},
 		[
 			buf,
 			noteName,
 			entries,
-			setDraft,
+			local,
 			moveNote,
 			settle,
 			onScratch,
@@ -1169,36 +1100,6 @@ function Notes({ state, actions }: NotesProps) {
 			refresh
 		]
 	)
-
-	// Commit whatever the scratch's save prompt holds — the same `commitTitle` the name field
-	// uses, so the illegal-name rule, the "already exists" advisory and the three-answer failure
-	// handling are one path on both surfaces. Only the input differs.
-	const commitName = useCallback(async () => {
-		// An empty name is not a request for a nameless note (there is no such thing) — it is a
-		// cancel, and the caret goes back to the end of the words it was going to name.
-		if ((draftRef.current ?? '').trim() === '') {
-			setDraft(null)
-			setTitleError(null)
-			focusScratchEnd()
-			return
-		}
-		// A successful keep leaves the NEW NOTE on screen, so the caret belongs at the top of it.
-		if (await commitTitle(draftRef.current ?? '', true)) focusBody()
-	}, [commitTitle, setDraft, focusBody, focusScratchEnd])
-
-	// Enter names it; Esc abandons the prompt and goes back to the words. Blur does NOT commit
-	// (§6): clicking into the body is not a request to keep anything, so the name waits.
-	const onNameKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-		if (e.key === 'Enter') {
-			e.preventDefault()
-			void commitName()
-		} else if (e.key === 'Escape') {
-			e.preventDefault()
-			setDraft(null)
-			setTitleError(null)
-			focusScratchEnd()
-		}
-	}
 
 	// The menu is already closed by the time this runs, so a failure has nowhere to appear
 	// but the status line — and "the name is taken by a note" is a thing users do.
@@ -1217,15 +1118,13 @@ function Notes({ state, actions }: NotesProps) {
 		[actions]
 	)
 
-	const moveOpenNote = useCallback(
-		async (dir: string, create: boolean): Promise<boolean> => {
-			const from = buf.snapshot().path
-			if (from === null) return false
+	const moveToFolder = useCallback(
+		async (from: string, { path: dir, create }: Destination): Promise<boolean> => {
 			if (create && !(await createFolder(dir))) return false
 			const filename = from.slice(from.lastIndexOf('/') + 1)
 			return (await moveNote(from, joinPath(dir, filename))) !== null
 		},
-		[buf, createFolder, moveNote]
+		[createFolder, moveNote]
 	)
 
 	const removeNote = useCallback(
@@ -1246,13 +1145,13 @@ function Notes({ state, actions }: NotesProps) {
 				)
 				return
 			}
-			setActive(0)
+			local.send({ type: 'row', row: 0 })
 			// The editor just went inert (the note it held is gone), so put the user where a note
 			// begins rather than in a field that cannot be typed into.
 			if (undiscard) focusSearch()
 			void refresh()
 		},
-		[actions, buf, focusSearch, refresh]
+		[actions, buf, local, focusSearch, refresh]
 	)
 
 	// Import a drop: unzip + plan in the GUI, write in chunks through the reducer
@@ -1302,7 +1201,7 @@ function Notes({ state, actions }: NotesProps) {
 				setStatus(
 					`${plan.stopped ? 'Partly imported' : 'Imported'} ${written} note${written === 1 ? '' : 's'} from ${plan.name} (${extra.join(', ')}${plan.stopped ? ' — too large, the rest was left out' : ''})`
 				)
-				if (!listOpen) setListOpen(true)
+				local.send({ type: 'showList' })
 				void refresh()
 			} catch (error) {
 				const why = error instanceof Error ? error.message : String(error)
@@ -1314,7 +1213,7 @@ function Notes({ state, actions }: NotesProps) {
 				if (written > 0) void refresh()
 			}
 		},
-		[actions, listOpen, refresh]
+		[actions, local, refresh]
 	)
 
 	// The report is a notice, not state — it clears itself.
@@ -1324,20 +1223,9 @@ function Notes({ state, actions }: NotesProps) {
 		return () => clearTimeout(id)
 	}, [status])
 
-	const toggleList = useCallback(() => {
-		const next = !listOpen
-		setListOpen(next)
-		setDropOpen(false)
-		writePref(LIST_PREF_KEY, next ? '1' : '0')
-		// The search field remounts across the bar/pane move, dropping focus —
-		// land it on the editor so root-scoped shortcuts keep working.
-		editorRef.current?.focus()
-	}, [listOpen])
-
 	// The splitter: drag (or arrow-key) the pane's width. Pointer capture keeps the
 	// drag alive over the editor and the tree's shadow root; the width is a
 	// GUI-local preference, like the pane toggle itself.
-	const bodyRef = useRef<HTMLDivElement>(null)
 	const onSplitterDown = (e: React.PointerEvent<HTMLDivElement>) => {
 		e.preventDefault()
 		e.currentTarget.setPointerCapture(e.pointerId)
@@ -1345,7 +1233,7 @@ function Notes({ state, actions }: NotesProps) {
 	}
 	const onSplitterMove = (e: React.PointerEvent<HTMLDivElement>) => {
 		if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-		const left = bodyRef.current?.getBoundingClientRect().left ?? 0
+		const left = rootRef.current?.getBoundingClientRect().left ?? 0
 		setListWidth(clampWidth(e.clientX - left))
 	}
 	const onSplitterUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1385,23 +1273,115 @@ function Notes({ state, actions }: NotesProps) {
 		}
 	}, [settle, settleScratch])
 
-	const filtered = useMemo(() => matchNotes(notes, query.trim()), [notes, query])
-	// A note is born named, so the search field is where naming happens: whatever is typed is
-	// offered as a note to create, on a row of its own after the matches. Offered even when
-	// something DOES match — `Kyoto trip` matching is exactly why `Kyoto` would otherwise be
-	// uncreatable — and reachable with ArrowDown, so it costs no second shortcut.
-	// Judged as it is typed, by the same rule the name field uses. The ROW is where the answer
-	// belongs: a name that cannot be used says so instead of offering itself, rather than being
-	// silently repaired into a note called something else.
-	const creatable = query.trim()
-	const createProblem = creatable ? illegalName(creatable) : null
-	const canCreate = creatable !== '' && createProblem === null
-	const rowCount = filtered.length + (canCreate ? 1 : 0)
-	// Which row the keyboard is on. Clamped rather than reset, because the listing is live:
-	// results disappearing under the user must not move their place any further than it has
-	// to, and must never leave it pointing past the end.
-	const selected = Math.min(active, rowCount - 1)
-	const creating = canCreate && selected === filtered.length
+	const matches = useMemo(() => matchNotes(notes, query.trim()), [notes, query])
+	const shown: Shown = {
+		window: view,
+		openPath,
+		name: onScratch ? null : noteName,
+		path: buffer.path,
+		conflict: buffer.conflict,
+		scratch: { text: scratch.text, ready: scratchState === 'ready' },
+		entries,
+		matches,
+		status,
+		mac: isMac,
+		now: Date.now()
+	}
+
+	// The highlight is the only thing that says where Return will go, so arrowing past the
+	// bottom of the dropdown brings the list with it. Owed only when the highlight lands on
+	// another row, and `nearest` scrolls only if that row is out of sight.
+	const { active } = found(shown)
+	const landed = view.searching ? (matches[active]?.path ?? 'create') : null
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a list that opens again has the same highlight on a new row.
+	useLayoutEffect(() => {
+		if (landed === null) return
+		rootRef.current
+			?.querySelector('[data-name="result"][data-tone="accent"]')
+			?.scrollIntoView({ block: 'nearest' })
+	}, [landed, listOpen, dropOpen])
+
+	// Anywhere else the pointer goes down closes the folder picker.
+	const picking = view.picker !== null
+	useEffect(() => {
+		if (!picking) return
+		const outside = (event: PointerEvent) => {
+			if (!control('move')?.contains(event.target as Node))
+				local.send({ type: 'closePicker', refocus: false })
+		}
+		document.addEventListener('pointerdown', outside)
+		return () => document.removeEventListener('pointerdown', outside)
+	}, [picking, control, local])
+
+	// The pointer enters a row once, however many of its parts it crosses.
+	const onPointer = (e: React.MouseEvent) => {
+		const row = (e.target as Element).closest<HTMLElement>('[data-view="button"]')
+		if (!row || (e.relatedTarget instanceof Node && row.contains(e.relatedTarget))) return
+		const message = hover(shown, row.dataset.name, row.dataset.key)
+		if (message) local.send(message)
+	}
+
+	const nameIt = async (name: string, keep: boolean) => {
+		const from = document.activeElement
+		let answer: { ok: boolean; problem?: string } = { ok: false }
+		try {
+			answer = await commitTitle(name, keep)
+		} finally {
+			// A field that is gone leaves the focus on the body, which is no place to be. One that
+			// is still there may by now belong to another note, and then it has no draft.
+			const now = document.activeElement
+			const waiting = now === from && local.state.draft !== null
+			const refocus = keep && (waiting || now === document.body)
+			local.send({ type: 'named', ...answer, refocus })
+		}
+	}
+	const moveIt = async (path: string, to: Destination) => {
+		let ok = false
+		try {
+			ok = await moveToFolder(path, to)
+		} finally {
+			local.send({ type: 'moved', ok })
+		}
+	}
+
+	run.current = (effect) => {
+		switch (effect.type) {
+			case 'open':
+				return void openNote(effect.path)
+			case 'create':
+				return void createNote(effect.title, effect.dir ?? createDir())
+			case 'mkdir':
+				return void createFolder(effect.path)
+			case 'rename':
+				return void moveNote(effect.from, effect.to)
+			case 'remove':
+				return void removeNote(effect.path)
+			case 'scratch':
+				return void showScratch()
+			case 'journal':
+				return void keepInJournal()
+			case 'keepMine':
+				return void overwrite()
+			case 'useFile':
+				return void revert()
+			case 'refresh':
+				return void refresh()
+			case 'listToggled':
+				writePref(LIST_PREF_KEY, effect.open ? '1' : '0')
+				// The search field remounts across the bar/pane move, dropping focus —
+				// land it on the editor so root-scoped shortcuts keep working.
+				return focusEditor()
+			case 'edit':
+				return focusEditor(effect.caret)
+			case 'focus':
+				// It may only appear with the next render.
+				return void requestAnimationFrame(() => control(effect.name)?.focus())
+			case 'name':
+				return void nameIt(effect.name, effect.keep)
+			case 'move':
+				return void moveIt(effect.path, effect.to)
+		}
+	}
 
 	// Shortcuts are scoped to the app root, not `window` — app windows share the
 	// shell's document (no iframe), so a window listener would fire even when
@@ -1417,26 +1397,15 @@ function Notes({ state, actions }: NotesProps) {
 	// swallows either. Digits were the obvious choice for "go to the scratch" and are
 	// unusable: ⌘1–9 switches browser tabs and cannot be prevented.
 	const onRootKey = (e: React.KeyboardEvent) => {
-		if (e.defaultPrevented) return
+		if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
 		if ((e.metaKey || e.ctrlKey) && (e.key === 'o' || e.key === 'n')) {
 			e.preventDefault()
 			focusSearch()
 		} else if ((e.metaKey || e.ctrlKey) && e.key === 's') {
 			e.preventDefault()
-			if (!onScratch) {
-				void saveNow()
-				return
-			}
-			// Keeping the scratch has exactly one question — what is it called — and ⌘S is how it
-			// gets asked: no prompt yet, open one; a name already typed, take it; open but empty,
-			// put the caret back in it. It never invents a name.
-			if (draftRef.current === null) {
-				openNamePrompt()
-			} else if (draftRef.current.trim() === '') {
-				titleRef.current?.focus()
-			} else {
-				void commitName()
-			}
+			if (!onScratch) void saveNow()
+			// A name already typed can be taken even while the scratch cannot be edited.
+			else if (editable || local.state.draft) local.send({ type: 'keep' })
 		} else if ((e.metaKey || e.ctrlKey) && e.key === 'j') {
 			e.preventDefault()
 			void showScratch()
@@ -1447,313 +1416,10 @@ function Notes({ state, actions }: NotesProps) {
 		}
 	}
 
-	// The name field commits on Enter or blur, never on a keystroke: one rename per name, not
-	// one per letter (DESIGN.md §4). Esc abandons the draft — and both keys leave the field,
-	// which is why the draft is held in a ref as well (see `setDraft`).
-	const onTitleKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-		if (e.key === 'Enter') {
-			e.preventDefault()
-			void (async () => {
-				if (await commitTitle(draftRef.current ?? noteName, true)) focusBody()
-			})()
-		} else if (e.key === 'Escape') {
-			e.preventDefault()
-			setDraft(null)
-			setTitleError(null)
-			focusBody()
-		}
-	}
-
-	const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-		if (e.key === 'ArrowDown') {
-			e.preventDefault()
-			setActive((i) => Math.min(i + 1, rowCount - 1))
-		} else if (e.key === 'ArrowUp') {
-			e.preventDefault()
-			setActive((i) => Math.max(i - 1, 0))
-		} else if (e.key === 'Enter') {
-			e.preventDefault()
-			// Creating belongs to the Create ROW — never to a missing index. The listing is live,
-			// so results can vanish under a selection that was pointing at one, and "there is
-			// nothing at this index" would then mean "make a new note" while matches are still on
-			// screen.
-			if (creating) void createNote(creatable, createDir())
-			else {
-				const note = filtered[selected]
-				if (note) void openNote(note.path)
-			}
-		} else if (e.key === 'Delete') {
-			e.preventDefault()
-			const note = creating ? undefined : filtered[selected]
-			if (note) void removeNote(note.path)
-		} else if (e.key === 'Escape') {
-			e.preventDefault()
-			setDropOpen(false)
-			editorRef.current?.focus()
-		}
-	}
-
-	// Naming a new note is ONE row, in whichever surface is showing: appended to the
-	// dropdown's results, and pinned under the pane's header — the tree shows the matches
-	// there but has no row of its own to offer. One element, so Enter and a click cannot come
-	// to mean different things.
-	const createRow = createProblem ? (
-		<div className="notes-empty notes-create-problem">
-			Cannot create “{creatable}” — {createProblem}
-		</div>
-	) : canCreate ? (
-		<button
-			type="button"
-			className="ds-menu-item notes-item"
-			ref={searchFocused && creating ? activeRowRef : undefined}
-			data-active={searchFocused && creating}
-			onMouseEnter={() => setActive(filtered.length)}
-			onClick={() => void createNote(creatable, createDir())}
-		>
-			<span className="notes-item-title">Create “{creatable}”</span>
-			{creating ? <span className="notes-item-mtime">Return</span> : null}
-		</button>
-	) : null
-
-	// The scratch as a PLACE in the list — one element, pinned into both surfaces that show
-	// the listing, exactly as the Create row is (see `createRow`). Three jobs, which is why it
-	// is a row and not another glyph in the bar:
-	//
-	//   • it is the way back that can be SEEN, so returning is not a shortcut you had to know;
-	//   • it says what is in there (the first line, or "empty"), so a scratch with words waiting
-	//     is visible from a note — a button could not;
-	//   • it carries ⌘J, so the visible affordance is where the shortcut is learned.
-	//
-	// Deliberately OUTSIDE the keyboard row set (`rows` indices are the filtered notes and the
-	// Create row): the scratch is not a search result, arrowing through results must not stop
-	// on it, and ⌘J is already its key. Pinned rather than filtered, because it is a place
-	// rather than a match — the same reason the pane's Create row sits outside the tree.
-	const scratchLine = scratch.text.trim().split('\n', 1)[0]?.trim() ?? ''
-	const scratchRow = (
-		<button
-			type="button"
-			className="ds-menu-item notes-item notes-scratch-row"
-			data-open={onScratch || undefined}
-			title="The scratch buffer — unfiled text that persists"
-			onClick={() => void showScratch()}
-		>
-			<span className="notes-item-title">
-				Scratch
-				<span className="notes-scratch-preview">{scratchLine === '' ? 'empty' : scratchLine}</span>
-			</span>
-			<span className="notes-item-mtime">{isMac ? '⌘J' : 'Ctrl+J'}</span>
-		</button>
-	)
-
-	// The same rows serve both surfaces: the dropdown under the bar and the
-	// docked pane. `data-active` (the ds-menu highlight) tracks keyboard nav
-	// while the field is focused; the open note's title is just set in bold.
-	const rows = (
-		<>
-			{scratchRow}
-			{filtered.map((note, i) => (
-				<button
-					type="button"
-					key={note.path}
-					className="ds-menu-item notes-item"
-					ref={searchFocused && i === selected ? activeRowRef : undefined}
-					data-active={searchFocused && i === selected}
-					data-open={note.path === openPath || undefined}
-					onMouseEnter={() => setActive(i)}
-					onClick={() => void openNote(note.path)}
-				>
-					<span className="notes-item-title">{displayPath(note.path)}</span>
-					<span className="notes-item-mtime">{relativeTime(note.mtime)}</span>
-				</button>
-			))}
-			{createRow ??
-				(filtered.length === 0 ? (
-					<div className="notes-empty">No notes yet — type a name to make one</div>
-				) : null)}
-		</>
-	)
-
-	// One search field, one toggle — rendered in the bar when the list is closed,
-	// or at the top of the docked pane when it's open (the pane owns search; the
-	// editor side is pure content).
-	const toggleButton = (
-		<button
-			type="button"
-			aria-pressed={listOpen}
-			title={listOpen ? 'Hide the note list' : 'Show the note list'}
-			onClick={toggleList}
-		>
-			☰
-		</button>
-	)
-	const searchField = (
-		<div className="notes-search">
-			<input
-				ref={searchRef}
-				placeholder="Search or create…"
-				value={query}
-				onChange={(e) => {
-					setQuery(e.target.value)
-					setActive(0)
-					if (!listOpen) setDropOpen(true)
-				}}
-				onFocus={() => {
-					setSearchFocused(true)
-					setActive(0)
-					if (!listOpen) setDropOpen(true)
-					void refresh()
-				}}
-				onBlur={() => setSearchFocused(false)}
-				onKeyDown={onSearchKey}
-			/>
-			{query === '' && !searchFocused ? (
-				<span className="notes-kbd" aria-hidden="true">
-					{isMac ? '⌘O' : 'Ctrl+O'}
-				</span>
-			) : null}
-		</div>
-	)
-
-	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: the root relays app shortcuts (⌘O/⌘N/⌘S/⌘J/Esc) from its focusable children and accepts dropped files; tabIndex -1 keeps it out of the tab order.
-		<div
-			className="notes"
-			onKeyDown={onRootKey}
-			tabIndex={-1}
-			data-file-drop={fileDrop || undefined}
-			// A dropped file is an import, accepted wherever it lands — pane, editor or
-			// bar. Internal row drags carry `text/plain`, not `Files`, so the tree's own
-			// move-drop never reaches here (DESIGN.md §10).
-			onDragOver={(e) => {
-				if (!Array.from(e.dataTransfer.types).includes('Files')) return
-				e.preventDefault()
-				e.dataTransfer.dropEffect = 'copy'
-				setFileDrop(true)
-			}}
-			onDragLeave={(e) => {
-				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFileDrop(false)
-			}}
-			onDrop={(e) => {
-				if (!Array.from(e.dataTransfer.types).includes('Files')) return
-				e.preventDefault()
-				setFileDrop(false)
-				void importDrop(Array.from(e.dataTransfer.files))
-			}}
-		>
-			{!listOpen ? (
-				<div className="notes-bar">
-					{toggleButton}
-					{searchField}
-				</div>
-			) : null}
-			{status ? <p className="notes-status">{status}</p> : null}
-			{/* Not a status line: a status line clears itself (see the effect above), and this one
-			    has to stay until it is answered — the buffer writes nothing while it is up. */}
-			{buffer.conflict ? (
-				<p className="notes-conflict" role="alert">
-					<span>
-						{buffer.path ? displayPath(buffer.path) : 'This note'} changed on disk while you were
-						editing it.
-					</span>
-					<button type="button" onClick={() => void overwrite()}>
-						Keep mine
-					</button>
-					<button type="button" onClick={() => void revert()}>
-						Use the file
-					</button>
-				</p>
-			) : null}
-			<div className="notes-body" ref={bodyRef} data-dragging={dragging || undefined}>
-				{listOpen ? (
-					<div className="notes-side" style={{ width: listWidth }}>
-						<div className="notes-side-head">
-							{toggleButton}
-							{searchField}
-						</div>
-						<div className="notes-side-scratch">{scratchRow}</div>
-						{createRow ? <div className="notes-side-create">{createRow}</div> : null}
-						<NotesTree
-							entries={entries}
-							openPath={openPath}
-							query={query}
-							onOpen={(path) => void openNote(path)}
-							onSelectDir={(dir) => {
-								selectedDirRef.current = dir
-							}}
-							onCreate={(dir, title) => void createNote(title, dir)}
-							onMkdir={(path) => void createFolder(path)}
-							onRename={moveNote}
-							onRemove={(path) => void removeNote(path)}
-						/>
-					</div>
-				) : null}
-				{listOpen ? (
-					// An <hr> IS the separator element; focusable + arrow keys make it a splitter widget.
-					<hr
-						className="notes-splitter"
-						aria-orientation="vertical"
-						aria-label="Resize the note list"
-						aria-valuenow={listWidth}
-						aria-valuemin={WIDTH_MIN}
-						aria-valuemax={WIDTH_MAX}
-						tabIndex={0}
-						onPointerDown={onSplitterDown}
-						onPointerMove={onSplitterMove}
-						onPointerUp={onSplitterUp}
-						onKeyDown={onSplitterKey}
-						onDoubleClick={() => {
-							setListWidth(WIDTH_DEFAULT)
-							writePref(WIDTH_PREF_KEY, String(WIDTH_DEFAULT))
-						}}
-					/>
-				) : null}
-				<div className="notes-doc">
-					{/* The name field — a NOTE's, and only a note's. It is not the first line of the
-					    file: the body on disk holds no title at all, which is what makes a note we made
-					    and a note imported from an Obsidian vault the same shape (DESIGN.md §4). It only
-					    looks like a first line, exactly as Obsidian's inline title does.
-
-					    The scratch has none: it is not a file the user named, so an empty name line
-					    above it would be a field for a thing that does not exist yet, permanently
-					    inviting a decision the surface exists to postpone. Its name is asked for once,
-					    in the footer, at the moment of keeping (DESIGN.md §6). */}
-					{onScratch ? null : (
-						<div className="notes-title-row">
-							<input
-								ref={titleRef}
-								className="notes-title"
-								aria-label="Note name"
-								placeholder="Untitled"
-								value={shownName}
-								aria-invalid={titleError !== null || undefined}
-								aria-describedby={titleError ? 'notes-title-error' : undefined}
-								onChange={(e) => {
-									// The first keystroke fixes what this draft is ABOUT — the words the buffer is
-									// holding, named by wherever they live right now (see the `buffer.path` effect).
-									if (draftRef.current === null) draftForRef.current = buffer.path
-									setDraft(e.target.value)
-									setTitleError(null)
-								}}
-								onKeyDown={onTitleKey}
-								onBlur={() => {
-									if (draftRef.current !== null) void commitTitle(draftRef.current, false)
-								}}
-							/>
-							{buffer.path ? (
-								<MoveNoteControl
-									path={buffer.path}
-									entries={entries}
-									onOpen={() => void refresh()}
-									onMove={moveOpenNote}
-								/>
-							) : null}
-						</div>
-					)}
-					{titleError && !onScratch ? (
-						<p className="notes-title-error" id="notes-title-error">
-							{titleError}
-						</p>
-					) : null}
+	const surface = ({ name }: Surface) => {
+		switch (name) {
+			case 'editor':
+				return (
 					<textarea
 						ref={editorRef}
 						className="notes-editor"
@@ -1773,86 +1439,109 @@ function Notes({ state, actions }: NotesProps) {
 						onBlur={() => void (onScratch ? settleScratch() : settle())}
 						// Clicking into the editor dismisses an open dropdown (there's no backdrop).
 						onMouseDown={() => {
-							if (dropOpen) setDropOpen(false)
+							if (dropOpen) local.send({ type: 'closeDrop' })
 						}}
 					/>
-					{onScratch ? (
-						<div className="notes-scratch-foot">
-							{/* The footer is where the scratch's ONE decision lives: keep this, and if so,
-							    under what name. It swaps to the name prompt in place — the tree's CRUD menu
-							    does the same thing (DESIGN.md §5), and sandboxed iframes have no
-							    `allow-modals`, so an inline field is the only prompt there is. */}
-							{naming ? (
-								<div className="notes-scratch-name">
-									<input
-										ref={titleRef}
-										aria-label="Name for the new note"
-										placeholder="Name it, then Return — Esc to cancel"
-										value={titleDraft ?? ''}
-										aria-invalid={titleError !== null || undefined}
-										aria-describedby={titleError ? 'notes-title-error' : undefined}
-										onChange={(e) => {
-											setDraft(e.target.value)
-											setTitleError(null)
-										}}
-										onKeyDown={onNameKey}
-									/>
-									<button type="button" onClick={() => void commitName()}>
-										Save
-									</button>
-								</div>
-							) : (
-								<>
-									<span>Scratch — not filed anywhere</span>
-									<span className="notes-scratch-acts">
-										<button
-											type="button"
-											disabled={!editable || scratch.text.trim() === ''}
-											title={`Keep this as a note under a name you choose (${isMac ? '⌘S' : 'Ctrl+S'})`}
-											onClick={openNamePrompt}
-										>
-											Save as note…
-										</button>
-										<button
-											type="button"
-											disabled={!editable || scratch.text.trim() === ''}
-											title="Append this to the day’s note instead of naming it"
-											onClick={() => void keepInJournal()}
-										>
-											Keep in today’s note
-										</button>
-									</span>
-								</>
-							)}
-							{titleError ? (
-								<p className="notes-title-error" id="notes-title-error">
-									{titleError}
-								</p>
-							) : null}
-						</div>
-					) : null}
-				</div>
-				{dropOpen && !listOpen ? <div className="ds-menu notes-results">{rows}</div> : null}
-			</div>
+				)
+			case 'tree':
+				return (
+					<NotesTree
+						entries={entries}
+						openPath={openPath}
+						query={query}
+						onOpen={(path) => void openNote(path)}
+						onSelectDir={(dir) => {
+							selectedDirRef.current = dir
+						}}
+						onRename={moveNote}
+						onCommand={(command) => local.send({ type: 'call', command })}
+					/>
+				)
+			case 'splitter':
+				// An <hr> IS the separator element; focusable + arrow keys make it a splitter widget.
+				return (
+					<hr
+						className="notes-splitter"
+						aria-orientation="vertical"
+						aria-label="Resize the note list"
+						aria-valuenow={listWidth}
+						aria-valuemin={WIDTH_MIN}
+						aria-valuemax={WIDTH_MAX}
+						tabIndex={0}
+						onPointerDown={onSplitterDown}
+						onPointerMove={onSplitterMove}
+						onPointerUp={onSplitterUp}
+						onKeyDown={onSplitterKey}
+						onDoubleClick={() => {
+							setListWidth(WIDTH_DEFAULT)
+							writePref(WIDTH_PREF_KEY, String(WIDTH_DEFAULT))
+						}}
+					/>
+				)
+			case 'move-icon':
+				return <MoveIcon />
+		}
+	}
+
+	return (
+		// biome-ignore lint/a11y/noStaticElementInteractions: the root relays app shortcuts (⌘O/⌘N/⌘S/⌘J/Esc) and hover from its children and accepts dropped files; tabIndex -1 keeps it out of the tab order.
+		// biome-ignore lint/a11y/useKeyWithMouseEvents: hover only moves the highlight, which the search field's arrow keys do too.
+		<div
+			className="notes"
+			ref={rootRef}
+			style={{ '--list-width': `${listWidth}px` } as CSSProperties}
+			onKeyDown={onRootKey}
+			onMouseOver={onPointer}
+			tabIndex={-1}
+			data-dragging={dragging || undefined}
+			data-file-drop={fileDrop || undefined}
+			// A dropped file is an import, accepted wherever it lands — pane, editor or
+			// bar. Internal row drags carry `text/plain`, not `Files`, so the tree's own
+			// move-drop never reaches here (DESIGN.md §10).
+			onDragOver={(e) => {
+				if (!Array.from(e.dataTransfer.types).includes('Files')) return
+				e.preventDefault()
+				e.dataTransfer.dropEffect = 'copy'
+				setFileDrop(true)
+			}}
+			onDragLeave={(e) => {
+				if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)))
+					setFileDrop(false)
+			}}
+			onDrop={(e) => {
+				if (!Array.from(e.dataTransfer.types).includes('Files')) return
+				e.preventDefault()
+				setFileDrop(false)
+				void importDrop(Array.from(e.dataTransfer.files))
+			}}
+		>
+			<View node={screen(shown)} send={local.send} surface={surface} />
 		</div>
 	)
 }
 
-export const gui = defineGUI<NotesApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: NotesState | null) =>
-			root.render(
-				<StrictMode>
-					<Notes state={next ?? initialState} actions={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+function MoveIcon() {
+	return (
+		<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+			<path
+				d="M2.75 5.5A1.75 1.75 0 0 1 4.5 3.75h3l1.5 1.5h6.5a1.75 1.75 0 0 1 1.75 1.75v7.5a1.75 1.75 0 0 1-1.75 1.75h-11a1.75 1.75 0 0 1-1.75-1.75z"
+				stroke="currentColor"
+				strokeWidth="1.4"
+				strokeLinejoin="round"
+			/>
+			<path
+				d="m9.25 9.25 2 2m0 0-2 2m2-2H6.75"
+				stroke="currentColor"
+				strokeWidth="1.4"
+				strokeLinecap="round"
+				strokeLinejoin="round"
+			/>
+		</svg>
+	)
+}
+
+export const gui = defineReactGUI<NotesApp>(({ state, client }) => (
+	<StrictMode>
+		<Notes state={state ?? initialState} actions={client} />
+	</StrictMode>
+))

@@ -1,76 +1,51 @@
-.icon-app {
-	display: flex;
-	flex-direction: column;
+[data-name="icon"],
+[data-name="browsing"] {
 	height: 100%;
 	width: 100%;
 	background: var(--window-bg);
 	color: var(--text);
 }
 
-.icon-bar {
+[data-name="bar"] {
 	flex: none;
-	display: flex;
-	align-items: center;
-	gap: 8px;
+	flex-wrap: nowrap;
 	padding: 6px 10px;
 	background: var(--surface);
 	border-bottom: 1px solid var(--rule);
 }
-.icon-name {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+[data-name="title"] {
 	font-size: 13px;
 	font-weight: 600;
 }
-.icon-name[data-draft="true"] {
+/* The unsaved draft. */
+[data-name="title"][data-tone="muted"] {
 	font-weight: 400;
+	color: inherit;
 	opacity: 0.6;
 }
-.icon-spacer {
-	flex: 1;
-}
-.icon-bar button[aria-pressed="true"] {
+[data-name="grid"][aria-pressed="true"] {
 	border-color: #6965db;
 	background: #6965db;
 	color: #fff;
 }
-.icon-bar input {
-	flex: 1;
-	min-width: 0;
-	box-sizing: border-box;
-}
-.icon-error,
-.icon-preview-error {
+[data-name="error"],
+[data-name="problem"] {
 	font-size: 12px;
-	color: var(--danger);
 }
-.icon-error {
+[data-name="error"] {
 	flex: none;
 	max-width: 35%;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
-.icon-body {
+[data-name="workspace"] {
 	position: relative;
-	flex: 1;
+	flex-wrap: nowrap;
 	min-height: 0;
-	display: flex;
 }
-.icon-workspace {
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	display: flex;
-}
+/* The canvas host. Excalidraw fills it. */
 .icon-editor {
 	position: relative;
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
+	height: 100%;
 	overflow: hidden;
 }
 
@@ -129,82 +104,61 @@
 	all: revert;
 }
 
-.icon-previews {
+[data-name="previews"] {
+	display: block;
 	flex: 0 0 clamp(190px, 23vw, 260px);
-	min-width: 0;
 	overflow-y: auto;
 	box-sizing: border-box;
 	padding: 14px;
 	border-left: 1px solid var(--rule);
 	background: var(--surface);
 }
-.icon-previews-heading {
-	display: flex;
-	flex-direction: column;
+[data-name="options"] {
 	gap: 12px;
 	padding-bottom: 12px;
 	border-bottom: 1px solid var(--rule);
 }
-.icon-previews-heading > div:first-child {
-	display: flex;
-	align-items: baseline;
+[data-name="output"] {
+	flex-wrap: nowrap;
 	justify-content: space-between;
-	gap: 8px;
 }
-.icon-previews-heading strong {
+[data-name="output"] strong {
 	font-size: 13px;
 }
-.icon-previews-heading span,
-.icon-previews-heading > label,
-.icon-previews > p {
+[data-name="note"],
+[data-name="options"] > label {
 	font-size: 11px;
 	opacity: 0.65;
 }
-.icon-previews-heading > label {
-	display: flex;
-	align-items: center;
+[data-name="previews"] > [data-name="note"] {
+	display: block;
+	margin: 1em 0;
+}
+[data-name="options"] > label {
 	gap: 6px;
 	cursor: pointer;
 }
-.icon-previews-heading > label input {
+[data-name="export-background"] {
 	margin: 0;
 }
-.icon-background-palette {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
-	min-width: 0;
-	margin: 0;
-	padding: 0;
-	border: 0;
-}
-.icon-background-palette > legend {
-	position: absolute;
-	width: 1px;
-	height: 1px;
-	overflow: hidden;
-	clip-path: inset(50%);
-	white-space: nowrap;
-}
-.icon-color-swatch,
-.icon-color-custom {
+[data-name="swatch"],
+[data-name="custom"] {
 	position: relative;
 	flex: none;
 	box-sizing: border-box;
 	width: 26px;
 	height: 26px;
-	margin: 0;
 	border: 1px solid rgb(0 0 0 / 20%);
 	border-radius: 50%;
 	box-shadow: inset 0 0 0 1px rgb(255 255 255 / 45%);
 	cursor: pointer;
 }
-.icon-color-swatch[data-selected="true"],
-.icon-color-custom[data-selected="true"] {
+[data-name="swatch"][aria-pressed="true"],
+[data-name="custom"][data-tone="accent"] {
 	outline: 2px solid #6965db;
 	outline-offset: 2px;
 }
-.icon-color-custom {
+[data-name="custom"] {
 	overflow: hidden;
 	background: conic-gradient(
 		from 90deg,
@@ -218,7 +172,7 @@
 		#ff3b30
 	);
 }
-.icon-color-custom input {
+[data-name="custom-color"] {
 	position: absolute;
 	inset: 0;
 	width: 100%;
@@ -226,23 +180,18 @@
 	opacity: 0;
 	cursor: pointer;
 }
-.icon-preview-error {
+[data-name="problem"] {
+	display: block;
 	padding-top: 10px;
 }
-.icon-preview-list {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
+[data-name="preview-list"] {
 	gap: 18px;
 	padding: 18px 0;
 }
-.icon-preview-tile {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
+[data-name="preview"] {
 	gap: 5px;
 }
-.icon-preview-tile > span {
+[data-name="preview-size"] {
 	font-size: 10px;
 	opacity: 0.55;
 	font-variant-numeric: tabular-nums;
@@ -276,9 +225,18 @@
 	height: 100%;
 }
 
-.icon-gallery {
-	flex: 1;
-	min-height: 0;
+/* The gallery covers the workspace, which keeps its scene and its size. Isolating
+   the canvas holds Excalidraw's own layers below the tiles; visibility cannot hide
+   it, since its buttons set their own. */
+[data-name="browsing"] [data-name="canvas"] {
+	isolation: isolate;
+}
+[data-name="browsing"] [data-name="previews"] {
+	visibility: hidden;
+}
+[data-name="tiles"] {
+	position: absolute;
+	inset: 0;
 	overflow-y: auto;
 	padding: 16px;
 	display: grid;
@@ -287,12 +245,12 @@
 	align-content: start;
 	background: var(--window-bg);
 }
-.icon-gallery-empty {
+[data-name="empty"] {
 	padding: 24px;
 	opacity: 0.5;
 	font-size: 13px;
 }
-.icon-tile {
+[data-name="tile"] {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -300,10 +258,11 @@
 	border: 1px solid var(--rule);
 	border-radius: 8px;
 	background: var(--surface);
-	color: inherit;
+	font: revert;
+	text-align: center;
 	cursor: pointer;
 }
-.icon-tile:hover {
+[data-name="tile"]:hover {
 	border-color: var(--text);
 }
 .icon-thumb {
@@ -320,24 +279,20 @@
 	width: 100%;
 	height: 100%;
 }
-.icon-tile-name {
+[data-name="tile-title"] {
 	font-size: 12px;
-	text-align: center;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
 @media (max-width: 700px) {
-	.icon-bar {
+	[data-name="bar"] {
 		gap: 5px;
 		padding-inline: 6px;
 	}
-	.icon-previews {
+	[data-name="previews"] {
 		flex-basis: 170px;
 		padding: 10px;
 	}
-	.icon-preview-list {
+	[data-name="preview-list"] {
 		gap: 14px;
 	}
 }

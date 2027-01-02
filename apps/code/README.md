@@ -6,6 +6,21 @@ Code is an editor and a toolchain in one app. It holds a gallery of projects, ed
 source over a JustFiles volume, type-checks and compiles a draft, runs it as a live preview,
 and installs the finished app.
 
+## Structure
+
+- `src/app.ts` owns the open project, its files and its last build, shared with the agent.
+- `src/view.ts` describes the gallery, the new project form, the settings and the editor as data.
+  Each screen is one tree, and no part of it needs React or the DOM.
+- `src/forms.ts` manages drafts, validation, busy states and deletion confirmation. A new
+  project's identifier follows its name until the user edits the identifier.
+- `src/gui.tsx` moves between the screens, one transition at a time.
+- `src/editor-view.tsx` coordinates reads, saves, builds, previews and installation.
+- `src/editor-screen.tsx` mounts CodeMirror, the file tree, the preview frame and its resize
+  handle, the icon image and the file chooser.
+- `src/gui.css` finds each part of a screen by its `data-name`.
+
+The editor stays mounted behind the settings, so its undo history and a running preview survive them.
+
 ## The devkit sysroot
 
 Code owns the fixed SDK that a draft compiles and type-checks against. `devkit-sysroot.ts`

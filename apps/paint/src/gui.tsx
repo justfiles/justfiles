@@ -1,10 +1,13 @@
 import type { Client } from '@justfiles/app'
 import { defineGUI, injectStyle } from '@justfiles/app/browser'
-import { StrictMode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { View } from '@justfiles/app/react'
+import type { Surface } from '@justfiles/app/view'
+import { StrictMode, useEffect, useRef, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
-import { initialState, type PaintApp, type PaintState, type Size, type Tool } from './app.ts'
+import { initialState, type PaintApp, type PaintState } from './app.ts'
 import { canvasToPngBase64, restore, snapshot, stampLine, stampPoint } from './bitmap.ts'
 import { BACKGROUND, CANVAS_H, CANVAS_W, drawOp, newDoc, newId, type Op, replay } from './doc.ts'
+import { createSaving } from './save.ts'
 import type { Store } from './state.ts'
 import {
 	createPaintStore,
@@ -13,6 +16,7 @@ import {
 	type PaintStoreState,
 	type PersistController
 } from './store.ts'
+import { type PaintMessage, screen } from './view.ts'
 
 // Layout only — every colour reads a platform token (`--surface`, `--rule`,
 // `--focus`, `--window-bg`), so the app matches the native chrome and gets dark
@@ -20,81 +24,62 @@ import {
 // hardcoded greys; Tailwind isn't served outside the standalone dev server, so in
 // the OS shell those classes were dead and the layout collapsed. `--paint-paper`
 // is the white drawing sheet (the exported PNG background, a document fact, not a
-// theme colour); `--paint-mat` is the shaded workspace behind it.
+// theme colour); `--paint-mat` is the shaded workspace behind it. Buttons are the
+// browser's own, not the host's keycap.
 injectStyle(
 	`
-.paint { display: flex; flex-direction: column; height: 100%; width: 100%; background: var(--window-bg); color: var(--text); --paint-paper: #ffffff; --paint-mat: color-mix(in srgb, var(--text) 12%, var(--window-bg)); }
+[data-name='paint'] { height: 100%; width: 100%; background: var(--window-bg); color: var(--text); --paint-paper: #ffffff; --paint-mat: color-mix(in srgb, var(--text) 12%, var(--window-bg)); }
+.view-plain { all: revert; }
 
-.paint-bar { display: flex; flex: none; align-items: center; gap: 6px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--rule); }
-.paint-btn { flex: none; padding: 1px 10px; font-size: 12px; }
-.paint-status { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; opacity: 0.6; }
-.paint-status[data-error="true"] { color: var(--danger); opacity: 1; }
+[data-name='bar'] { flex: none; flex-wrap: nowrap; gap: 6px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--rule); }
+[data-name='bar'] > button { flex: none; padding: 1px 10px; font-size: 12px; }
+[data-name='status'] { margin-left: auto; }
 
-.paint-body { display: flex; flex: 1; min-height: 0; }
+[data-name='body'] { flex-wrap: nowrap; min-height: 0; }
 
-.paint-tools { display: flex; flex: none; flex-direction: column; align-items: center; gap: 8px; width: 72px; padding: 10px 0; background: var(--surface); border-right: 1px solid var(--rule); }
-.paint-tool-group { display: flex; flex-direction: column; gap: 4px; }
-.paint-tool { width: 56px; padding: 4px 0; font-size: 11px; text-align: center; }
-.paint-tool[data-active="true"] { background: var(--focus); color: var(--on-focus); border-color: var(--focus); }
-.paint-sep { height: 1px; width: 60%; background: var(--rule); margin: 2px 0; }
-.paint-sizes { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.paint-size { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 22px; padding: 0; }
-.paint-size[data-active="true"] { background: var(--focus); border-color: var(--focus); }
-.paint-size-dot { border-radius: 50%; background: var(--text); }
-.paint-size[data-active="true"] .paint-size-dot { background: var(--on-focus); }
+[data-name='tools'] { flex: none; width: 72px; padding: 10px 0; background: var(--surface); border-right: 1px solid var(--rule); }
+[data-name='tool'] { width: 56px; padding: 4px 0; font-size: 11px; text-align: center; }
+[data-name='sizes']::before { content: ''; height: 1px; width: 43px; background: var(--rule); margin: 2px 0 6px; }
+[data-name='size'] { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 22px; padding: 0; }
+:is([data-name='tool'], [data-name='size'])[aria-pressed='true'] { background: var(--focus); color: var(--on-focus); border-color: var(--focus); }
+.paint-dot { display: block; border-radius: 50%; background: var(--text); }
+[aria-pressed='true'] .paint-dot { background: var(--on-focus); }
 
-.paint-mat { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 16px; background: var(--paint-mat); }
-.paint-canvas { display: block; background: var(--paint-paper); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25); image-rendering: pixelated; touch-action: none; cursor: crosshair; }
+[data-name='canvas'] { min-height: 0; overflow: auto; padding: 16px; background: var(--paint-mat); }
+[data-name='canvas'] canvas { display: block; background: var(--paint-paper); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25); image-rendering: pixelated; touch-action: none; cursor: crosshair; }
 
-.paint-colors { display: flex; flex: none; align-items: center; gap: 10px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--rule); }
-.paint-current { flex: none; width: 28px; height: 28px; border: 1px solid var(--rule); border-radius: 4px; }
-.paint-swatches { display: flex; gap: 4px; }
-.paint-swatch { width: 18px; height: 18px; padding: 0; border: 1px solid var(--rule); border-radius: 3px; }
-.paint-swatch[data-active="true"] { border: 2px solid var(--focus); }
-.paint-custom { margin-left: 4px; display: flex; align-items: center; gap: 6px; font-size: 11px; opacity: 0.75; }
-.paint-custom input { width: 24px; height: 24px; padding: 0; border: none; background: transparent; }
+[data-name='colors'] { flex: none; flex-wrap: nowrap; gap: 10px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--rule); }
+.paint-current { width: 28px; height: 28px; border: 1px solid var(--rule); border-radius: 4px; }
+[data-name='swatch'] { width: 18px; height: 18px; padding: 0; border: 1px solid var(--rule); border-radius: 3px; }
+[data-name='swatch'][aria-pressed='true'] { border: 2px solid var(--focus); }
+[data-name='colors'] label { flex-direction: row; align-items: center; gap: 6px; margin-left: 4px; font-size: 11px; opacity: 0.75; }
+[data-name='custom'] { width: 24px; height: 24px; padding: 0; border: none; background: transparent; }
 `,
 	'app-paint'
 )
-
-const TOOLS: { id: Tool; label: string }[] = [
-	{ id: 'pencil', label: 'Pencil' },
-	{ id: 'eraser', label: 'Eraser' },
-	{ id: 'fill', label: 'Fill' },
-	{ id: 'line', label: 'Line' },
-	{ id: 'rect', label: 'Rect' },
-	{ id: 'ellipse', label: 'Ellipse' }
-]
-
-const SIZES: Size[] = [1, 3, 5]
-
-const PALETTE = [
-	'#000000',
-	'#ffffff',
-	'#e64545',
-	'#f5b400',
-	'#3aa84a',
-	'#3b78e6',
-	'#7e3bd4',
-	'#8c5a2c'
-]
 
 const stateOrInitial = (value: unknown): PaintState =>
 	value && typeof value === 'object' && 'tool' in value ? (value as PaintState) : initialState
 
 export const gui = defineGUI<PaintApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: PaintState | null) =>
+	mount(element, state, { client }) {
+		const root = createRoot(element)
+		const saving = createSaving(async () => {
+			const canvas = element.querySelector('canvas')
+			if (!canvas) throw new Error('There is no canvas to save')
+			await client.save({ pngBase64: await canvasToPngBase64(canvas) })
+		})
+		const update = (next: unknown) =>
 			root.render(
 				<StrictMode>
-					<Paint state={stateOrInitial(next)} client={ctx.client} />
+					<Paint state={stateOrInitial(next)} client={client} saving={saving} />
 				</StrictMode>
 			)
-		render(state)
+		update(state)
 		return {
-			update: render,
+			update,
 			unmount() {
+				saving.dispose()
 				root.unmount()
 			}
 		}
@@ -108,7 +93,13 @@ interface Drag {
 	base: ImageData | null
 }
 
-function Paint({ state, client }: { state: PaintState; client: Client<PaintApp> }) {
+interface PaintProps {
+	state: PaintState
+	client: Client<PaintApp>
+	saving: ReturnType<typeof createSaving>
+}
+
+function Paint({ state, client, saving }: PaintProps) {
 	const canvasRef = useRef<HTMLCanvasElement>(null)
 	const dragRef = useRef<Drag | null>(null)
 	const clientRef = useRef(client)
@@ -131,13 +122,13 @@ function Paint({ state, client }: { state: PaintState; client: Client<PaintApp> 
 	}
 	const { store } = setup.current
 
-	const [busy, setBusy] = useState(false)
 	// React 19's native store subscription — avoids the use-sync-external-store
 	// CJS shim, whose `require('react')` breaks the react-external app bundle.
 	const canUndo = useSyncExternalStore(store.subscribe, () => store.getState().doc.ops.length > 0)
 	const canRedo = useSyncExternalStore(store.subscribe, () => store.getState().redo.length > 0)
+	const save = useSyncExternalStore(saving.subscribe, () => saving.state)
 
-	const { tool, size, color, lastSavedPath, lastError } = state
+	const { tool, size, color } = state
 
 	const getCtx = () => canvasRef.current?.getContext('2d', { willReadFrequently: true }) ?? null
 
@@ -257,53 +248,31 @@ function Paint({ state, client }: { state: PaintState; client: Client<PaintApp> 
 		if (drag) store.dispatch({ type: 'commit', op: drag.op })
 	}
 
-	const handleUndo = () => store.dispatch({ type: 'undo' })
-	const handleRedo = () => store.dispatch({ type: 'redo' })
-	const handleNew = () =>
-		store.dispatch({ type: 'commit', op: { id: newId(), kind: 'clear', color: BACKGROUND } })
-
-	const handleSave = async () => {
-		const canvas = canvasRef.current
-		if (!canvas || busy) return
-		setBusy(true)
-		try {
-			const pngBase64 = await canvasToPngBase64(canvas)
-			await client.save({ pngBase64 })
-		} finally {
-			setBusy(false)
+	const send = (message: PaintMessage) => {
+		switch (message.type) {
+			case 'new':
+				return store.dispatch({
+					type: 'commit',
+					op: { id: newId(), kind: 'clear', color: BACKGROUND }
+				})
+			case 'undo':
+			case 'redo':
+				return store.dispatch({ type: message.type })
+			case 'save':
+				return saving.send({ type: 'save' })
+			case 'tool':
+				return void client.setTool({ tool: message.tool })
+			case 'size':
+				return void client.setSize({ size: message.size })
+			case 'color':
+				return void client.setColor({ color: message.value })
 		}
 	}
 
-	const status = lastError ?? (lastSavedPath ? `Saved ${lastSavedPath}` : '')
-
-	return (
-		<div className="paint">
-			<header className="paint-bar">
-				<button type="button" className="paint-btn" onClick={handleNew}>
-					New
-				</button>
-				<button type="button" className="paint-btn" onClick={handleSave} disabled={busy}>
-					Save
-				</button>
-				<button type="button" className="paint-btn" onClick={handleUndo} disabled={!canUndo}>
-					Undo
-				</button>
-				<button type="button" className="paint-btn" onClick={handleRedo} disabled={!canRedo}>
-					Redo
-				</button>
-				<span className="paint-status" data-error={Boolean(lastError)}>
-					{busy ? 'Saving…' : status}
-				</span>
-			</header>
-
-			<div className="paint-body">
-				<Toolbar
-					tool={tool}
-					size={size}
-					onTool={(t) => void client.setTool({ tool: t })}
-					onSize={(s) => void client.setSize({ size: s })}
-				/>
-				<div className="paint-mat">
+	const surface = ({ name, id }: Surface) => {
+		switch (name) {
+			case 'canvas':
+				return (
 					<canvas
 						ref={canvasRef}
 						width={CANVAS_W}
@@ -312,88 +281,32 @@ function Paint({ state, client }: { state: PaintState; client: Client<PaintApp> 
 						onPointerMove={handlePointerMove}
 						onPointerUp={handlePointerUp}
 						onPointerCancel={handlePointerUp}
-						className="paint-canvas"
 					/>
-				</div>
-			</div>
-
-			<ColorStrip color={color} onColor={(c) => void client.setColor({ color: c })} />
-		</div>
-	)
-}
-
-function Toolbar(props: {
-	tool: Tool
-	size: Size
-	onTool: (t: Tool) => void
-	onSize: (s: Size) => void
-}) {
-	return (
-		<aside className="paint-tools">
-			<div className="paint-tool-group">
-				{TOOLS.map(({ id, label }) => (
-					<button
-						key={id}
-						type="button"
-						className="paint-tool"
+				)
+			case 'current': {
+				const label = `Current color ${color}`
+				return (
+					<div
+						className="paint-current"
+						role="img"
+						aria-label={label}
 						title={label}
-						aria-pressed={props.tool === id}
-						data-active={props.tool === id}
-						onClick={() => props.onTool(id)}
-					>
-						{label}
-					</button>
-				))}
-			</div>
-			<div className="paint-sep" aria-hidden />
-			<div className="paint-sizes">
-				{SIZES.map((value) => (
-					<button
-						key={value}
-						type="button"
-						className="paint-size"
-						title={`Size ${value}`}
-						aria-pressed={props.size === value}
-						data-active={props.size === value}
-						onClick={() => props.onSize(value)}
-					>
-						<span
-							className="paint-size-dot"
-							style={{ width: value * 2 + 2, height: value * 2 + 2 }}
-						/>
-					</button>
-				))}
-			</div>
-		</aside>
-	)
-}
-
-function ColorStrip(props: { color: string; onColor: (c: string) => void }) {
-	return (
-		<footer className="paint-colors">
-			<div
-				className="paint-current"
-				title={`Current color ${props.color}`}
-				style={{ background: props.color }}
-			/>
-			<div className="paint-swatches">
-				{PALETTE.map((c) => (
-					<button
-						key={c}
-						type="button"
-						className="paint-swatch"
-						title={c}
-						aria-pressed={props.color.toLowerCase() === c}
-						data-active={props.color.toLowerCase() === c}
-						onClick={() => props.onColor(c)}
-						style={{ background: c }}
+						style={{ background: color }}
 					/>
-				))}
-			</div>
-			<label className="paint-custom">
-				<span>Custom</span>
-				<input type="color" value={props.color} onChange={(e) => props.onColor(e.target.value)} />
-			</label>
-		</footer>
+				)
+			}
+			case 'dot': {
+				const diameter = Number(id) * 2 + 2
+				return <span className="paint-dot" style={{ width: diameter, height: diameter }} />
+			}
+		}
+	}
+
+	return (
+		<View
+			node={screen(state, save, { undo: canUndo, redo: canRedo })}
+			send={send}
+			surface={surface}
+		/>
 	)
 }

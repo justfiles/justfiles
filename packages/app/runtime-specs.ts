@@ -17,6 +17,7 @@ export const sdkRuntimeSpecs: readonly string[] = [
 	'@justfiles/app',
 	'@justfiles/app/browser',
 	'@justfiles/app/react',
+	'@justfiles/app/view',
 	'@justfiles/app/capabilities/volume',
 	'@justfiles/app/capabilities/notify',
 	'@justfiles/app/capabilities/email',

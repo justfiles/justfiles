@@ -1,4 +1,14 @@
-import type { AppController, AppInspection } from '@justfiles/app'
+import {
+	type AppController,
+	type AppInspection,
+	appBundleFromMemory,
+	createAppController,
+	defineApp,
+	kernel,
+	type Sandbox
+} from '@justfiles/app'
+import { volume } from '@justfiles/fs'
+import { memStore } from '@justfiles/fs/mem'
 import { Hono } from 'hono'
 import { describe, expect, test, vi } from 'vitest'
 import { createAppActionsGateway } from './app-actions-gateway.ts'
@@ -197,5 +207,112 @@ describe('app actions gateway', () => {
 			expect(response.status).toBe(400)
 			expect(await json(response)).toMatchObject({ error: { code: 'invalid_request' } })
 		}
+	})
+})
+
+// The same routes over the real controller and kernel, as the worker wires them.
+describe('app actions gateway over a real kernel', () => {
+	const text = {
+		'~standard': {
+			version: 1 as const,
+			vendor: 'test',
+			types: undefined as unknown as { input: { text: string }; output: { text: string } },
+			validate: (input: unknown) =>
+				typeof (input as { text?: unknown }).text === 'string'
+					? { value: input as { text: string } }
+					: { issues: [{ message: 'expected text' }] }
+		}
+	}
+	const notes = defineApp({
+		init: { notes: [] as string[] },
+		update: (t) => ({
+			add: t.on(text, (state, { text }) => ({ notes: [...state.notes, text] })),
+			imported: t.commit(text, (state, { text }) => ({ notes: [...state.notes, text] }))
+		}),
+		procedures: (p) => ({
+			importNote: p.procedure({
+				audience: 'agent',
+				schema: text,
+				async run(params, app) {
+					const { seq } = await app.dispatch({ type: 'imported', params })
+					return app.settled(seq)
+				}
+			}),
+			loadDraft: p.procedure({ audience: 'gui', schema: text, run: () => 'draft' })
+		})
+	})
+	const sandboxes: Record<string, Sandbox> = {
+		'test.notes': {
+			run: (message, ctx) => notes.dispatch(message, ctx as { state: typeof notes.initialState }),
+			initialState: async () => notes.initialState,
+			actions: async () => notes.actions,
+			runProcedure: (name, params, app) => notes.runProcedure(name, params, app)
+		},
+		'test.closed': { run: async () => ({ result: 'ran' }), actions: async () => ({}) }
+	}
+
+	async function serve() {
+		const k = kernel({
+			fs: volume(memStore()),
+			clock: {},
+			sandbox: async ({ appId }) => sandboxes[appId]!
+		})
+		for (const id of Object.keys(sandboxes))
+			await k.install(appBundleFromMemory({ id, name: id, app: '// test' }))
+		const controller = createAppController(k, { windows: { open() {}, close() {} } })
+		const app = createAppActionsGateway({ controller: () => controller, log: () => {} })
+		const run = async (appId: string, action: string, params: unknown) => {
+			const response = await app.request(`/${appId}/actions/${encodeURIComponent(action)}`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(params)
+			})
+			return { status: response.status, body: await json(response) }
+		}
+		return { k, app, controller, run }
+	}
+
+	test('runs public and agent actions, and a procedure still commits privately', async () => {
+		const { app, run } = await serve()
+		expect(await json(await app.request('/test.notes'))).toMatchObject({
+			actions: { add: { kind: 'handler' }, importNote: { audience: 'agent' } }
+		})
+		expect(await run('test.notes', 'add', { text: 'one' })).toEqual({
+			status: 200,
+			body: { result: { notes: ['one'] } }
+		})
+		expect(await run('test.notes', 'importNote', { text: 'two' })).toEqual({
+			status: 200,
+			body: { result: { notes: ['one', 'two'] } }
+		})
+		expect(await run('test.notes', 'add', { text: 3 })).toMatchObject({
+			status: 400,
+			body: { error: { code: 'invalid_params' } }
+		})
+	})
+
+	test('refuses private, GUI-only, inherited and undeclared actions', async () => {
+		const { k, controller, run } = await serve()
+		for (const [appId, action] of [
+			['test.notes', 'imported'],
+			['test.notes', 'loadDraft'],
+			['test.notes', '__cmd/imported'],
+			['test.notes', '__sub/imported'],
+			['test.notes', 'constructor'],
+			['test.notes', '__proto__'],
+			['test.closed', 'anything']
+		] as const) {
+			// A body cannot claim another caller: it is only ever the params.
+			const params = { text: 'forged', actor: 'gui' }
+			expect(await run(appId, action, params), action).toMatchObject({
+				status: 404,
+				body: { error: { code: 'action_not_found' } }
+			})
+			// Ghost reaches the controller without the gateway's lookup.
+			await expect(controller.run(appId, action, params), action).rejects.toThrow(
+				`unknown action: ${action}`
+			)
+		}
+		expect(await k.state('test.notes')).toEqual({ notes: [] })
 	})
 })

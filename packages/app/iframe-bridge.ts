@@ -60,7 +60,8 @@ export function guiHost(port: MessagePort, host: FrameHost) {
 			return
 
 		const id = message.id
-		const action = message.action as Message
+		// The frame names an action and its params. Who is calling is the host's to say.
+		const action: Message = { type: message.action.type, params: message.action.params }
 		void (async () => {
 			try {
 				const result = await host.invoke(action)

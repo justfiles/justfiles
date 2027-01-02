@@ -1,16 +1,24 @@
-/* The app's own layout, scoped under `.files` and injected on import. Colours come
-   from the platform tokens (`--surface`, `--rule`, `--focus`); the platform sheet
-   (`@justfiles/design/mac`) handles native control defaults, which the rows override. */
-.files {
-	display: flex;
+/* The app's own layout, scoped under `.files` and injected on import. view.ts names each
+   part of the tree, and the `.files-*` classes are the elements inside its surfaces. Colours
+   come from the platform tokens (`--surface`, `--rule`, `--focus`). */
+.files,
+.files [data-name="panes"] {
 	height: 100%;
 	width: 100%;
 }
-.files-sidebar {
-	display: flex;
-	flex-direction: column;
+.files [data-name="panes"],
+.files [data-name="main-head"],
+.files [data-name="meta"] {
+	flex-wrap: nowrap;
+}
+/* The content of these surfaces takes part in the layout around them. */
+.files [data-name="tree"],
+.files [data-name="resizer"] {
+	display: contents;
+}
+.files [data-name="sidebar"] {
 	flex: none;
-	width: 224px;
+	width: var(--sidebar-width);
 	overflow: hidden;
 	background: var(--surface);
 	border-right: 1px solid var(--rule);
@@ -38,27 +46,20 @@
 .files-resizer.dragging::after {
 	background: var(--focus);
 }
-.files-head {
-	display: flex;
+.files [data-name="head"],
+.files [data-name="main-head"] {
 	flex: none;
-	align-items: center;
-	gap: 8px;
 	padding: 6px 12px;
 }
-.files-main-head {
-	display: flex;
-	flex: none;
-	align-items: baseline;
-	gap: 16px;
-	padding: 6px 12px;
+.files [data-name="main-head"] {
 	border-bottom: 1px solid var(--rule);
 }
-.files-title,
-.files-main-name {
+.files [data-name="title"],
+.files [data-name="main-name"] {
 	font-weight: 500;
 }
 /* The "All files" badge shown while ⌘⇧. has revealed the whole volume. */
-.files-mode {
+.files [data-name="mode"] {
 	margin-left: auto;
 	padding: 1px 6px;
 	border-radius: 4px;
@@ -71,51 +72,49 @@
 /* Right-hand metadata cluster: pushed to the far edge, it owns the leftover
    width so the long path truncates here instead of crowding the name. The path
    shrinks; the fixed-width size never does. */
-.files-meta {
-	display: flex;
+.files [data-name="meta"] {
 	flex: 0 1 auto;
-	min-width: 0;
 	margin-left: auto;
-	align-items: baseline;
-	gap: 8px;
-	font-size: 11px;
-	opacity: 0.5;
 }
-.files-path {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.files-size {
+.files [data-name="size"] {
 	flex: none;
 	font-variant-numeric: tabular-nums;
 }
-.files-size::before {
+.files [data-name="size"]::before {
 	content: "·";
 	margin-right: 8px;
 }
-.files-main-name {
-	flex: 0 1 auto;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+.files [data-name="meta"],
+.files [data-name="truncated"],
+.files [data-name="note"],
+.files [data-name="empty"] {
+	color: inherit;
+	opacity: 0.5;
 }
-.files-error {
+.files [data-name="empty"],
+.files [data-name="hint"],
+.files [data-name="tree-error"] {
+	font-size: 12px;
+}
+.files [data-name="hint"],
+.files [data-name="tree-error"] {
+	display: block;
+	margin: 12px 0;
 	padding: 0 12px 8px;
-	font-size: 12px;
-	color: var(--danger);
 }
-.files-hint {
+.files [data-name="hint"] {
 	padding: 4px 12px;
-	font-size: 12px;
+	color: inherit;
 	opacity: 0.6;
 }
-.files-tree-wrap {
-	flex: 1;
+.files [data-name="tree-error"] {
+	max-height: 30%;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+.files [data-name="tree-pane"] {
+	display: block;
 	min-height: 0;
-	min-width: 0;
 	overflow: hidden;
 	/* Containing block for the absolutely-positioned tree below. */
 	position: relative;
@@ -141,49 +140,44 @@
 	--trees-font-size-override: 12px;
 	--trees-padding-inline-override: 6px;
 }
-.files-main {
-	display: flex;
-	flex-direction: column;
-	flex: 1;
-	min-width: 0;
+.files [data-name="main"] {
 	background: var(--window-bg);
 	color: var(--text);
 }
-.files-preview {
-	flex: 1;
+/* Its children are runs of one text, so they flow instead of stacking. */
+.files [data-name="preview"] {
+	display: block;
 	min-height: 0;
-	margin: 0;
 	overflow: auto;
 	padding: 12px;
-	background: transparent;
-	color: inherit;
 	white-space: pre-wrap;
 	word-break: break-word;
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 12px;
 	line-height: 1.45;
 }
-.files-truncated {
+.files [data-name="truncated"] {
 	display: block;
 	padding-top: 8px;
-	opacity: 0.5;
 }
 .files-image {
 	/* Fit the preview pane without upscaling past the image's own size; the
-	   surrounding <pre> scrolls if the natural size is larger. */
+	   surrounding preview pane scrolls if the natural size is larger. */
 	display: block;
 	max-width: 100%;
 	height: auto;
 	object-fit: contain;
 }
-.files-muted {
-	opacity: 0.5;
+/* The rows of the platform's `ds-menu`, which finds its own by class. */
+.files [data-name="delete"] {
+	padding: var(--menu-item-padding-y) var(--menu-item-padding-x);
+	cursor: default;
+	white-space: nowrap;
+	line-height: 1.4;
 }
-.files-empty {
-	display: flex;
-	height: 100%;
-	align-items: center;
-	justify-content: center;
-	font-size: 12px;
-	opacity: 0.5;
+.files [data-name="delete"]:hover,
+.files [data-name="delete"]:focus-visible {
+	background: var(--focus);
+	color: var(--on-focus);
+	outline: none;
 }

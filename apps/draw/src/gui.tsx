@@ -7,14 +7,25 @@ import {
 } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
 import type { Client } from '@justfiles/app'
-import { defineGUI } from '@justfiles/app/browser'
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
+import { defineReactGUI, type GUIProps, View } from '@justfiles/app/react'
+import type { Surface } from '@justfiles/app/view'
+import { createDraft } from '@justfiles/drawing'
+import {
+	StrictMode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useReducer,
+	useRef,
+	useState
+} from 'react'
+import { flushSync } from 'react-dom'
 import { DRAFT_PATH, type DrawApp, type DrawState } from './app.ts'
 import './gui.css'
-import { orderFrames, type PresentAPI, Presenter } from './present.tsx'
+import { orderFrames, type PresentAPI, Presentation } from './present.tsx'
+import { type DrawMessage, screen, titleOf } from './view.ts'
+import { type DrawWindow, drawWindow, type WindowMessage } from './window.ts'
 
-const EXT = '.excalidraw'
 const AUTOSAVE_MS = 800
 
 // A blank scene, written to the draft on "New" so an empty draft survives reload.
@@ -26,8 +37,6 @@ const EMPTY_SCENE = JSON.stringify({
 	appState: {},
 	files: {}
 })
-
-const titleOf = (path: string) => path.slice(1, -EXT.length)
 
 // A cheap fingerprint of the persisted scene. serializeAsJSON writes elements,
 // the canvas background, and embedded files — so the dirty check must react to
@@ -65,14 +74,11 @@ function parseScene(json: string): SceneData {
 	}
 }
 
-// A saved drawing plus the scene bytes needed to draw its thumbnail.
-type GalleryItem = { path: string; title: string; json: string }
-
 // One gallery tile's preview: render the scene to an SVG (headless — no editor
-// instance) and drop it into the host div. Naive by design: every tile exports
+// instance) and drop it into the host element. Naive by design: every tile exports
 // on mount, no caching.
 function Thumbnail({ json }: { json: string }) {
-	const hostRef = useRef<HTMLDivElement>(null)
+	const hostRef = useRef<HTMLSpanElement>(null)
 	useEffect(() => {
 		let alive = true
 		void (async () => {
@@ -95,33 +101,34 @@ function Thumbnail({ json }: { json: string }) {
 			alive = false
 		}
 	}, [json])
-	return <div className="draw-thumb" ref={hostRef} />
+	return <span className="draw-thumb" ref={hostRef} />
 }
+
+const reduce = (state: DrawWindow, message: WindowMessage) =>
+	drawWindow.update(state, message).state
 
 interface DrawProps {
 	state: DrawState
 	actions: Client<DrawApp>
+	dialog: GUIProps<DrawApp>['dialog']
 }
 
-function Draw({ state, actions }: DrawProps) {
-	const { openPath, error } = state
+function Draw({ state, actions, dialog }: DrawProps) {
+	const { openPath } = state
 
 	// Excalidraw reads `initialData` once per mount, so switching documents bumps
 	// `docKey` to force a clean remount with the new scene.
 	const [initialData, setInitialData] = useState<SceneData>(null)
 	const [docKey, setDocKey] = useState<string | null>(null)
 
-	// Gallery view (null = editing on the canvas) + the "Save as…" name prompt.
-	const [gallery, setGallery] = useState<GalleryItem[] | null>(null)
-	const [presenting, setPresenting] = useState(false)
-	const [naming, setNaming] = useState(false)
-	const [nameValue, setNameValue] = useState('')
-
-	// Force a reload of the draft even when openPath is unchanged (New on a draft).
-	const [reloadSeq, setReloadSeq] = useState(0)
+	const [view, dispatch] = useReducer(reduce, drawWindow.init)
+	const { naming, saving, gallery, deck } = view
+	// The scene of each drawing in the gallery by path, for its thumbnail.
+	const [scenes, setScenes] = useState<ReadonlyMap<string, string>>(new Map())
 
 	const apiRef = useRef<ExcalidrawAPI | null>(null)
 	const canvasHostRef = useRef<HTMLDivElement | null>(null)
+	const openPathRef = useRef(openPath) // the document asked for, which may still be loading
 	const pathRef = useRef<string>(DRAFT_PATH) // file the canvas autosaves to
 	const dirtyRef = useRef(false)
 	// Signature of the last loaded/saved scene, or null right after a (re)load — the
@@ -141,8 +148,6 @@ function Draw({ state, actions }: DrawProps) {
 		)
 	}, [])
 
-	const hasContent = useCallback(() => (apiRef.current?.getSceneElements().length ?? 0) > 0, [])
-
 	// Persist the dirty canvas to its file. Correctness comes from flush-if-dirty
 	// on every transition (switch, New, hide); the debounce is only a perf win.
 	const flush = useCallback(async () => {
@@ -151,38 +156,60 @@ function Draw({ state, actions }: DrawProps) {
 		await actions.save({ path: pathRef.current, json: sceneJson() })
 	}, [actions, sceneJson])
 
-	// Load a document's scene into the canvas (a fresh remount). A token drops
-	// stale reads if the user switches documents mid-flight.
-	const loadDoc = useCallback(
-		async (path: string | null) => {
-			const target = path ?? DRAFT_PATH
-			// A (re)load remounts Excalidraw, so a running presentation would be left
-			// holding a dead API handle and the old document's slides — leave it first.
-			setPresenting(false)
+	// Put a document on the canvas (a fresh remount), after saving what the last one
+	// still holds. It is drawn at once, so pathRef always names the scene on the canvas.
+	const show = useCallback(
+		(target: string, json: string) => {
+			if (pathRef.current !== target) void flush()
 			const token = ++loadTokenRef.current
-			const { json } = await actions.readScene({ path: target })
-			if (loadTokenRef.current !== token) return
-			const data = parseScene(json)
 			pathRef.current = target
 			dirtyRef.current = false
 			// Drop the baseline; the fresh mount's first onChange re-establishes it, so
 			// that mount-time change (same scene) doesn't immediately mark it dirty.
 			sigRef.current = null
-			setInitialData(data)
-			setDocKey(`${target}#${token}`)
+			flushSync(() => {
+				// The name asked for was for the last document.
+				dispatch({ type: 'cancelName' })
+				setInitialData(parseScene(json))
+				setDocKey(`${target}#${token}`)
+			})
 		},
-		[actions]
+		[flush]
 	)
 
-	// The single load driver: launch, agent/GUI open/newDraft (openPath changes),
-	// and forced draft reloads (reloadSeq). The draft is durable: it autosaves like
-	// app-notes' body and is NOT wiped on boot, so an unsaved sketch survives a
-	// reload or an iframe remount (frieren recreates app frames on reload/detach).
-	// New is the only thing that clears it.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadSeq is a manual reload trigger.
+	// Load a document's scene into the canvas. A token drops stale reads if the
+	// user switches documents mid-flight.
+	const loadDoc = useCallback(
+		async (path: string | null) => {
+			openPathRef.current = path
+			const target = path ?? DRAFT_PATH
+			// A (re)load remounts Excalidraw, so a running presentation would be left
+			// holding a dead API handle and the old document's slides — leave it first.
+			dispatch({ type: 'exit' })
+			const token = ++loadTokenRef.current
+			const { json } = await actions.readScene({ path: target })
+			if (loadTokenRef.current === token) show(target, json)
+		},
+		[actions, show]
+	)
+
+	// The single load driver: launch and agent/GUI open/newDraft (openPath changes).
+	// The draft is durable: it autosaves like app-notes' body and is NOT wiped on
+	// boot, so an unsaved sketch survives a reload or an iframe remount (frieren
+	// recreates app frames on reload/detach). New is the only thing that clears it.
 	useEffect(() => {
 		void loadDoc(openPath)
-	}, [openPath, reloadSeq, loadDoc])
+	}, [openPath, loadDoc])
+
+	// Closing drops a pending load or answer. Excalidraw empties its scene as it
+	// unmounts, so the last edits are saved before that, in a layout effect.
+	useLayoutEffect(
+		() => () => {
+			loadTokenRef.current++
+			void flush()
+		},
+		[flush]
+	)
 
 	// Excalidraw fires onChange constantly (selection, scroll, zoom). Gate autosave
 	// on a real change to the persisted scene (elements, background, or files),
@@ -208,69 +235,70 @@ function Draw({ state, actions }: DrawProps) {
 		[flush]
 	)
 
-	const onNew = useCallback(async () => {
-		await flush()
-		setGallery(null)
-		// Only an unsaved draft with content can lose work; a named drawing is
-		// already autosaved, and an empty draft has nothing to lose.
-		if (openPath === null && hasContent() && !window.confirm('Discard the current drawing?')) return
-		await actions.save({ path: DRAFT_PATH, json: EMPTY_SCENE })
-		dirtyRef.current = false
-		if (openPath !== null) await actions.newDraft({})
-		else setReloadSeq((n) => n + 1)
-	}, [flush, openPath, hasContent, actions])
+	// New and the name prompt, which work on the draft in several steps.
+	const [draft] = useState(() => {
+		const scene = () =>
+			apiRef.current && openPathRef.current === null && pathRef.current === DRAFT_PATH
+				? sceneJson()
+				: null
+		return createDraft({ path: DRAFT_PATH, empty: EMPTY_SCENE }, actions, {
+			load: () => loadTokenRef.current,
+			flush,
+			scene,
+			confirm: () =>
+				dialog
+					.confirm({
+						title: 'Discard the unsaved draft?',
+						body: 'A new drawing replaces it. Save the draft under a name to keep it.',
+						confirmLabel: 'Discard',
+						destructive: true
+					})
+					.catch(() => false),
+			clear(shown) {
+				dispatch({ type: 'gallery', drawings: null })
+				if (shown) show(DRAFT_PATH, EMPTY_SCENE)
+			},
+			saving: (value) => dispatch({ type: 'saving', value }),
+			saved: () => dispatch({ type: 'cancelName' })
+		})
+	})
 
 	// Frames are the slides, so a scene without frames has nothing to present.
 	const onPresent = useCallback(async () => {
 		await flush()
 		const api = apiRef.current
 		if (!api) return
-		if (orderFrames(api.getSceneElements()).length === 0) {
-			window.alert('Frame each slide first (the Frame tool, F).')
+		const slides = orderFrames(api.getSceneElements()).length
+		if (slides === 0) {
+			void dialog
+				.alert({ title: 'Frame each slide first', body: 'Use the Frame tool (F).' })
+				.catch(() => {})
 			return
 		}
-		setPresenting(true)
-	}, [flush])
+		dispatch({ type: 'present', slides })
+	}, [flush, dialog])
 
 	const onSave = useCallback(async () => {
 		await flush()
 		// Save only prompts for a draft; a named drawing autosaves continuously.
-		if (openPath === null) {
-			setNameValue('')
-			setNaming(true)
-		}
-	}, [flush, openPath])
+		if (openPathRef.current === null) dispatch({ type: 'name', value: '' })
+	}, [flush])
 
-	const submitName = useCallback(async () => {
-		const name = nameValue.trim()
-		if (!name) return
-		const { path } = await actions.promote({ name, json: sceneJson() })
-		dirtyRef.current = false
-		setNaming(false)
-		await actions.open({ path }) // stay on the now-named drawing
-	}, [nameValue, sceneJson, actions])
-
-	// Toggle the gallery. Opening it flushes the canvas, lists every saved drawing
-	// and reads each scene up front so its thumbnail can render.
-	const toggleGallery = useCallback(async () => {
-		if (gallery) return setGallery(null)
+	// Opening the gallery flushes the canvas, lists every saved drawing and reads
+	// each scene up front so its thumbnail can render.
+	const browse = useCallback(async () => {
 		await flush()
-		const saved = await actions.list({})
-		const items = await Promise.all(
-			saved.map(async ({ path, title }) => {
-				const { json } = await actions.readScene({ path })
-				return { path, title, json }
-			})
-		)
-		setGallery(items)
-	}, [gallery, flush, actions])
+		const drawings = await actions.list({})
+		const read = await Promise.all(drawings.map(({ path }) => actions.readScene({ path })))
+		setScenes(new Map(read.map(({ path, json }) => [path, json])))
+		dispatch({ type: 'gallery', drawings })
+	}, [flush, actions])
 
-	// Open a drawing picked from the gallery: leave the gallery (remounts the
-	// canvas) and let the openPath change drive the load. No flush — the canvas is
-	// unmounted in gallery view, so nothing is dirty.
+	// Open a drawing picked from the gallery: leave the gallery and let the openPath
+	// change drive the load. The one already open is still on the canvas.
 	const openDrawing = useCallback(
 		async (path: string) => {
-			setGallery(null)
+			dispatch({ type: 'gallery', drawings: null })
 			await actions.open({ path })
 		},
 		[actions]
@@ -313,11 +341,10 @@ function Draw({ state, actions }: DrawProps) {
 	// Drive alignment on the events that move/resize the canvas: a resize (via
 	// ResizeObserver, one frame later so layout has settled) and pointer entry
 	// (covers a window drag — which fires no resize event — since a stroke always
-	// starts by moving the cursor into the canvas). Gated on canvas view (the host
-	// is unmounted in the gallery).
+	// starts by moving the cursor into the canvas).
 	useEffect(() => {
 		const host = canvasHostRef.current
-		if (gallery || !host) return
+		if (!host) return
 		let raf = 0
 		const schedule = () => {
 			cancelAnimationFrame(raf)
@@ -331,130 +358,84 @@ function Draw({ state, actions }: DrawProps) {
 			ro.disconnect()
 			window.removeEventListener('resize', schedule)
 		}
-	}, [gallery, alignCanvas])
+	}, [alignCanvas])
 
 	useEffect(() => {
 		document.title = openPath ? titleOf(openPath) : 'Untitled — Draw'
 	}, [openPath])
 
-	return (
-		<div className="draw" data-presenting={presenting}>
-			<div className="draw-bar">
-				{naming ? (
-					<>
-						<input
-							// biome-ignore lint/a11y/noAutofocus: a name prompt focuses its field on open by design.
-							autoFocus
-							placeholder="Drawing name…"
-							value={nameValue}
-							onChange={(e) => setNameValue(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === 'Enter') void submitName()
-								else if (e.key === 'Escape') setNaming(false)
-							}}
-						/>
-						<button type="button" onClick={() => void submitName()}>
-							Save
-						</button>
-						<button type="button" onClick={() => setNaming(false)}>
-							Cancel
-						</button>
-					</>
-				) : (
-					<>
-						<span className="draw-name" data-draft={openPath === null}>
-							{gallery ? 'Gallery' : openPath ? titleOf(openPath) : 'Untitled draft'}
-						</span>
-						{error ? <span className="draw-error">{error}</span> : null}
-						<span className="draw-spacer" />
-						<button type="button" onClick={() => void onNew()}>
-							New
-						</button>
-						<button type="button" onClick={() => void toggleGallery()}>
-							{gallery ? 'Close' : 'Gallery'}
-						</button>
-						{gallery ? null : (
-							<>
-								<button type="button" onClick={() => void onPresent()}>
-									Present
-								</button>
-								<button type="button" onClick={() => void onSave()}>
-									Save
-								</button>
-							</>
-						)}
-					</>
-				)}
-			</div>
+	const draftError = (error: unknown) =>
+		dialog
+			.alert({
+				title: 'Could not update the draft',
+				body: error instanceof Error ? error.message : String(error)
+			})
+			.catch(() => {})
 
-			<div className="draw-body">
-				{gallery ? (
-					<div className="draw-gallery">
-						{gallery.length === 0 ? (
-							<div className="draw-gallery-empty">No saved drawings yet</div>
-						) : (
-							gallery.map((d) => (
-								<button
-									type="button"
-									key={d.path}
-									className="draw-tile"
-									onClick={() => void openDrawing(d.path)}
-								>
-									<Thumbnail json={d.json} />
-									<span className="draw-tile-name">{d.title}</span>
-								</button>
-							))
-						)}
-					</div>
-				) : (
-					<div className="draw-canvas" ref={canvasHostRef} onPointerEnter={alignCanvas}>
-						{docKey ? (
-							<Excalidraw
-								key={docKey}
-								excalidrawAPI={(api: unknown) => {
-									apiRef.current = api as ExcalidrawAPI
-								}}
-								initialData={initialData as never}
-								onChange={(elements: readonly unknown[], appState: unknown, files: unknown) =>
-									handleChange(
-										elements,
-										appState as Record<string, unknown>,
-										files as Record<string, unknown>
-									)
-								}
-							/>
-						) : null}
-						{presenting && apiRef.current ? (
-							<Presenter
-								api={apiRef.current}
-								host={canvasHostRef.current}
-								onExit={() => setPresenting(false)}
-							/>
-						) : null}
-					</div>
-				)}
+	const send = (message: DrawMessage) => {
+		switch (message.type) {
+			case 'new':
+				return void draft.discard().catch(draftError)
+			case 'browse':
+				return void browse()
+			case 'open':
+				return void openDrawing(message.path)
+			case 'startPresenting':
+				return void onPresent()
+			case 'save':
+				return void onSave()
+			case 'submitName':
+				return void draft.promote(naming ?? '').catch(draftError)
+			default:
+				dispatch(message)
+		}
+	}
+
+	const surface = ({ name, id = '' }: Surface) => {
+		if (name === 'thumbnail') return <Thumbnail json={scenes.get(id) ?? ''} />
+		if (name !== 'canvas') return
+		return (
+			<div
+				className="draw-canvas"
+				ref={canvasHostRef}
+				inert={saving || gallery !== null}
+				onPointerEnter={alignCanvas}
+			>
+				{docKey ? (
+					<Excalidraw
+						key={docKey}
+						excalidrawAPI={(api: unknown) => {
+							apiRef.current = api as ExcalidrawAPI
+						}}
+						initialData={initialData as never}
+						onChange={(elements: readonly unknown[], appState: unknown, files: unknown) =>
+							handleChange(
+								elements,
+								appState as Record<string, unknown>,
+								files as Record<string, unknown>
+							)
+						}
+					/>
+				) : null}
+				{deck && apiRef.current ? (
+					<Presentation
+						api={apiRef.current}
+						host={canvasHostRef.current}
+						slide={deck.slide}
+						send={dispatch}
+					/>
+				) : null}
 			</div>
-		</div>
-	)
+		)
+	}
+
+	return <View node={screen(state, view)} send={send} surface={surface} />
 }
 
 const INITIAL: DrawState = { openPath: null, error: null }
 
-export const gui = defineGUI<DrawApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: DrawState | null) =>
-			root.render(
-				<StrictMode>
-					<Draw state={next ?? INITIAL} actions={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<DrawApp>(({ state, client, dialog }) => (
+	<StrictMode>
+		<Draw state={state ?? INITIAL} actions={client} dialog={dialog} />
+	</StrictMode>
+))

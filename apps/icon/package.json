@@ -21,6 +21,7 @@
 	"dependencies": {
 		"@excalidraw/excalidraw": "^0.18.0",
 		"@justfiles/app": "workspace:*",
+		"@justfiles/drawing": "workspace:*",
 		"valibot": "^1.1.0"
 	},
 	"peerDependencies": {

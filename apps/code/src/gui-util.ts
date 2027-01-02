@@ -1,4 +1,4 @@
-import { type CodeState, type CodeStatus, initialState, isCodeState } from './app'
+import { type CodeState, initialState, isCodeState } from './app'
 
 export type Project = { slug: string; name: string }
 
@@ -14,15 +14,6 @@ export type SourceView = {
 export const stateOrInitial = (value: unknown): CodeState =>
 	isCodeState(value) ? value : initialState
 
-export const STATUS: Record<CodeStatus, { label: string; className: string }> = {
-	idle: { label: 'Idle', className: 'is-idle' },
-	updating: { label: 'Updating', className: 'is-updating' },
-	building: { label: 'Building', className: 'is-building' },
-	live: { label: 'Live', className: 'is-live' },
-	'needs-fixes': { label: 'Needs fixes', className: 'is-needs-fixes' },
-	crashed: { label: 'Crashed', className: 'is-crashed' }
-}
-
 export const ICON_PLACEHOLDER =
 	'data:image/svg+xml,' +
 	encodeURIComponent(
@@ -34,16 +25,6 @@ export const ICON_PLACEHOLDER =
 			`<rect x="18" y="18" width="28" height="28" rx="7"/><path d="M23 41l7-8 4 4 5-6 6 10"/></g>` +
 			`<circle cx="27" cy="27" r="2.5" fill="#b3b3ba"/></svg>`
 	)
-
-export function fallbackText(
-	state: CodeState,
-	source: SourceView
-): { text: string; error: boolean } {
-	if (state.files.length === 0) return { text: 'Empty project.', error: false }
-	if (!state.selectedPath) return { text: 'Select a file to edit.', error: false }
-	if (source.error) return { text: source.error, error: true }
-	return { text: 'Loading…', error: false }
-}
 
 export function createWriter(write: (path: string, content: string) => Promise<void>, ms: number) {
 	let timer: ReturnType<typeof setTimeout> | undefined

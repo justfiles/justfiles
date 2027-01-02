@@ -21,6 +21,22 @@ deleted. Its scene-space camera bounds are saved in an ignored root-level `icon`
 so projects remain valid `.excalidraw` JSON and gallery previews reproduce the same composition.
 The grid toggle rides along in the same object.
 
+## Source
+
+- `src/app.ts` owns which project is open and the last save error, shared with Ghost.
+- `src/window.ts` keeps the name being typed, the gallery, the export under way and the output
+  options private to one window.
+- `src/view.ts` describes the bar, name prompt, gallery and output panel as one tree of data. It
+  and the window module run without React or the DOM, and neither holds a scene.
+- `src/gui.tsx` owns the Excalidraw canvas and its camera, loading, autosave, the output window
+  over the canvas, previews, thumbnails and downloads, and asks through the host's dialogs.
+- `src/gui.css` finds each part of the tree by its `data-name`.
+
+The canvas stays mounted under the gallery, because Excalidraw drops its scene when it unmounts.
+`@justfiles/drawing` holds the steps of New and of saving under a name, shared by Draw and Icon.
+New asks before it replaces a draft that holds something, and ignores a yes that arrives after the
+draft or the open project has changed.
+
 ## Develop
 
 ```sh

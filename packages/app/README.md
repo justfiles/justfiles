@@ -105,9 +105,10 @@ import { ai } from '@justfiles/app/capabilities/ai'
 
 ## Exports
 
-- `@justfiles/app` — platform-agnostic author SDK plus runtime types.
+- `@justfiles/app` — platform-agnostic author SDK, including `Part`, `lift`, `toEdge` and `createLocal`.
 - `@justfiles/app/browser` — browser GUI SDK (`defineGUI`, `injectStyle`).
-- `@justfiles/app/react` — React GUI adapter (`defineReactGUI`, `GUIProps`).
+- `@justfiles/app/react` — React GUI adapter and portable renderer (`defineReactGUI`, `GUIProps`, `View`).
+- `@justfiles/app/view` — data-only controls (`stack`, `text`, `button`, `field`) and typed `Action`.
 - `@justfiles/app/iframe` — host utilities for running a GUI in a sandboxed iframe.
 - `@justfiles/app/runtime` — kernel runtime host API.
 - `@justfiles/app/vite` — Vite build/dev plugin.

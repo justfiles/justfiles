@@ -21,8 +21,8 @@ export interface ActionExample {
 // returns a value to its caller.
 export interface ActionMeta {
 	kind: 'handler' | 'procedure'
-	// Set only for procedures — see ProcedureAudience. The kernel uses it to
-	// hide 'gui' procedures from the agent's tool list.
+	// Set only for procedures — see ProcedureAudience. The kernel applies it to
+	// discovery and invocation alike; omitted means both.
 	audience?: ProcedureAudience
 	description?: string
 	examples?: ActionExample[]
@@ -147,15 +147,20 @@ type StreamEvent<S, K extends keyof S> = S[K] extends (...args: any[]) => Stream
 	? E
 	: never
 
+type EdgeKind = 'on' | 'result' | 'commit' | 'event'
+
 // A machine edge with `Effect` pinned to `Command`, plus the add-on metadata the
 // SDK needs: `__edge` discriminates the dispatch path (so the SDK keys internal
 // edges onto their `__cmd/`/`__sub/` message types and keeps them off the public
 // surface); `description`/`examples` are the agent-facing meta. `S` carries the
-// schema type into `Client<A>` for public `on` edges; it is erased
-// (`Edge<State>`) for internal `fromResult`/`commit` edges.
-export interface Edge<State, S extends StandardSchemaV1 | undefined = StandardSchemaV1 | undefined>
-	extends MachineEdge<State, Command, S> {
-	readonly __edge: 'on' | 'result' | 'commit' | 'event'
+// schema type into `Client<A>` for public `on` edges.
+// `Kind` keeps that discriminator in the type, so `Client<A>` offers only `on`.
+export interface Edge<
+	State,
+	S extends StandardSchemaV1 | undefined = StandardSchemaV1 | undefined,
+	Kind extends EdgeKind = EdgeKind
+> extends MachineEdge<State, Command, S> {
+	readonly __edge: Kind
 	// Public-edge meta surfaced to the agent's tool list. Internal `fromResult`
 	// edges carry neither.
 	description?: string
@@ -173,23 +178,22 @@ export interface Edges<State, Caps extends CapabilityRequests> {
 		schema: S,
 		transition: Transition<State, Infer<S>, Command>,
 		meta?: { description?: string; examples?: ActionExample[] }
-	): Edge<State, S>
+	): Edge<State, S, 'on'>
 	// internal commit edge — validated like `on`, but kept OFF the public/agent
 	// action surface AND the typed client. Only the app's own procedures dispatch
 	// it by name (via `app.dispatch`), to commit a result they computed off to the
-	// side (a fully-built puzzle, a recorded build outcome). Returns the erased
-	// `Edge<State>` so its schema rides at runtime for validation but never
-	// surfaces on `Client<A>`.
+	// side (a fully-built puzzle, a recorded build outcome). Its schema validates at
+	// runtime, but its kind keeps it off `Client<A>`.
 	commit<S extends StandardSchemaV1>(
 		schema: S,
 		transition: Transition<State, Infer<S>, Command>
-	): Edge<State>
+	): Edge<State, S, 'commit'>
 	// internal edge — payload is a capability result, typed from the contract
 	fromResult<C extends keyof Caps & string, M extends keyof MethodsOf<Caps[C]> & string>(
 		capability: C,
 		method: M,
 		transition: Transition<State, Result<MethodOutput<MethodsOf<Caps[C]>, M>>, Command>
-	): Edge<State, undefined>
+	): Edge<State, undefined, 'result'>
 	// internal edge — payload is a capability STREAM event (Part D), typed from
 	// the contract's `Stream<Event>`. Fed by a `subscriptions(state)` entry the
 	// kernel keeps alive; events arrive as `__sub/<to>` messages.
@@ -197,7 +201,7 @@ export interface Edges<State, Caps extends CapabilityRequests> {
 		capability: C,
 		method: M,
 		transition: Transition<State, StreamEvent<StreamsOf<Caps[C]>, M>, Command>
-	): Edge<State, undefined>
+	): Edge<State, undefined, 'event'>
 	// build a capability command; `args` are typed (and spread) from the contract
 	// and the returned builder's `.to(edge)` names the edge that receives the result
 	cmd<C extends keyof Caps & string, M extends keyof MethodsOf<Caps[C]> & string>(
@@ -251,18 +255,19 @@ export interface RawAppHandle {
 	invoke(capability: string, method: string, ...args: unknown[]): Promise<unknown>
 }
 
-// 'gui' procedures are hidden from the agent's tool surface; 'agent' ones are
-// not offered to the GUI client at runtime; 'both' (default) serves either.
+// 'gui' procedures are for the app's own GUI, 'agent' ones for the agent, and
+// 'both' (default) serves either. The kernel refuses the other caller.
 export type ProcedureAudience = 'gui' | 'agent' | 'both'
 
 export interface ProcedureDef<
 	S extends StandardSchemaV1,
 	State,
 	Caps extends CapabilityRequests,
-	R
+	R,
+	Audience extends ProcedureAudience = ProcedureAudience
 > {
 	readonly __kind: 'procedure'
-	audience: ProcedureAudience
+	audience: Audience
 	description?: string
 	schema: S
 	run: (params: Infer<S>, app: AppHandle<State, Caps>) => MaybePromise<R>

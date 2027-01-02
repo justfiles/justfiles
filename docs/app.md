@@ -179,12 +179,15 @@ package fields:
 ```
 
 App Code is not an npm environment. It has no `node_modules`, `package.json` scripts, or Vite plug-ins.
-The platform supplies these bare imports:
+Code bundles the SDK used to compile drafts. Older installations can build existing drafts with
+their own modules. Update Code before importing a module introduced in a later version.
+The current SDK supplies these bare imports.
 
 ```text
 @justfiles/app
 @justfiles/app/browser
 @justfiles/app/react
+@justfiles/app/view
 @justfiles/app/capabilities/volume
 @justfiles/app/capabilities/notify
 @justfiles/app/capabilities/email
@@ -354,6 +357,50 @@ t.cmd('volume', 'scan', { path: '/', recursive: true })
 While an identical command is running, the kernel collapses further requests into at most one trailing
 rerun. Never coalesce writes or other accumulating operations.
 
+### Reuse a transition
+
+Use a `Part<State, Message, Effect, Output>` for a rule that can run inside a larger transition
+or independently in a window. For example, a shared pin and a private expansion can use the same
+toggle. Define it in a headless module.
+
+```ts
+import { createLocal, defineApp, type Part, toEdge } from '@justfiles/app'
+import * as v from 'valibot'
+
+const toggle: Part<boolean, 'toggle'> = {
+	init: false,
+	update: (state) => ({ state: !state })
+}
+
+export const app = defineApp({
+	init: { pinned: toggle.init },
+	update: (t) => ({
+		togglePin: t.on(v.object({}), (state) => {
+			const pin = toggle.update(state.pinned, 'toggle')
+			return toEdge({ state: { ...state, pinned: pin.state } })
+		})
+	})
+})
+
+// Call once per mount in the GUI.
+export const createExpansion = () => createLocal(toggle)
+```
+
+Every part returns `{ state, effect?, output? }`. Use `toEdge(step)` at a root transition to
+return the SDK pair, including for an array state with no command. The legacy transition API
+interprets any array as a pair. Keep all updates pure because a guarded commit may retry.
+
+Use `lift(childStep, { state, effect, output })` when a parent translates a child's work or
+handles its output. Supply the mappings the child declares. The state mapping installs the child.
+The output handler receives that parent step and the output. Return the finished step, preserving
+or combining any mapped effect. A root must consume all outputs. A confirmation can report
+approval while its parent supplies the target and requests deletion.
+
+For collections, create and remove children explicitly. Keep identity across filtering and sorting.
+Check that the target still exists before stepping it. Include a generation or request ID in
+replaceable work and reject stale replies, including after key reuse. Keep kernel command and
+subscription targets static. A procedure can carry a request ID through to a commit.
+
 ### Procedures
 
 A procedure is the async imperative facade shared by GUI and agent:
@@ -377,9 +424,14 @@ procedures: (p) => ({
 ```
 
 `p.procedure({ schema, run, description?, audience? })` validates params before `run`.
-`audience` is `'both'` by default, `'gui'`, or `'agent'`. A `'gui'` procedure is omitted from the
-agent's discovered action list. Audience is interface metadata, not an authorization boundary; enforce
-real privileges in capabilities and schemas.
+`audience` defaults to `'both'`. Use `'gui'` or `'agent'` to limit a procedure to one caller.
+The typed GUI client and agent discovery reflect that choice. The kernel checks the advertised
+name and audience on every public call. Hosts set the caller identity. Private commits and
+`__cmd/` and `__sub/` replies stay internal. Keep capability grants and schema validation in place.
+
+Existing SDK bundles already declare their actions. Handwritten bundles on the standard hosts
+must supply an action table. An empty table exposes no actions. A custom sandbox that omits the
+optional metadata method retains legacy dispatch for ordinary names and cannot enforce audiences.
 
 The `app` handle provides every procedure-side API:
 
@@ -475,6 +527,19 @@ export const gui = defineGUI<FooApp>({
 back to the reducer's `init`. State returns through host pushes; usually fire an action with `void`
 and render the pushed state rather than depending on its immediate return.
 
+### Private window state
+
+Call `createLocal(part, run)` once per mount. Omit `run` for a part without effects.
+Read `local.state` for the first render and use `local.subscribe(render)` for changes.
+Send user input and the initial and subsequent app snapshots through `local.send(message)`
+when local rules depend on them. An unrelated push should preserve an unsent draft.
+
+The runner publishes the next state before calling `run(effect, send)`. A synchronous reply
+queues behind the current message. For an asynchronous action, send both completion and failure
+as typed input. The interpreter owns promise rejection handling and cancellation. Release
+resources and call `local.dispose()` when the mount ends. Late replies are then ignored.
+A local message has no public action or stored state unless the interpreter calls the app client.
+
 ### A React GUI
 
 The platform ships no UI framework, so React is an ordinary dependency of your package. Add React,
@@ -533,6 +598,96 @@ reset. A failed build shows a host error while retaining the working GUI; storag
 trigger rebuilds. The headless runtimes remain different: Vite/Node in development, browser Workers
 in Frieren, and Bun Workers on Mac. Verify host capabilities and native shortcuts/downloads around
 releases.
+
+### Portable controls
+
+Describe a screen with `@justfiles/app/view` in a headless function. Split out a region
+when it has a separate lifetime, such as a context menu mounted by a file tree.
+Start with stacks, text, buttons and fields. Rows, toolbars and cards are
+functions that combine those controls. Compose styles by spreading typed props. For example,
+this editor accepts Return to submit and Shift-Return for a new line.
+
+```ts
+import { button, field, stack, type ViewNode } from '@justfiles/app/view'
+
+type Edit = { type: 'draft'; value: string } | { type: 'submit' }
+
+export function editor(draft: string): ViewNode<Edit> {
+	const submit = { type: 'submit' } as const
+	const spacing = { gap: 'medium' } as const
+	return stack(
+		{ ...spacing, axis: 'row' },
+		field({
+			key: 'draft', label: 'New note', multiline: true, grow: true,
+			change: { type: 'draft', value: draft }, submit
+		}),
+		button({ kind: 'primary', disabled: !draft.trim(), press: submit }, 'Save')
+	)
+}
+```
+
+Render this region inside the React shell with `<View node={editor(draft)} send={send} />`
+from `@justfiles/app/react`. An edit replaces the change message's `value` with the current
+text. Update the local draft synchronously so the caret stays in place. Reject empty submissions
+in the transition too, since Return can send the same message as the button. An app action can
+travel as an `Action<typeof app>` descriptor with `type` and `params`. The receiving handler
+decides when to call the typed client. Keep messages JSON-safe and functions outside the tree.
+
+Use stable keys for repeated data. A row wraps when space runs out. The shell can place
+regions side by side or show one at a time based on available width. Keep the local state
+owner above that choice so a resize cannot reset drafts. The shell owns focus, scrolling,
+clipboard access and specialized surfaces such as a document viewer. The tree travels inside
+the normal GUI bundle and needs no new host entry.
+
+#### Two working examples
+
+[Dictionary](../apps/dictionary/src/view.ts) describes an entire window with ordinary
+controls. Its [window Part](../apps/dictionary/src/window.ts) keeps the draft and
+pending lookup private. The [host](../apps/dictionary/src/gui.ts) calls the client
+and restores focus after the field becomes enabled.
+
+[Read](../apps/read/src/view.ts) describes the list, reader, failure notices and
+confirmation together. The [host](../apps/read/src/gui.tsx) passes the current time
+and document status into the view. It owns the Markdown and PDF resources. The
+[tests](../apps/read/src/view.test.ts) find controls in the tree, send their actual
+messages and inspect the resulting screen and client calls.
+
+#### Values, keys and labels
+
+A field sends its change message with a new string value. Use the same convention for
+`color` (a hex color) and `choice` (the selected string from an array of value and label
+pairs). A `toggle` sends a boolean. Supply `label` for assistive technology and set
+`showLabel` to display the label too. Use `pressed` on a button for a selected tool.
+A button with an absolute HTTP or HTTPS `href` follows the link in a standalone browser.
+Inside an app frame it sends its press message to the host instead. Other URLs and
+disabled links have no navigation target.
+
+Give nodes a semantic `name` when the host needs to style or find them. For example,
+each gallery tile can have the name `project` and a different project slug as its `key`.
+The renderer exposes these as `data-name` and `data-key`. Scope DOM lookups to the
+corresponding mount and region. In headless tests, `find(tree, { name, key })` returns
+the first match or null. Use a unique `anchor` when another control needs to reference
+the node via `controls` or `describedBy`.
+
+Use a field's `focus`, `blur` and `submit` for editing decisions. The optional `keys`
+map on a field or stack binds Escape, ArrowUp, ArrowDown or Delete to a message.
+It consumes the innermost matching unmodified key and skips composition. Only Escape
+passes from an editor to the enclosing stack. Leave platform shortcuts and pointer
+capture in the host. Route equivalent actions to the same messages.
+
+#### Platform surfaces
+
+For an editor, canvas or thumbnail, put `surface({ name: 'thumbnail', id: path })`
+at its position in the tree. Pass a `surface` function to `View`. It receives the leaf
+and returns the platform element using resources held by the host. A thumbnail inside
+a button must be non-interactive. A missing implementation throws. Return null to
+represent a deliberately empty surface.
+
+An ID defaults to being the surface's React key. Use a stable explicit key when the
+same editor must survive switching documents. Keep its ancestors and position stable
+too. Resize or hide adjacent panes without replacing the editor. Keep file bytes,
+callbacks and DOM objects outside the tree. A surface should own only the behavior
+that needs its platform. Its toolbar, prompts and menu actions still use portable views.
 
 ## Capabilities
 

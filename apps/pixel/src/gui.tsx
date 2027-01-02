@@ -1,54 +1,55 @@
 import type { Client } from '@justfiles/app'
-import { defineGUI, injectStyle } from '@justfiles/app/browser'
-import { StrictMode, useEffect, useReducer, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
-import { initialState, type PixelApp, type PixelState, type Tool } from './app.ts'
+import { type DialogClient, injectStyle } from '@justfiles/app/browser'
+import { defineReactGUI, View } from '@justfiles/app/react'
+import { StrictMode, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { initialState, type PixelApp, type PixelState } from './app.ts'
 import { drawLine, drawRect, gridDiff, setPixels } from './bitmap.ts'
-import { charToIndex, getPixel, MAX_COLORS, type PixelDoc, SIZES, TRANSPARENT } from './doc.ts'
+import { charToIndex, getPixel, MAX_COLORS, type PixelDoc, TRANSPARENT } from './doc.ts'
+import { type PixelMessage, screen, selection } from './view.ts'
+import {
+	createResize,
+	fitZoom,
+	gridEqual,
+	type PixelWindow,
+	pixelWindow,
+	type WindowMessage
+} from './window.ts'
+
+const CHECKER_A = '#bfbfbf'
+const CHECKER_B = '#8f8f8f'
 
 // Layout only — chrome colours read platform tokens (`--surface`, `--rule`,
 // `--text`, `--window-bg`, `--focus`) so the app matches native chrome and gets
 // dark mode for free. The transparency checker uses neutral greys on purpose:
 // like every pixel editor it is a document indicator, not a theme surface.
+// Tools and swatches start from the browser's own button, not the host's keycap.
 injectStyle(
 	`
-.pixel { display: flex; flex-direction: column; height: 100%; width: 100%; background: var(--window-bg); color: var(--text); }
-.pixel-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--rule); font-size: 12px; }
-.pixel-title { font-weight: 600; }
-.pixel-bar button, .pixel-bar select { padding: 1px 8px; font-size: 12px; }
-.pixel-zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
-.pixel-spacer { flex: 1; }
-.pixel-dim { opacity: 0.6; }
-.pixel-body { display: flex; flex: 1; min-height: 0; }
-.pixel-tools { display: flex; flex: none; flex-direction: column; gap: 4px; width: 76px; padding: 10px 8px; background: var(--surface); border-right: 1px solid var(--rule); }
-.pixel-tool { padding: 5px 0; font-size: 12px; text-align: center; }
-.pixel-tool[data-active="true"] { background: var(--focus); color: var(--on-focus); border-color: var(--focus); }
-.pixel-mat { flex: 1; min-height: 0; min-width: 0; overflow: auto; display: grid; place-items: center; padding: 24px; background: color-mix(in srgb, var(--text) 12%, var(--window-bg)); }
-.pixel-canvas { display: block; image-rendering: pixelated; box-shadow: 0 1px 8px rgba(0, 0, 0, 0.35); touch-action: none; cursor: crosshair; }
-.pixel-palette { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--rule); font-size: 12px; }
-.pixel-swatches { display: flex; flex-wrap: wrap; gap: 4px; }
-.pixel-swatch { width: 18px; height: 18px; padding: 0; border: 1px solid var(--rule); border-radius: 3px; background-size: 8px 8px; }
-.pixel-swatch[data-active="true"] { border: 2px solid var(--focus); }
-.pixel-active { min-width: 4.5em; opacity: 0.7; font-variant-numeric: tabular-nums; }
-.pixel-edit { width: 26px; height: 26px; padding: 0; border: 1px solid var(--rule); background: transparent; }
+[data-name='pixel'] { height: 100%; width: 100%; background: var(--window-bg); color: var(--text); }
+.view-plain { all: revert; }
+[data-name='bar'] { flex: none; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--rule); font-size: 12px; }
+[data-name='title'] { font-weight: 600; }
+[data-name='bar'] :is(button, select) { padding: 1px 8px; font-size: 12px; }
+[data-name='zoom'] { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
+[data-name='size'] { margin-left: auto; }
+[data-name='body'] { flex-wrap: nowrap; min-height: 0; }
+[data-name='tools'] { flex: none; width: 76px; padding: 10px 8px; background: var(--surface); border-right: 1px solid var(--rule); }
+[data-name='tool'] { padding: 5px 0; font-size: 12px; text-align: center; }
+[data-name='tool'][aria-pressed='true'] { background: var(--focus); color: var(--on-focus); border-color: var(--focus); }
+[data-name='canvas'] { min-height: 0; overflow: auto; display: grid; place-items: center; padding: 24px; background: color-mix(in srgb, var(--text) 12%, var(--window-bg)); }
+[data-name='canvas'] canvas { display: block; image-rendering: pixelated; box-shadow: 0 1px 8px rgba(0, 0, 0, 0.35); touch-action: none; cursor: crosshair; }
+[data-name='colors'] { flex: none; gap: 6px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--rule); font-size: 12px; }
+:is([data-name='swatch'], [data-name='add-color']) { width: 18px; height: 18px; padding: 0; border: 1px solid var(--rule); border-radius: 3px; }
+[data-name='swatch'][data-key='0'] { background: repeating-conic-gradient(${CHECKER_A} 0% 25%, ${CHECKER_B} 0% 50%) 0 0 / 8px 8px; }
+[data-name='swatch'][aria-pressed='true'] { border: 2px solid var(--focus); }
+[data-name='active'] { min-width: 4.5em; font-variant-numeric: tabular-nums; }
+[data-name='recolor'] { width: 26px; height: 26px; padding: 0; border: 1px solid var(--rule); background: transparent; }
+[data-name='dimensions'] { margin-left: auto; }
 `,
 	'app-pixel'
 )
 
-const CHECKER_A = '#bfbfbf'
-const CHECKER_B = '#8f8f8f'
 const GRID_LINE = 'rgba(128, 128, 128, 0.4)'
-// A tiny CSS checkerboard for the transparent (index 0) swatch.
-const TRANSPARENT_SWATCH = `repeating-conic-gradient(${CHECKER_A} 0% 25%, ${CHECKER_B} 0% 50%) 0 0 / 8px 8px`
-
-const TOOLS: { id: Tool; label: string }[] = [
-	{ id: 'pencil', label: 'Pencil' },
-	{ id: 'eraser', label: 'Eraser' },
-	{ id: 'fill', label: 'Fill' },
-	{ id: 'eyedropper', label: 'Pick' },
-	{ id: 'line', label: 'Line' },
-	{ id: 'rect', label: 'Rect' }
-]
 
 // Pure render of grid + palette onto a pixelated canvas at integer zoom, on a
 // checkerboard mat (index 0 = transparent), with an optional grid-line overlay.
@@ -96,33 +97,31 @@ function paint(
 	}
 }
 
-const fitZoom = (doc: PixelDoc) => Math.max(1, Math.floor(512 / Math.max(doc.width, doc.height)))
-
-// Content equality — the host structured-clones state on every commit, so grid
-// references are never stable; the undo timeline keys off pixels, not identity.
-const gridEqual = (a: string[], b: string[]): boolean =>
-	a.length === b.length && a.every((row, y) => row === b[y])
-
 // An in-progress drag. A stroke accumulates onto a working grid (previewed live);
 // a shape re-derives its preview from the committed grid each move.
 type Drag =
 	| { kind: 'stroke'; i: number; base: string[]; grid: string[]; x: number; y: number }
 	| { kind: 'line' | 'rect'; x0: number; y0: number; x1: number; y1: number }
 
+const step = (state: PixelWindow, message: WindowMessage) =>
+	pixelWindow.update(state, message).state
+
 interface PixelProps {
 	state: PixelState
 	actions: Client<PixelApp>
+	dialog: DialogClient
 }
 
-function Pixel({ state, actions }: PixelProps) {
+function Pixel({ state, actions, dialog }: PixelProps) {
 	const { doc } = state
-	// Phase-1 state persisted `{ doc }` only, so default the phase-2 selection here.
-	const tool = state.tool ?? 'pencil'
-	const colorIndex = state.colorIndex ?? 1
+	const { tool, colorIndex } = selection(state)
 	const canvasRef = useRef<HTMLCanvasElement>(null)
 	const dragRef = useRef<Drag | null>(null)
-	const [zoom, setZoom] = useState(() => fitZoom(doc))
-	const [showGrid, setShowGrid] = useState(true)
+	const [view, updateView] = useReducer(step, doc, (doc) => ({
+		...pixelWindow.init,
+		zoom: fitZoom(doc)
+	}))
+	const { zoom, grid: showGrid } = view
 	const [, bump] = useReducer((n: number) => n + 1, 0)
 
 	// GUI-local undo/redo: a snapshot per observed committed grid revision. Every
@@ -276,131 +275,73 @@ function Pixel({ state, actions }: PixelProps) {
 		if (i > MAX_COLORS) return
 		void actions.setPaletteColor({ i, color: '#000000' }).then(() => actions.setColorIndex({ i }))
 	}
-	const editColor = (color: string) => {
-		if (colorIndex >= 1) void actions.setPaletteColor({ i: colorIndex, color })
-	}
-	const resizeTo = (size: number) => {
-		if (size === doc.width && size === doc.height) return
-		if (window.confirm(`Resize to ${size}×${size}? Pixels outside the new bounds are cropped.`))
-			void actions.resize({ width: size, height: size })
+
+	// What a confirmed resize is checked against: the canvas on screen, null after unmount.
+	const shown = useRef<PixelDoc | null>(null)
+	useLayoutEffect(() => {
+		shown.current = doc
+		return () => {
+			shown.current = null
+		}
+	}, [doc])
+	const [resize] = useState(() =>
+		createResize({
+			current: () => shown.current,
+			confirm: (size) =>
+				dialog.confirm({
+					title: `Resize to ${size}×${size}?`,
+					body: 'Pixels outside the new bounds are cropped.',
+					confirmLabel: 'Resize',
+					destructive: true
+				}),
+			resize: (size) => actions.resize({ width: size, height: size })
+		})
+	)
+
+	const send = (message: PixelMessage) => {
+		switch (message.type) {
+			case 'zoom':
+			case 'grid':
+				return updateView(message)
+			case 'undo':
+				return undo()
+			case 'redo':
+				return redo()
+			case 'clear':
+				return void actions.clear({})
+			case 'addColor':
+				return addColor()
+			case 'resize':
+				return void resize(message.value)
+			case 'tool':
+				return void actions.setTool({ tool: message.tool })
+			case 'color':
+				return void actions.setColorIndex({ i: message.i })
+			case 'recolor':
+				return void actions.setPaletteColor({ i: message.i, color: message.value })
+		}
 	}
 
 	const { index, stack } = history.current
-	const busy = restoring.current // a restore is settling — freeze the timeline controls
-	const activeColor = colorIndex >= 1 ? (doc.palette[colorIndex - 1] ?? '#000000') : '#000000'
+	const settled = !restoring.current // a restore is settling — freeze the timeline controls
 
 	return (
-		<div className="pixel">
-			<header className="pixel-bar">
-				<span className="pixel-title">Pixel</span>
-				<button type="button" onClick={() => setZoom((z) => Math.max(1, z - 1))}>
-					−
-				</button>
-				<span className="pixel-zoom">{zoom}×</span>
-				<button type="button" onClick={() => setZoom((z) => Math.min(32, z + 1))}>
-					+
-				</button>
-				<button type="button" aria-pressed={showGrid} onClick={() => setShowGrid((g) => !g)}>
-					Grid {showGrid ? 'on' : 'off'}
-				</button>
-				<button type="button" onClick={undo} disabled={index <= 0 || busy}>
-					Undo
-				</button>
-				<button type="button" onClick={redo} disabled={index >= stack.length - 1 || busy}>
-					Redo
-				</button>
-				<button type="button" onClick={() => void actions.clear({})}>
-					Clear
-				</button>
-				<span className="pixel-spacer" />
-				<select
-					value={doc.width}
-					onChange={(e) => resizeTo(Number(e.target.value))}
-					aria-label="Canvas size"
-				>
-					{SIZES.map((s) => (
-						<option key={s} value={s}>
-							{s}×{s}
-						</option>
-					))}
-				</select>
-			</header>
-
-			<div className="pixel-body">
-				<aside className="pixel-tools">
-					{TOOLS.map(({ id, label }) => (
-						<button
-							key={id}
-							type="button"
-							className="pixel-tool"
-							aria-pressed={tool === id}
-							data-active={tool === id}
-							onClick={() => void actions.setTool({ tool: id })}
-						>
-							{label}
-						</button>
-					))}
-				</aside>
-				<div className="pixel-mat">
-					<canvas
-						ref={canvasRef}
-						className="pixel-canvas"
-						onPointerDown={onPointerDown}
-						onPointerMove={onPointerMove}
-						onPointerUp={onPointerUp}
-						onPointerCancel={onPointerUp}
-					/>
-				</div>
-			</div>
-
-			<footer className="pixel-palette">
-				<div className="pixel-swatches">
-					<button
-						type="button"
-						className="pixel-swatch"
-						title="Transparent (erase)"
-						aria-pressed={colorIndex === 0}
-						data-active={colorIndex === 0}
-						onClick={() => void actions.setColorIndex({ i: 0 })}
-						style={{ background: TRANSPARENT_SWATCH }}
-					/>
-					{doc.palette.map((color, k) => (
-						<button
-							key={color}
-							type="button"
-							className="pixel-swatch"
-							title={`${k + 1}: ${color}`}
-							aria-pressed={colorIndex === k + 1}
-							data-active={colorIndex === k + 1}
-							onClick={() => void actions.setColorIndex({ i: k + 1 })}
-							style={{ background: color }}
-						/>
-					))}
-					<button
-						type="button"
-						className="pixel-swatch"
-						title="Add colour"
-						onClick={addColor}
-						disabled={doc.palette.length >= MAX_COLORS}
-					>
-						+
-					</button>
-				</div>
-				<span className="pixel-active">{colorIndex === 0 ? 'transparent' : `#${colorIndex}`}</span>
-				<input
-					type="color"
-					className="pixel-edit"
-					title="Edit active colour"
-					value={activeColor}
-					disabled={colorIndex === 0}
-					onChange={(e) => editColor(e.target.value)}
+		<View
+			node={screen(state, view, {
+				undo: settled && index > 0,
+				redo: settled && index < stack.length - 1
+			})}
+			send={send}
+			surface={() => (
+				<canvas
+					ref={canvasRef}
+					onPointerDown={onPointerDown}
+					onPointerMove={onPointerMove}
+					onPointerUp={onPointerUp}
+					onPointerCancel={onPointerUp}
 				/>
-				<span className="pixel-spacer" />
-				<span className="pixel-dim">
-					{doc.width}×{doc.height}
-				</span>
-			</footer>
-		</div>
+			)}
+		/>
 	)
 }
 
@@ -419,21 +360,8 @@ function rectArgs(d: {
 	]
 }
 
-export const gui = defineGUI<PixelApp>({
-	mount(el, state, ctx) {
-		const root = createRoot(el)
-		const render = (next: PixelState | null) =>
-			root.render(
-				<StrictMode>
-					<Pixel state={next ?? initialState} actions={ctx.client} />
-				</StrictMode>
-			)
-		render(state)
-		return {
-			update: render,
-			unmount() {
-				root.unmount()
-			}
-		}
-	}
-})
+export const gui = defineReactGUI<PixelApp>(({ state, client, dialog }) => (
+	<StrictMode>
+		<Pixel state={state ?? initialState} actions={client} dialog={dialog} />
+	</StrictMode>
+))

@@ -67,6 +67,24 @@ test('loadTypes reassembles the exact overlay bakeTypes produced', async () => {
 	expect(loaded.paths).toEqual(baked.paths)
 })
 
+test('hosted headers load concurrently without requesting the whole index at once', async () => {
+	const files = Object.fromEntries(
+		Array.from({ length: 30 }, (_, i) => [`type${i}.d.ts`, String(i)])
+	)
+	const read = sysroot(files)
+	let pending = 0
+	let peak = 0
+	const loaded = await loadTypes(async (path) => {
+		peak = Math.max(peak, ++pending)
+		const bytes = await read(path)
+		pending--
+		return bytes
+	})
+	expect(peak).toBeGreaterThan(1)
+	expect(peak).toBeLessThan(Object.keys(files).length)
+	expect(Object.values(loaded.files)).toEqual(Object.values(files))
+})
+
 test('bakeTypes maps @justfiles/app subpaths through the paths import-map', async () => {
 	// SDK headers are tsdown rollups (no /dist/ tree), resolved via the paths import-map.
 	expect(baked.files['node_modules/@justfiles/app/index.d.ts']).toBeDefined()
@@ -157,9 +175,16 @@ test('a missing devkit/index.json is a clear error, not a silent node_modules re
 	await expect(loadRuntime(missing)).rejects.toThrow(/devkit\/index\.json/)
 })
 
-// The runtime map IS the set of specifiers a draft may import, so an app-code bundle
-// older than the host's SDK must fail at load, naming what is missing — not on whichever
-// draft first imports the absent module, where it would read as "unsupported package".
+test('an older SDK needs only the modules it advertised and the core', async () => {
+	const old = { '@justfiles/app': 'app', '@justfiles/app/browser': 'browser', valibot: 'schema' }
+	const paths = { '@justfiles/app': ['node_modules/@justfiles/app/index.d.ts'] }
+	expect(await loadRuntime(sysroot({}, old, paths))).toEqual(old)
+	const advertised = { ...paths, '@justfiles/app/view': ['node_modules/@justfiles/app/view.d.ts'] }
+	await expect(loadRuntime(sysroot({}, old, advertised))).rejects.toThrow(
+		'sysroot is missing runtime module(s): @justfiles/app/view'
+	)
+})
+
 test('an incomplete runtime sysroot fails at load, naming the missing modules', async () => {
 	const built = await buildRuntime()
 	const { valibot: _dropped, ...partial } = built
