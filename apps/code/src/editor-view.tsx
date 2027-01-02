@@ -1,12 +1,15 @@
-import type { Client } from '@justfiles/app'
+import { type Client, createLocal, type Local } from '@justfiles/app'
 import type { DevkitPreview, Diagnostic } from '@justfiles/app/capabilities/devkit'
+import { View } from '@justfiles/app/react'
 import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 import { type CodeApp, type CodeState, statusOf } from './app'
 import { createEditor } from './editor'
 import { createProblemChecks } from './editor-check'
-import { EditorScreen, type EditorScreenProps } from './editor-screen'
-import { createWriter, downloadZip, messageOf, type SourceView, STATUS } from './gui-util'
+import { EditorScreen } from './editor-screen'
+import { type Settings, type SettingsMessage, settingsForm } from './forms'
+import { createWriter, downloadZip, messageOf, type SourceView } from './gui-util'
 import type { ProjectMeta } from './projects'
+import { type EditorMessage, settingsScreen } from './view'
 
 export type EditorController = {
 	start(): void
@@ -20,11 +23,15 @@ export type EditorController = {
 // The editor session: an imperative bridge between the kernel client and a single
 // `EditorScreen` render. It owns the screen's mutable view state and re-renders
 // via `patch()`. `nav.onLeave`/`onDelete` hand control back to the gui shell's
-// gallery router.
+// gallery router, and `onError` has it tell the user what failed.
 export function createEditorView(
 	client: Client<CodeApp>,
 	render: (node: ReactNode) => void,
-	nav: { onLeave: () => void; onDelete: () => void },
+	nav: {
+		onLeave: () => void
+		onDelete: () => void
+		onError: (title: string, error: unknown) => void
+	},
 	initial: CodeState
 ): EditorController {
 	let live = true
@@ -51,17 +58,9 @@ export function createEditorView(
 	let installing = false
 	let installLabel = 'Install'
 	let iconUrl: string | null = null
-	// The layout elements the controller measures/toggles imperatively.
-	const els = {
-		sourceView: null as HTMLElement | null,
-		content: null as HTMLElement | null
-	}
 	// Settings is a mode of the open editor, not a sibling screen — the
 	// preview slot stays mounted so the live App keeps running underneath.
-	let settings = false
-	let settingsMeta: ProjectMeta | null = null
-
-	const displayName = () => view.name || view.slug || ''
+	let settings: { meta: ProjectMeta; form: Local<Settings, SettingsMessage> } | null = null
 
 	const writer = createWriter(async (path, content) => {
 		localDirty = false
@@ -140,7 +139,7 @@ export function createEditorView(
 				}, 1500)
 			} catch (err) {
 				installLabel = 'Install'
-				alert(messageOf(err))
+				nav.onError('Could not install the app', err)
 			} finally {
 				installing = false
 				patch()
@@ -150,7 +149,7 @@ export function createEditorView(
 
 	// Export (Pack): drain pending writes, compile fresh, hand back the .zip.
 	// The filename is the slug — display names collide and carry awkward
-	// filename chars. The Settings screen owns the busy state, so this is just
+	// filename chars. The settings form owns the busy state, so this is just
 	// the work; it throws on failure for the caller to surface.
 	const exportZip = async () => {
 		await writer.drain()
@@ -160,14 +159,15 @@ export function createEditorView(
 
 	const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
 		event.preventDefault()
-		const rect = els.content?.getBoundingClientRect()
-		if (!rect) return
 		const handle = event.currentTarget
+		const shell = handle.closest<HTMLElement>('.app-code-shell')
+		if (!shell) return
+		const rect = shell.getBoundingClientRect()
 		const pointerId = event.pointerId
 		const onMove = (move: PointerEvent) => {
 			if (move.pointerId !== pointerId) return
 			split = Math.min(0.85, Math.max(0.15, (move.clientX - rect.left) / rect.width))
-			if (els.sourceView) els.sourceView.style.width = `${split * 100}%`
+			shell.style.setProperty('--app-code-split', `${split * 100}%`)
 		}
 		const stop = () => {
 			handle.removeEventListener('pointermove', onMove)
@@ -211,7 +211,7 @@ export function createEditorView(
 				// own window, so app-code stays a plain editor.
 			} catch (error) {
 				if (!mounted) launched = false
-				alert(messageOf(error))
+				nav.onError('Could not run the app', error)
 			} finally {
 				run.running = false
 				if (run.rerun && !run.blocked) {
@@ -244,7 +244,7 @@ export function createEditorView(
 		patch()
 		void (async () => {
 			if (run.active) await run.active.catch(() => {})
-			await client.stop({}).catch((error) => alert(messageOf(error)))
+			await client.stop({}).catch((error) => nav.onError('Could not stop the app', error))
 		})()
 	}
 
@@ -285,77 +285,106 @@ export function createEditorView(
 		void client
 			.readMeta({})
 			.then((meta) => {
-				if (!live) return
-				settingsMeta = meta
-				settings = true
+				if (!live || settings) return
+				const form = createLocal(settingsForm(meta), (effect, send) => {
+					switch (effect.type) {
+						case 'saveMeta':
+							void client.saveMeta(effect.params).then(
+								() => send({ type: 'close' }),
+								(error) => send({ type: 'saveFailed', error: messageOf(error) })
+							)
+							return
+						case 'export':
+							void exportZip().then(
+								() => send({ type: 'exported' }),
+								(error) => send({ type: 'exported', error: messageOf(error) })
+							)
+							return
+						case 'delete':
+							return nav.onDelete()
+						case 'close':
+							return closeSettings()
+					}
+				})
+				form.subscribe(patch)
+				settings = { meta, form }
 				patch()
 			})
-			.catch((err) => live && alert(messageOf(err)))
+			.catch((err) => live && nav.onError('Could not open the settings', err))
 	}
+	// A late reply to a closed form is dropped.
 	const closeSettings = () => {
-		settings = false
-		settingsMeta = null
+		settings?.form.dispose()
+		settings = null
 		patch()
 	}
 
-	const props = (): EditorScreenProps => {
-		const badge = STATUS[launched ? statusOf(view, run.running) : 'idle']
-		return {
-			view,
-			source,
-			code,
-			badge,
-			name: displayName(),
-			settings,
-			settingsMeta,
-			problems,
-			client,
-			onSettings: openSettings,
-			onCloseSettings: closeSettings,
-			onExport: exportZip,
-			onDelete: nav.onDelete,
-			localDirty,
-			split,
-			fileTreeOpen,
-			installing,
-			installLabel,
-			iconUrl,
-			previewSrc,
-			launched,
-			onStart: controller.start,
-			onBack: nav.onLeave,
-			onToggleRun: launched ? stopPreview : runPreview,
-			onRefresh: () => {
-				if (view.slug) void client.open({ slug: view.slug }).catch(() => {})
-			},
-			onSelectPath: selectPath,
-			onToggleFileTree: () => {
+	const send = (message: EditorMessage) => {
+		switch (message.type) {
+			case 'back':
+				return nav.onLeave()
+			case 'settings':
+				return openSettings()
+			case 'run':
+				return runPreview()
+			case 'stop':
+				return stopPreview()
+			case 'install':
+				return install()
+			case 'toggleFiles':
 				fileTreeOpen = !fileTreeOpen
-				patch()
-			},
-			onInstall: install,
-			onDrag: startDrag,
-			onIconFile: (file) => {
-				const reader = new FileReader()
-				reader.onload = () => {
-					const dataUrl = String(reader.result)
-					iconUrl = dataUrl
-					patch()
-					void client.writeIcon({ dataUrl }).catch(() => {})
-				}
-				reader.readAsDataURL(file)
-			},
-			setSourceView: (el) => {
-				els.sourceView = el
-			},
-			setContent: (el) => {
-				els.content = el
-			}
+				return patch()
+			case 'rescan':
+				if (view.slug) void client.open({ slug: view.slug }).catch(() => {})
 		}
 	}
 
+	const setIcon = (file: File) => {
+		const reader = new FileReader()
+		reader.onload = () => {
+			if (!live || run.blocked) return
+			const dataUrl = String(reader.result)
+			iconUrl = dataUrl
+			patch()
+			void client.writeIcon({ dataUrl }).catch(() => {})
+		}
+		reader.readAsDataURL(file)
+	}
+
 	const patch = () => {
-		if (live) render(<EditorScreen {...props()} />)
+		if (!live) return
+		render(
+			<EditorScreen
+				view={{
+					app: view,
+					source,
+					status: launched ? statusOf(view, run.running) : 'idle',
+					dirty: localDirty,
+					filesOpen: fileTreeOpen,
+					launched,
+					installing,
+					installLabel,
+					problems,
+					previewSrc
+				}}
+				send={send}
+				code={code}
+				iconUrl={iconUrl}
+				split={split}
+				settings={
+					settings && (
+						<View
+							node={settingsScreen(settings.form.state, settings.meta, view.slug ?? '')}
+							send={settings.form.send}
+						/>
+					)
+				}
+				onStart={controller.start}
+				onSelectPath={selectPath}
+				onDrag={startDrag}
+				onIconFile={setIcon}
+			/>
+		)
 	}
 
 	const controller: EditorController = {
@@ -383,6 +412,7 @@ export function createEditorView(
 		},
 		destroy() {
 			live = false
+			settings?.form.dispose()
 			readToken++
 			problemChecks.stop()
 			writer.flush()

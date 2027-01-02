@@ -1,179 +1,78 @@
-import type { Client } from '@justfiles/app'
-import type { Diagnostic } from '@justfiles/app/capabilities/devkit'
+import { View } from '@justfiles/app/react'
+import type { Surface } from '@justfiles/app/view'
 import { FileTree as PierreFileTree, useFileTree } from '@pierre/trees/react'
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef } from 'react'
-import type { CodeApp, CodeState } from './app'
-import { IconButton, LinkButton, ShipButton } from './controls'
+import {
+	type CSSProperties,
+	type ReactNode,
+	type PointerEvent as ReactPointerEvent,
+	useEffect,
+	useRef
+} from 'react'
 import type { Editor } from './editor'
-import { fallbackText, ICON_PLACEHOLDER, type SourceView } from './gui-util'
-import type { ProjectMeta } from './projects'
-import { SettingsScreen } from './screens'
+import { ICON_PLACEHOLDER } from './gui-util'
+import { type EditorMessage, type EditorView, editorScreen, sourceMessage } from './view'
 
 export type EditorScreenProps = {
-	view: CodeState
-	source: SourceView
+	view: EditorView
+	send: (message: EditorMessage) => void
 	code: Editor
-	badge: { label: string; className: string }
-	name: string
-	settings: boolean
-	settingsMeta: ProjectMeta | null
-	problems: Diagnostic[]
-	client: Client<CodeApp>
-	onSettings: () => void
-	onCloseSettings: () => void
-	onExport: () => Promise<void>
-	onDelete: () => void
-	localDirty: boolean
-	split: number
-	fileTreeOpen: boolean
-	installing: boolean
-	installLabel: string
 	iconUrl: string | null
-	previewSrc: string | null
-	launched: boolean
+	// How much of the width the source takes beside a preview.
+	split: number
+	// The settings screen. The editor stays mounted behind it, and its preview running.
+	settings: ReactNode
 	onStart: () => void
-	onBack: () => void
-	onToggleRun: () => void
-	onRefresh: () => void
 	onSelectPath: (path: string) => void
-	onToggleFileTree: () => void
-	onInstall: () => void
 	onDrag: (event: ReactPointerEvent<HTMLDivElement>) => void
 	onIconFile: (file: File) => void
-	setSourceView: (el: HTMLDivElement | null) => void
-	setContent: (el: HTMLDivElement | null) => void
 }
 
+// The editor's tree with its five surfaces, and the file chooser its icon button opens.
 export function EditorScreen(props: EditorScreenProps) {
+	const { view, send, settings } = props
 	const iconInput = useRef<HTMLInputElement>(null)
 	useEffect(() => props.onStart(), [props.onStart])
-	const ready =
-		!!props.view.selectedPath &&
-		props.source.path === props.view.selectedPath &&
-		props.source.content !== null
-	const fallback = ready ? null : fallbackText(props.view, props.source)
-	const build = props.view.build
-	const diagnostics =
-		props.problems.length > 0 ? props.problems.map(formatDiagnostic) : (build?.diagnostics ?? [])
+
+	const surface = ({ name, id }: Surface) => {
+		switch (name) {
+			case 'icon':
+				return <img alt="" src={props.iconUrl ?? ICON_PLACEHOLDER} />
+			case 'files':
+				return (
+					<SourceFileTree
+						files={view.app.files}
+						selectedPath={view.app.selectedPath}
+						hidden={!view.filesOpen}
+						onSelect={props.onSelectPath}
+					/>
+				)
+			case 'code':
+				return <CodeMirrorHost editor={props.code} ready={!sourceMessage(view)} />
+			case 'split':
+				return <div className="app-code-handle" onPointerDown={props.onDrag} />
+			case 'preview':
+				return (
+					<div className="app-code-preview-pane">
+						<iframe className="app-code-preview-frame" title="Live preview" src={id} />
+					</div>
+				)
+		}
+	}
 
 	return (
 		<>
-			<div className="app-code-shell" hidden={props.settings}>
-				<div className="app-code-toolbar">
-					<div className="app-code-toolbar-side">
-						<LinkButton label="‹ Projects" onClick={props.onBack} />
-						<button
-							type="button"
-							onClick={props.onSettings}
-							className="app-code-code-toggle"
-							title="Project settings"
-						>
-							⚙
-						</button>
-						<button
-							type="button"
-							className="app-code-icon-tile"
-							title="Set app icon"
-							onClick={() => iconInput.current?.click()}
-						>
-							<img alt="" src={props.iconUrl ?? ICON_PLACEHOLDER} />
-						</button>
-						<div className="app-code-name-label">{props.name}</div>
-					</div>
-					<div className={`app-code-state-label ${props.badge.className}`}>
-						● {props.badge.label}
-					</div>
-					<div className="app-code-right-group">
-						<button
-							type="button"
-							onClick={props.onToggleRun}
-							className="app-code-run-button"
-							data-running={props.launched ? 'true' : undefined}
-						>
-							{props.launched ? '■ Stop' : '▶ Run'}
-						</button>
-						<ShipButton
-							label={props.installLabel}
-							disabled={props.installing}
-							primary
-							onClick={props.onInstall}
-						/>
-					</div>
-				</div>
-
-				<div ref={props.setContent} className="app-code-content">
-					<div
-						ref={props.setSourceView}
-						className="app-code-source-view"
-						style={
-							props.previewSrc
-								? { flex: '0 0 auto', width: `${props.split * 100}%` }
-								: { flex: '1 1 auto' }
-						}
-					>
-						<div className="app-code-source-toolbar">
-							<button
-								type="button"
-								className="app-code-tree-toggle"
-								aria-pressed={props.fileTreeOpen}
-								data-active={props.fileTreeOpen ? 'true' : undefined}
-								title={props.fileTreeOpen ? 'Hide file tree' : 'Show file tree'}
-								onClick={props.onToggleFileTree}
-							>
-								Files
-							</button>
-							<div className="app-code-source-path" title={props.view.selectedPath ?? undefined}>
-								{props.localDirty ? '● ' : ''}
-								{props.view.selectedPath ?? 'No file selected'}
-							</div>
-							<IconButton label="⟳" title="Rescan project files" onClick={props.onRefresh} />
-						</div>
-						<div className="app-code-source-body">
-							<SourceFileTree
-								files={props.view.files}
-								selectedPath={props.view.selectedPath}
-								hidden={!props.fileTreeOpen}
-								onSelect={props.onSelectPath}
-							/>
-							<div className="app-code-editor-pane">
-								<CodeMirrorHost editor={props.code} ready={ready} />
-								<pre
-									className={`app-code-message ${fallback?.error ? 'is-error' : ''}`}
-									hidden={ready}
-								>
-									{fallback?.text ?? ''}
-								</pre>
-							</div>
-						</div>
-					</div>
-
-					{props.previewSrc ? (
-						<>
-							<div className="app-code-handle" onPointerDown={props.onDrag} />
-							<div className="app-code-preview-pane">
-								<iframe
-									key={props.previewSrc}
-									className="app-code-preview-frame"
-									title="Live preview"
-									src={props.previewSrc}
-								/>
-							</div>
-						</>
-					) : null}
-				</div>
-
-				<div className="app-code-bottom-bar" hidden={!build && diagnostics.length === 0}>
-					<div
-						className={`app-code-build-message ${build?.result === 'ok' ? 'is-ok' : 'is-error'}`}
-						hidden={!build}
-					>
-						{build?.message ?? ''}
-					</div>
-					<pre className="app-code-diagnostics" hidden={diagnostics.length === 0}>
-						{diagnostics.join('\n')}
-					</pre>
-				</div>
-
+			<div
+				className="app-code-shell"
+				hidden={!!settings}
+				style={{ '--app-code-split': `${props.split * 100}%` } as CSSProperties}
+			>
+				<View
+					node={editorScreen(view)}
+					send={(message) =>
+						message.type === 'chooseIcon' ? iconInput.current?.click() : send(message)
+					}
+					surface={surface}
+				/>
 				<input
 					ref={iconInput}
 					type="file"
@@ -187,25 +86,9 @@ export function EditorScreen(props: EditorScreenProps) {
 					}}
 				/>
 			</div>
-			{props.settings && props.settingsMeta ? (
-				<SettingsScreen
-					client={props.client}
-					slug={props.view.slug ?? ''}
-					meta={props.settingsMeta}
-					onClose={props.onCloseSettings}
-					onExport={props.onExport}
-					onDelete={props.onDelete}
-				/>
-			) : null}
+			{settings}
 		</>
 	)
-}
-
-function formatDiagnostic(diagnostic: Diagnostic): string {
-	const code = diagnostic.code ? ` ${diagnostic.code}` : ''
-	const label = `[${diagnostic.severity} ${diagnostic.source}${code}]`
-	if (!diagnostic.file) return `${label} ${diagnostic.message}`
-	return `${diagnostic.file}:${diagnostic.range.start.line + 1}:${diagnostic.range.start.character + 1} ${label} ${diagnostic.message}`
 }
 
 function CodeMirrorHost({ editor, ready }: { editor: Editor; ready: boolean }) {
