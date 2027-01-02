@@ -266,7 +266,7 @@ function FieldView<M>({
 				if (
 					node.submit === undefined ||
 					event.key !== 'Enter' ||
-					event.shiftKey ||
+					(node.multiline && event.shiftKey) ||
 					event.defaultPrevented
 				)
 					return

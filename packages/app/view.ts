@@ -40,7 +40,16 @@ export interface StackProps extends NodeProps {
 	gap?: 'small' | 'medium' | 'large'
 	align?: 'start' | 'center' | 'end' | 'baseline' | 'stretch'
 	justify?: 'start' | 'center' | 'end'
-	role?: 'group' | 'list' | 'listitem' | 'menu' | 'dialog' | 'alertdialog' | 'alert' | 'status'
+	role?:
+		| 'article'
+		| 'group'
+		| 'list'
+		| 'listitem'
+		| 'menu'
+		| 'dialog'
+		| 'alertdialog'
+		| 'alert'
+		| 'status'
 	// The accessible name of a stack with a role.
 	label?: string
 	// A dialog that blocks the rest of the window.

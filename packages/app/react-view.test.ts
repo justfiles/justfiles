@@ -122,6 +122,7 @@ test('Return submits unless it is a new line, composes text, or has nothing to s
 		stack(
 			{},
 			field({ key: 'note', label: 'Note', multiline: true, change, submit: { type: 'submit' } }),
+			field({ key: 'word', label: 'Word', change, submit: { type: 'lookup' } }),
 			field({ key: 'bare', label: 'Bare', multiline: true, change })
 		),
 		send
@@ -145,6 +146,11 @@ test('Return submits unless it is a new line, composes text, or has nothing to s
 	control('note').onKeyDown(submit)
 	expect(submit.preventDefault).toHaveBeenCalledOnce()
 	expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'submit' })
+
+	const lookup = press('Enter', { shiftKey: true })
+	control('word').onKeyDown(lookup)
+	expect(lookup.preventDefault).toHaveBeenCalledOnce()
+	expect(send).toHaveBeenLastCalledWith({ type: 'lookup' })
 })
 
 test('each heading level has its element, and true is the second', () => {
