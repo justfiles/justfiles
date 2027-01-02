@@ -1,8 +1,20 @@
 import type { Client } from '@justfiles/app'
-import { defineReactGUI } from '@justfiles/app/react'
+import { defineGUI } from '@justfiles/app/browser'
+import { View } from '@justfiles/app/react'
+import type { Surface } from '@justfiles/app/view'
 import type { ContextMenuItem, FileTreeBatchOperation } from '@pierre/trees'
 import { FileTree as PierreFileTree, useFileTree } from '@pierre/trees/react'
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react'
+import {
+	type CSSProperties,
+	type KeyboardEvent,
+	StrictMode,
+	useCallback,
+	useEffect,
+	useReducer,
+	useRef,
+	useState
+} from 'react'
+import { createRoot } from 'react-dom/client'
 import {
 	type DirectoryResult,
 	type FilesApp,
@@ -11,6 +23,18 @@ import {
 	isUserFacing
 } from './app.ts'
 import { diffChildren, expandedDirectories, isDirectory, type TreeEntry } from './tree.ts'
+import { basename, itemMenu, screen, type Tree } from './view.ts'
+import {
+	errorText,
+	openPreview,
+	type Preview,
+	type RemovalMessage,
+	removal,
+	type Sidebar,
+	type SidebarMessage,
+	sidebar,
+	visiblePath
+} from './window.ts'
 // Plain side-effect CSS import. `vite dev` injects it; the production build folds
 // it into gui.js as a runtime <style> (see the kernel-host-css plugin in
 // packages/app/vite.ts), so the bundle stays self-contained in every host.
@@ -27,96 +51,57 @@ const stateOrInitial = (value: unknown): FilesState => {
 	}
 }
 
-export const gui = defineReactGUI<FilesApp>(({ state, client }) => (
-	<StrictMode>
-		<Files state={stateOrInitial(state)} client={client} />
-	</StrictMode>
-))
-
-function basename(path: string): string {
-	const parts = path.split('/').filter(Boolean)
-	return parts[parts.length - 1] ?? path
-}
-
-const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
-function formatSize(bytes: number): string {
-	let size = bytes
-	let unit = 0
-	while (size >= 1024 && unit < SIZE_UNITS.length - 1) {
-		size /= 1024
-		unit++
-	}
-	// Whole bytes; one decimal under 10 of a larger unit (2.5 KB), else rounded.
-	const value = unit === 0 || size >= 10 ? Math.round(size) : Math.round(size * 10) / 10
-	return `${value} ${SIZE_UNITS[unit]}`
-}
-
-// Preview shape returned by the `readFile` query. Kept local to the GUI —
-// content lives in React state only, never in app state. `size` is the file's
-// full byte length on disk (not the capped preview slice). Images carry a data
-// URL (`dataUrl` null when the file is too large to inline) instead of text.
-type Preview =
-	| { path: string; kind: 'text'; content: string; truncated: boolean; size: number }
-	| { path: string; kind: 'image'; dataUrl: string | null; truncated: boolean; size: number }
-
-function Files({ state, client }: { state: FilesState; client: Client<FilesApp> }) {
-	// Re-read the file whenever `currentViewing` changes — or when `revision`
-	// bumps, which the app does each time the watched file changes on disk (Part
-	// D), so an external edit refreshes the preview. Content is GUI-only transient
-	// state; the bytes can change underneath us and a stale cache would lie. A
-	// token guards against races: late responses from a previous path are dropped
-	// instead of clobbering a newer click.
-	const [preview, setPreview] = useState<Preview | null>(null)
-	const [readError, setReadError] = useState<string | null>(null)
-	const tokenRef = useRef(0)
-	// Only preview a file that is actually visible in the current mode. A selection
-	// the whitelist hides — a persisted `currentViewing` under /system, or a file
-	// picked in "All files" mode before ⌘⇧. was toggled back off — must not stay
-	// open in the preview. Deriving `viewing` (rather than clearing state) keeps
-	// the selection intact, so toggling ⌘⇧. back on re-reveals it.
-	const viewing =
-		state.currentViewing && (state.showHidden || isUserFacing(state.currentViewing))
-			? state.currentViewing
-			: null
-	const revision = state.revision
-	// biome-ignore lint/correctness/useExhaustiveDependencies: revision is a cache-busting trigger — a bump means the watched file changed on disk, so re-run the read even though the body doesn't read it.
-	useEffect(() => {
-		if (!viewing) {
-			setPreview(null)
-			setReadError(null)
-			return
+export const gui = defineGUI<FilesApp>({
+	mount(element, initial, { client }) {
+		const root = createRoot(element)
+		const preview = openPreview(client)
+		let state = initialState
+		const render = () =>
+			root.render(
+				<StrictMode>
+					<Files state={state} preview={preview.state} client={client} />
+				</StrictMode>
+			)
+		const update = (next: unknown) => {
+			state = stateOrInitial(next)
+			preview.send({ type: 'show', path: visiblePath(state), revision: state.revision })
+			render()
 		}
-		const token = ++tokenRef.current
-		setReadError(null)
-		void client
-			.readFile({ path: viewing })
-			.then((result) => {
-				if (tokenRef.current !== token) return
-				setPreview(result)
-			})
-			.catch((err) => {
-				if (tokenRef.current !== token) return
-				setPreview(null)
-				setReadError(err instanceof Error ? err.message : String(err))
-			})
-	}, [client, viewing, revision])
+		preview.subscribe(render)
+		update(initial)
+		return {
+			update,
+			unmount() {
+				preview.dispose()
+				root.unmount()
+			}
+		}
+	}
+})
 
-	const showHidden = state.showHidden ?? false
-	const showPreview = preview && preview.path === viewing ? preview : null
-
-	// Draggable splitter: the sidebar width lives in GUI-only state. Pointer
-	// capture keeps the drag alive even when the cursor outruns the thin handle.
-	const [sidebarWidth, setSidebarWidth] = useState(224)
-	const [dragging, setDragging] = useState(false)
-	const drag = useRef<{ startX: number; startWidth: number } | null>(null)
-	const clampWidth = (w: number) => Math.min(560, Math.max(160, w))
+function Files({
+	state,
+	preview,
+	client
+}: {
+	state: FilesState
+	preview: Preview
+	client: Client<FilesApp>
+}) {
+	const { showHidden } = state
+	const { path, page } = preview
+	const { model, tree } = useTree(client, state.treeRevision, showHidden, path)
+	const [side, resize] = useReducer(
+		(current: Sidebar, message: SidebarMessage) => sidebar.update(current, message).state,
+		sidebar.init
+	)
 
 	// ⌘⇧. (Ctrl⇧. off-mac) toggles "show all files", exactly like macOS Finder's
 	// hidden-files shortcut. Scoped to the app root (not `window`) so it never
 	// clobbers another focused window's keys in a shared-document host, and so it
 	// only fires while Files has focus. Shift rewrites '.' to '>' on most layouts,
 	// so match the physical key via `code` and tolerate both `key` values.
-	const onRootKey = (e: React.KeyboardEvent) => {
+	const onRootKey = (e: KeyboardEvent) => {
 		if (e.defaultPrevented) return
 		if (
 			(e.metaKey || e.ctrlKey) &&
@@ -128,94 +113,85 @@ function Files({ state, client }: { state: FilesState; client: Client<FilesApp> 
 		}
 	}
 
+	const surface = ({ name }: Surface) => {
+		if (name === 'tree')
+			return (
+				<PierreFileTree
+					model={model}
+					className="files-tree"
+					renderContextMenu={(item, context) => (
+						// Another item starts unconfirmed, and so does this one once its menu has closed.
+						<ItemMenu
+							key={item.path}
+							item={item}
+							remove={(path) => {
+								void client.remove({ path })
+								context.close()
+							}}
+						/>
+					)}
+				/>
+			)
+		if (name === 'resizer') return <Resizer dragging={side.drag !== null} send={resize} />
+		if (name === 'image' && path && page && 'dataUrl' in page && page.dataUrl)
+			return <img className="files-image" src={page.dataUrl} alt={basename(path)} />
+	}
+
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: the root only relays the app's ⌘⇧. shortcut from its focusable children; tabIndex -1 keeps it out of the tab order.
-		<div className="files" onKeyDown={onRootKey} tabIndex={-1}>
-			<aside className="files-sidebar" style={{ width: sidebarWidth }}>
-				<header className="files-head">
-					<span className="files-title">Files</span>
-					{showHidden ? <span className="files-mode">All files</span> : null}
-				</header>
-				<div className="files-tree-wrap">
-					<FilesTree
-						client={client}
-						revision={state.treeRevision}
-						showHidden={showHidden}
-						selectedPath={viewing}
-						onSelect={(path) => void client.setView({ path })}
-						onClear={() => void client.clear({})}
-						onDelete={(path) => void client.remove({ path })}
-					/>
-				</div>
-			</aside>
-			<button
-				type="button"
-				className={dragging ? 'files-resizer dragging' : 'files-resizer'}
-				aria-label="Resize sidebar"
-				onPointerDown={(e) => {
-					drag.current = { startX: e.clientX, startWidth: sidebarWidth }
-					setDragging(true)
-					e.currentTarget.setPointerCapture(e.pointerId)
-				}}
-				onPointerMove={(e) => {
-					if (!drag.current) return
-					setSidebarWidth(clampWidth(drag.current.startWidth + (e.clientX - drag.current.startX)))
-				}}
-				onPointerUp={(e) => {
-					drag.current = null
-					setDragging(false)
-					e.currentTarget.releasePointerCapture(e.pointerId)
-				}}
-				onKeyDown={(e) => {
-					if (e.key === 'ArrowLeft') setSidebarWidth((w) => clampWidth(w - 16))
-					else if (e.key === 'ArrowRight') setSidebarWidth((w) => clampWidth(w + 16))
-				}}
-			/>
-			<section className="files-main">
-				{viewing ? (
-					<>
-						<header className="files-main-head">
-							<span className="files-main-name">{basename(viewing)}</span>
-							<div className="files-meta">
-								<span className="files-path" title={viewing}>
-									{viewing}
-								</span>
-								{showPreview ? (
-									<span className="files-size">{formatSize(showPreview.size)}</span>
-								) : null}
-							</div>
-						</header>
-						<pre className="files-preview">
-							{readError ? (
-								<span style={{ color: 'var(--danger)' }}>{readError}</span>
-							) : showPreview ? (
-								showPreview.kind === 'image' ? (
-									showPreview.dataUrl ? (
-										<img
-											className="files-image"
-											src={showPreview.dataUrl}
-											alt={basename(viewing)}
-										/>
-									) : (
-										<span className="files-muted">Image too large to preview</span>
-									)
-								) : (
-									<>
-										{showPreview.content}
-										{showPreview.truncated ? (
-											<span className="files-truncated">… preview truncated</span>
-										) : null}
-									</>
-								)
-							) : (
-								<span className="files-muted">Loading…</span>
-							)}
-						</pre>
-					</>
-				) : (
-					<div className="files-empty">Select a file to preview</div>
-				)}
-			</section>
+		<div
+			className="files"
+			style={{ '--sidebar-width': `${side.width}px` } as CSSProperties}
+			onKeyDown={onRootKey}
+			tabIndex={-1}
+		>
+			<View node={screen(preview, tree, showHidden)} send={() => {}} surface={surface} />
+		</div>
+	)
+}
+
+// Pointer capture keeps the drag alive even when the cursor outruns the thin handle. Losing
+// it ends the drag, whether the button came up or the browser took the pointer away.
+function Resizer({
+	dragging,
+	send
+}: {
+	dragging: boolean
+	send: (message: SidebarMessage) => void
+}) {
+	return (
+		<button
+			type="button"
+			className={dragging ? 'files-resizer dragging' : 'files-resizer'}
+			aria-label="Resize sidebar"
+			onPointerDown={(e) => {
+				send({ type: 'grab', x: e.clientX })
+				e.currentTarget.setPointerCapture(e.pointerId)
+			}}
+			onPointerMove={(e) => {
+				if (e.currentTarget.hasPointerCapture(e.pointerId)) send({ type: 'drag', x: e.clientX })
+			}}
+			onLostPointerCapture={() => send({ type: 'drop' })}
+			onKeyDown={(e) => {
+				if (e.key === 'ArrowLeft') send({ type: 'nudge', by: -16 })
+				else if (e.key === 'ArrowRight') send({ type: 'nudge', by: 16 })
+			}}
+		/>
+	)
+}
+
+// `@pierre/trees` slots the menu into a cursor-anchored, fixed-position element, so the box
+// floats out from that origin. `ds-menu` is the menu box of the platform sheet.
+function ItemMenu({ item, remove }: { item: ContextMenuItem; remove: (path: string) => void }) {
+	const [armed, setArmed] = useState(removal.init)
+	const send = (message: RemovalMessage) => {
+		const step = removal.update(armed, message)
+		setArmed(step.state)
+		if (step.output !== undefined) remove(step.output)
+	}
+	return (
+		<div className="ds-menu" style={{ position: 'absolute', top: 0, left: 0 }}>
+			<View node={itemMenu({ path: volumePath(item.path), kind: item.kind }, armed)} send={send} />
 		</div>
 	)
 }
@@ -248,41 +224,15 @@ function shownEntries(
 	})
 }
 
-// The right-click menu reuses the shared `ds-menu` component (design.css, cloned
-// into the app frame by the host — same classes the OS desktop menu and menubar
-// use). `@pierre/trees` slots it into a cursor-anchored, fixed-position element,
-// so `position: absolute` floats the box out from that origin. Delete is guarded
-// by a second click — the GUI iframe has no `allow-modals`, so `confirm()` is a
-// no-op, and a hard delete (no trash) warrants one deliberate re-click.
-function DeleteMenu(props: { label: string; onDelete: () => void }) {
-	const [armed, setArmed] = useState(false)
-	return (
-		<div className="ds-menu" role="menu" style={{ position: 'absolute', top: 0, left: 0 }}>
-			<button
-				type="button"
-				className="ds-menu-item"
-				role="menuitem"
-				onClick={() => (armed ? props.onDelete() : setArmed(true))}
-			>
-				{armed ? 'Click again to confirm' : props.label}
-			</button>
-		</div>
-	)
-}
-
-function FilesTree(props: {
-	client: Client<FilesApp>
-	revision: number
-	showHidden: boolean
+// Keeps Pierre's tree in step with the folders it shows, reading one layer at a time.
+function useTree(
+	client: Client<FilesApp>,
+	revision: number,
+	showHidden: boolean,
 	selectedPath: string | null
-	onSelect: (path: string) => void
-	onClear: () => void
-	onDelete: (path: string) => void
-}) {
-	const latest = useRef(props)
-	latest.current = props
-	const selectedPath = props.selectedPath ? stripSlash(props.selectedPath) : null
-	const revision = props.revision
+): { model: FileTreeModel; tree: Tree } {
+	const latest = useRef({ showHidden, selectedPath })
+	latest.current = { showHidden, selectedPath }
 	const modelRef = useRef<FileTreeModel | null>(null)
 
 	const { model } = useFileTree({
@@ -295,7 +245,7 @@ function FilesTree(props: {
 			const path = selected.find(
 				(candidate) => modelRef.current?.getItem(candidate)?.isDirectory() === false
 			)
-			if (path) latest.current.onSelect(volumePath(path))
+			if (path) void client.setView({ path: volumePath(path) })
 		}
 	})
 	modelRef.current = model
@@ -306,9 +256,8 @@ function FilesTree(props: {
 	const tokens = useRef(new Map<string, number>())
 	const alive = useRef(true)
 	const load = useRef<(paths: string[]) => Promise<void>>(async () => {})
-	const [ready, setReady] = useState(false)
-	const [rootCount, setRootCount] = useState(0)
-	const [treeError, setTreeError] = useState<string | null>(null)
+	const [count, setCount] = useState<number | null>(null)
+	const [error, setError] = useState<string | null>(null)
 
 	const selectCurrent = useCallback(() => {
 		const path = latest.current.selectedPath
@@ -332,9 +281,9 @@ function FilesTree(props: {
 
 		let results: DirectoryResult[]
 		try {
-			results = await latest.current.client.listDirectories({ paths })
+			results = await client.listDirectories({ paths })
 		} catch (error) {
-			if (alive.current) setTreeError(error instanceof Error ? error.message : String(error))
+			if (alive.current) setError(errorText(error))
 			return
 		}
 		if (!alive.current) return
@@ -357,8 +306,8 @@ function FilesTree(props: {
 					(latest.current.selectedPath === result.path ||
 						latest.current.selectedPath.startsWith(`${result.path}/`))
 				)
-					latest.current.onClear()
-				if (result.path === '/') setReady(true)
+					void client.clear({})
+				if (result.path === '/') setCount((current) => current ?? 0)
 				continue
 			}
 
@@ -376,7 +325,7 @@ function FilesTree(props: {
 			const moved = changes.find(
 				(change) => change.type === 'move' && volumePath(change.from) === selected
 			)
-			if (moved?.type === 'move') latest.current.onSelect(volumePath(moved.to))
+			if (moved?.type === 'move') void client.setView({ path: volumePath(moved.to) })
 			else if (
 				selected &&
 				changes.some(
@@ -386,18 +335,15 @@ function FilesTree(props: {
 						selected.startsWith(`${volumePath(change.path)}/`)
 				)
 			)
-				latest.current.onClear()
+				void client.clear({})
 			else if (
 				selected &&
 				parentDirectory(selected) === result.path &&
 				!entries.some((entry) => entry.name === basename(selected))
 			)
-				latest.current.onClear()
+				void client.clear({})
 
-			if (result.path === '/') {
-				setRootCount(next.length)
-				setReady(true)
-			}
+			if (result.path === '/') setCount(next.length)
 		}
 
 		for (const path of removedDirectories) {
@@ -408,7 +354,7 @@ function FilesTree(props: {
 		}
 		if (operations.length > 0) model.batch(operations)
 		selectCurrent()
-		setTreeError(errors[0] ?? null)
+		setError(errors[0] ?? null)
 	}
 
 	useEffect(() => {
@@ -460,7 +406,7 @@ function FilesTree(props: {
 	useEffect(() => {
 		const entries = snapshots.current.get('/')
 		if (!entries) return
-		const next = shownEntries('/', entries, props.showHidden)
+		const next = shownEntries('/', entries, showHidden)
 		const operations = diffChildren('/', shown.current.get('/') ?? [], next)
 		shown.current.set('/', next)
 		for (const operation of operations) {
@@ -469,45 +415,16 @@ function FilesTree(props: {
 			for (const path of shown.current.keys())
 				if (path === directory || path.startsWith(`${directory}/`)) shown.current.delete(path)
 		}
-		setRootCount(next.length)
+		setCount(next.length)
 		if (operations.length > 0) model.batch(operations)
 		selectCurrent()
-	}, [model, props.showHidden, selectCurrent])
+	}, [model, showHidden, selectCurrent])
 
 	useEffect(() => {
 		selectCurrent()
-		if (selectedPath && model.getItem(selectedPath))
-			model.scrollToPath(selectedPath, { focus: false })
+		const path = selectedPath && stripSlash(selectedPath)
+		if (path && model.getItem(path)) model.scrollToPath(path, { focus: false })
 	}, [model, selectedPath, selectCurrent])
 
-	return (
-		<>
-			{treeError ? <p className="files-error">{treeError}</p> : null}
-			{!ready ? (
-				<p className="files-hint">Loading…</p>
-			) : rootCount === 0 ? (
-				<p className="files-hint">
-					{props.showHidden ? 'No files yet' : 'No files yet — ⌘⇧. shows all'}
-				</p>
-			) : (
-				<PierreFileTree
-					model={model}
-					className="files-tree"
-					renderContextMenu={(item: ContextMenuItem, context) => {
-						const path = volumePath(item.path)
-						return (
-							<DeleteMenu
-								key={item.path}
-								label={`Delete ${item.kind === 'directory' ? 'folder' : 'file'}`}
-								onDelete={() => {
-									latest.current.onDelete(path)
-									context.close()
-								}}
-							/>
-						)
-					}}
-				/>
-			)}
-		</>
-	)
+	return { model, tree: { count, error } }
 }
