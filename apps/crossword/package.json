@@ -28,6 +28,6 @@
 		"react": "^19",
 		"react-dom": "^19",
 		"typescript": "catalog:",
-		"vite": "^8.0.0-beta.13"
+		"vite": "^6.4.6"
 	}
 }
