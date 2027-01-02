@@ -354,6 +354,50 @@ t.cmd('volume', 'scan', { path: '/', recursive: true })
 While an identical command is running, the kernel collapses further requests into at most one trailing
 rerun. Never coalesce writes or other accumulating operations.
 
+### Reuse a transition
+
+Use a `Part<State, Message, Effect, Output>` for a rule that can run inside a larger transition
+or independently in a window. For example, a shared pin and a private expansion can use the same
+toggle. Define it in a headless module.
+
+```ts
+import { createLocal, defineApp, type Part, toEdge } from '@justfiles/app'
+import * as v from 'valibot'
+
+const toggle: Part<boolean, 'toggle'> = {
+	init: false,
+	update: (state) => ({ state: !state })
+}
+
+export const app = defineApp({
+	init: { pinned: toggle.init },
+	update: (t) => ({
+		togglePin: t.on(v.object({}), (state) => {
+			const pin = toggle.update(state.pinned, 'toggle')
+			return toEdge({ state: { ...state, pinned: pin.state } })
+		})
+	})
+})
+
+// Call once per mount in the GUI.
+export const createExpansion = () => createLocal(toggle)
+```
+
+Every part returns `{ state, effect?, output? }`. Use `toEdge(step)` at a root transition to
+return the SDK pair, including for an array state with no command. The legacy transition API
+interprets any array as a pair. Keep all updates pure because a guarded commit may retry.
+
+Use `lift(childStep, { state, effect, output })` when a parent translates a child's work or
+handles its output. Supply the mappings the child declares. The state mapping installs the child.
+The output handler receives that parent step and the output. Return the finished step, preserving
+or combining any mapped effect. A root must consume all outputs. A confirmation can report
+approval while its parent supplies the target and requests deletion.
+
+For collections, create and remove children explicitly. Keep identity across filtering and sorting.
+Check that the target still exists before stepping it. Include a generation or request ID in
+replaceable work and reject stale replies, including after key reuse. Keep kernel command and
+subscription targets static. A procedure can carry a request ID through to a commit.
+
 ### Procedures
 
 A procedure is the async imperative facade shared by GUI and agent:
@@ -474,6 +518,19 @@ export const gui = defineGUI<FooApp>({
 `state` is nullable — the host may mount before the kernel has persisted state for this app, so fall
 back to the reducer's `init`. State returns through host pushes; usually fire an action with `void`
 and render the pushed state rather than depending on its immediate return.
+
+### Private window state
+
+Call `createLocal(part, run)` once per mount. Omit `run` for a part without effects.
+Read `local.state` for the first render and use `local.subscribe(render)` for changes.
+Send user input and the initial and subsequent app snapshots through `local.send(message)`
+when local rules depend on them. An unrelated push should preserve an unsent draft.
+
+The runner publishes the next state before calling `run(effect, send)`. A synchronous reply
+queues behind the current message. For an asynchronous action, send both completion and failure
+as typed input. The interpreter owns promise rejection handling and cancellation. Release
+resources and call `local.dispose()` when the mount ends. Late replies are then ignored.
+A local message has no public action or stored state unless the interpreter calls the app client.
 
 ### A React GUI
 
