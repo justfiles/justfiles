@@ -601,8 +601,9 @@ releases.
 
 ### Portable controls
 
-Use `@justfiles/app/view` for a region that can be described as data. Keep its function
-headless. Start with stacks, text, buttons and fields. Rows, toolbars and cards are
+Describe a screen with `@justfiles/app/view` in a headless function. Split out a region
+when it has a separate lifetime, such as a context menu mounted by a file tree.
+Start with stacks, text, buttons and fields. Rows, toolbars and cards are
 functions that combine those controls. Compose styles by spreading typed props. For example,
 this editor accepts Return to submit and Shift-Return for a new line.
 
@@ -637,6 +638,19 @@ regions side by side or show one at a time based on available width. Keep the lo
 owner above that choice so a resize cannot reset drafts. The shell owns focus, scrolling,
 clipboard access and specialized surfaces such as a document viewer. The tree travels inside
 the normal GUI bundle and needs no new host entry.
+
+#### Two working examples
+
+[Dictionary](../apps/dictionary/src/view.ts) describes an entire window with ordinary
+controls. Its [window Part](../apps/dictionary/src/window.ts) keeps the draft and
+pending lookup private. The [host](../apps/dictionary/src/gui.ts) calls the client
+and restores focus after the field becomes enabled.
+
+[Read](../apps/read/src/view.ts) describes the list, reader, failure notices and
+confirmation together. The [host](../apps/read/src/gui.tsx) passes the current time
+and document status into the view. It owns the Markdown and PDF resources. The
+[tests](../apps/read/src/view.test.ts) find controls in the tree, send their actual
+messages and inspect the resulting screen and client calls.
 
 #### Values, keys and labels
 
