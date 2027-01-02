@@ -6,6 +6,11 @@ Paint keeps its working document as a compact, replayable operation log. Strokes
 undo, redo, and autosave remain local to the GUI; the app reducer stores only semantic tool and file
 state.
 
+- `src/view.ts` describes the whole screen as one tree of data, and `src/save.ts` keeps the state of a
+  PNG save private to one window. Both run without React or the DOM.
+- `src/gui.tsx` draws the canvas, current color and brush size dots. It handles pointer capture,
+  stroke and shape previews, PNG export and styles. It also flushes the draft when the page hides.
+
 ## Develop
 
 ```sh
