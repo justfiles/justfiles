@@ -1,28 +1,19 @@
 import type { Client } from '@justfiles/app'
 import { defineGUI } from '@justfiles/app/browser'
 import { View } from '@justfiles/app/react'
-import { type MouseEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { Surface } from '@justfiles/app/view'
+import { type MouseEvent, memo, useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Item, ReadApp, ReadDocument } from './app.ts'
+import type { Item, ReadApp } from './app.ts'
 import './gui.css'
-import {
-	adder,
-	age,
-	back,
-	dismissFailed,
-	host,
-	itemActions,
-	items,
-	notice,
-	recoverFailed,
-	removal,
-	title
-} from './view.ts'
-import { currentItem, errorText, openWindow } from './window.ts'
+import { type Page, screen } from './view.ts'
+import { currentItem, errorText, openWindow, type ReadMessage } from './window.ts'
 
 const PASTE_TEXT_MIN = 200
+
+type Send = (message: ReadMessage) => void
 
 function Read({
 	local,
@@ -31,18 +22,14 @@ function Read({
 }: {
 	local: ReturnType<typeof openWindow>
 	client: Client<ReadApp>
-	focus: (selector: string) => void
+	focus: (name: string) => void
 }) {
 	const state = useSyncExternalStore(local.subscribe, () => local.state)
 	const { send } = local
 	const { model } = state
-	const [document, setDocument] = useState<ReadDocument | null>(null)
-	const [loadError, setLoadError] = useState('')
-	const readerRef = useRef<HTMLElement>(null)
 	const current = currentItem(state)
-	const hidden = current?.read && !model.showRead
-	const { question, about: removing } = state.removal
-	const problem = notice(state)
+	const loaded = useDocument(client, current)
+	const removing = state.removal.about
 
 	// A watch event changes revision and requires another scan.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: revision is the scan trigger
@@ -53,40 +40,9 @@ function Read({
 	// The dialog covers the button that opened it, and gives the focus back to it.
 	useEffect(() => {
 		if (!removing) return
-		focus('.confirm [data-key="cancel"]')
-		return () => focus('.doc-actions [data-key="delete"]')
+		focus('cancel')
+		return () => focus('delete')
 	}, [removing, focus])
-
-	useEffect(() => {
-		let live = true
-		setDocument(null)
-		setLoadError('')
-		if (!current) return () => undefined
-		void client
-			.load({ slug: current.slug })
-			.then((next) => {
-				if (live) setDocument(next)
-			})
-			.catch((error: unknown) => {
-				if (live) setLoadError(errorText(error))
-			})
-		return () => {
-			live = false
-		}
-	}, [client, current])
-
-	const pdfUrl = useMemo(() => {
-		if (document?.kind !== 'pdf') return null
-		const bytes = new Uint8Array(document.bytes)
-		return URL.createObjectURL(new Blob([bytes.buffer], { type: 'application/pdf' }))
-	}, [document])
-
-	useEffect(
-		() => () => {
-			if (pdfUrl) URL.revokeObjectURL(pdfUrl)
-		},
-		[pdfUrl]
-	)
 
 	useEffect(() => {
 		const paste = (event: ClipboardEvent) => {
@@ -117,177 +73,108 @@ function Read({
 		return () => window.removeEventListener('paste', paste)
 	}, [send])
 
-	const selectText = () => {
-		if (!current || !readerRef.current) return
+	const selectText = (event: MouseEvent<HTMLElement>) => {
+		const reader = (event.target as Element).closest('[data-name="reader"]')
+		if (!current || !reader) return
 		const selection = window.getSelection()
 		const node = selection?.anchorNode
-		const text = node && readerRef.current.contains(node) ? (selection?.toString() ?? '') : ''
+		const text = node && reader.contains(node) ? (selection?.toString() ?? '') : ''
 		if (text.trim() !== (model.selection?.text ?? ''))
 			void client.select({ slug: current.slug, text })
 	}
 
-	const open = (event: MouseEvent<HTMLAnchorElement>, url: string) => {
+	const surface = ({ name }: Surface) => {
+		if (!current || !loaded) return null
+		const { title, source } = current
+		if (name === 'pdf') return <iframe className="pdf" src={loaded.content} title={title} />
+		if (name === 'markdown')
+			return <Prose markdown={loaded.content} title={title} source={source} send={send} />
+	}
+
+	return (
+		<main onMouseUp={selectText}>
+			<View
+				node={screen(state, loaded?.page ?? 'loading', Date.now())}
+				send={send}
+				surface={surface}
+			/>
+		</main>
+	)
+}
+
+// `content` is the Markdown itself, or the object URL of a PDF.
+type Loaded = { item: Item; page: Page; content: string }
+
+// The document of `item` once it is here, never that of the item before.
+function useDocument(client: Client<ReadApp>, item: Item | null): Loaded | null {
+	const [loaded, setLoaded] = useState<Loaded | null>(null)
+	useEffect(() => {
+		if (!item) return
+		let live = true
+		let url = ''
+		void client
+			.load({ slug: item.slug })
+			.then((next) => {
+				if (!live) return
+				if (next.kind === 'pdf')
+					url = URL.createObjectURL(
+						new Blob([new Uint8Array(next.bytes)], { type: 'application/pdf' })
+					)
+				setLoaded({ item, page: next.kind, content: next.kind === 'pdf' ? url : next.text })
+			})
+			.catch((error: unknown) => {
+				if (live) setLoaded({ item, page: { error: errorText(error) }, content: '' })
+			})
+		return () => {
+			live = false
+			setLoaded(null)
+			if (url) URL.revokeObjectURL(url)
+		}
+	}, [client, item])
+	return loaded?.item === item ? loaded : null
+}
+
+// Drawn again only for another document, so typing a draft keeps its links and selection.
+const Prose = memo(function Prose({
+	markdown,
+	title,
+	source,
+	send
+}: {
+	markdown: string
+	title: string
+	source: string | null
+	send: Send
+}) {
+	const open = (event: MouseEvent, url: string) => {
 		if (window.parent === window) return
 		event.preventDefault()
 		send({ type: 'call', action: { type: 'openUrl', params: { url } } })
 	}
-
 	return (
-		<>
-			<main
-				className={`read-app ${current ? 'has-current' : ''} ${!current || state.showList ? 'show-list' : ''}`}
+		<div className="prose">
+			<ReactMarkdown
+				remarkPlugins={[remarkGfm]}
+				skipHtml
+				components={{
+					img: () => null,
+					a: ({ children, href }) => {
+						const url = linkUrl(href, source)
+						return url ? (
+							<a href={url} target="_blank" rel="noreferrer" onClick={(event) => open(event, url)}>
+								{children}
+							</a>
+						) : (
+							children
+						)
+					}
+				}}
 			>
-				<aside className="list-pane">
-					<header className="list-head">
-						<div className="list-title">
-							<View node={title(state)} send={send} />
-						</div>
-						<div className="add-row">
-							<View node={adder(state)} send={send} />
-						</div>
-					</header>
-
-					<div className="item-list">
-						{model.pending.map((entry) => (
-							<div className="transient" key={entry.startedAt}>
-								<span className="dot pulse" />
-								<div>
-									<strong>{host(entry.url)}</strong>
-									<span className="status fetching">fetching</span>
-								</div>
-							</div>
-						))}
-						{model.failed.map((entry) => (
-							<div className="transient failed" key={entry.url}>
-								<span className="dot" />
-								<div>
-									<strong>{host(entry.url)}</strong>
-									<p title={entry.error}>{entry.error}</p>
-									<div className="fail-actions">
-										<View node={recoverFailed(entry)} send={send} />
-										<a href={entry.url} onClick={(event) => open(event, entry.url)}>
-											Original
-										</a>
-										<View node={dismissFailed(entry)} send={send} />
-									</div>
-								</div>
-							</div>
-						))}
-						<div className="items">
-							<View node={items(state)} send={send} />
-						</div>
-					</div>
-				</aside>
-
-				<section className="doc-pane">
-					{current ? (
-						<>
-							<header className="doc-bar">
-								<View node={back()} send={send} />
-								{current.source ? <span className="source">{host(current.source)}</span> : <span />}
-								{hidden && <span className="hidden-note">hidden from list</span>}
-								<div className="doc-actions">
-									{current.source ? (
-										<a
-											className="ds-button"
-											href={current.source}
-											target="_blank"
-											rel="noreferrer"
-											onClick={(event) => current.source && open(event, current.source)}
-										>
-											Open original ↗
-										</a>
-									) : (
-										<button type="button" disabled>
-											Open original ↗
-										</button>
-									)}
-									<View node={itemActions(current)} send={send} />
-								</div>
-							</header>
-							{loadError ? (
-								<Empty title="Could not open this item" detail={loadError} />
-							) : document?.kind === 'pdf' && pdfUrl ? (
-								<iframe className="pdf" src={pdfUrl} title={current.title} />
-							) : document?.kind === 'markdown' ? (
-								<article ref={readerRef} className="reader" onMouseUp={selectText}>
-									<div className="reader-inner">
-										<header className="reader-head">
-											<p className="kicker">{meta(current)}</p>
-											<h1>{current.title}</h1>
-										</header>
-										<div className="prose">
-											<ReactMarkdown
-												remarkPlugins={[remarkGfm]}
-												skipHtml
-												components={{
-													img: () => null,
-													a: ({ children, href }) => {
-														const url = linkUrl(href, current.source)
-														return url ? (
-															<a
-																href={url}
-																target="_blank"
-																rel="noreferrer"
-																onClick={(event) => open(event, url)}
-															>
-																{children}
-															</a>
-														) : (
-															children
-														)
-													}
-												}}
-											>
-												{bodyMarkdown(document.text, current.title)}
-											</ReactMarkdown>
-										</div>
-									</div>
-								</article>
-							) : (
-								<Empty title="Opening document" detail="Reading from the shared folder…" />
-							)}
-						</>
-					) : (
-						<Empty
-							title="A quiet reading list"
-							detail="Choose an item, or save something worth keeping."
-						/>
-					)}
-				</section>
-			</main>
-			{problem && (
-				<div className="notice" role="alert">
-					<View node={problem} send={send} />
-				</div>
-			)}
-			{removing && (
-				<div className="confirm-layer">
-					<section
-						className="confirm"
-						role="alertdialog"
-						aria-modal="true"
-						aria-label={`Delete "${removing.title}"?`}
-						onKeyDown={(event) => {
-							if (event.key === 'Escape') send({ type: 'answer', question, yes: false })
-						}}
-					>
-						<View node={removal(question, removing)} send={send} />
-					</section>
-				</div>
-			)}
-		</>
-	)
-}
-
-function Empty({ title, detail }: { title: string; detail: string }) {
-	return (
-		<div className="empty">
-			<strong>{title}</strong>
-			<span>{detail}</span>
+				{bodyMarkdown(markdown, title)}
+			</ReactMarkdown>
 		</div>
 	)
-}
+})
 
 function isUrl(value: string): boolean {
 	try {
@@ -315,12 +202,6 @@ function base64(bytes: Uint8Array): string {
 	return btoa(binary)
 }
 
-function meta(item: Item): string {
-	const parts = [item.source ? host(item.source) : 'pasted', age(item.savedAt)]
-	if (item.words) parts.push(`${item.words.toLocaleString()} words`)
-	return parts.join(' · ')
-}
-
 function bodyMarkdown(markdown: string, title: string): string {
 	const heading = markdown.match(/^#\s+(.+)\n+/)
 	if (!heading?.[1]) return markdown
@@ -331,8 +212,9 @@ function bodyMarkdown(markdown: string, title: string): string {
 export const gui = defineGUI<ReadApp>({
 	mount(element, state, { client }) {
 		// A view's controls have no refs, and another window may share the document.
-		const focus = (selector: string) => element.querySelector<HTMLElement>(selector)?.focus()
-		const local = openWindow(client, () => focus('.add-row textarea'))
+		const focus = (name: string) =>
+			element.querySelector<HTMLElement>(`[data-name="${name}"]`)?.focus()
+		const local = openWindow(client, () => focus('draft'))
 		local.send({ type: 'state', state })
 		const root = createRoot(element)
 		root.render(<Read local={local} client={client} focus={focus} />)
