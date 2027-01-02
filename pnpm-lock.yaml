@@ -173,6 +173,9 @@ importers:
       '@justfiles/app':
         specifier: link:../../packages/app
         version: link:../../packages/app
+      '@justfiles/drawing':
+        specifier: workspace:*
+        version: link:../../packages/drawing
       valibot:
         specifier: ^1.1.0
         version: 1.4.0(typescript@6.0.3)
@@ -262,6 +265,9 @@ importers:
       '@justfiles/app':
         specifier: link:../../packages/app
         version: link:../../packages/app
+      '@justfiles/drawing':
+        specifier: workspace:*
+        version: link:../../packages/drawing
       valibot:
         specifier: ^1.1.0
         version: 1.4.0(typescript@6.0.3)
@@ -614,6 +620,15 @@ importers:
         version: link:../app
 
   packages/design: {}
+
+  packages/drawing:
+    devDependencies:
+      '@justfiles/tsconfig':
+        specifier: workspace:*
+        version: link:../tsconfig
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
 
   packages/fs:
     dependencies:

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
+import type { WindowMessage } from './window.ts'
 
 // Presentation mode: frames become slides, the viewport is pinned to one slide
 // at a time, and the pointer is a laser.
@@ -68,29 +69,26 @@ export function orderFrames(elements: readonly unknown[]): Frame[] {
 const NEXT = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter', 'n'])
 const PREV = new Set(['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p'])
 
-export function Presenter({
+// Puts the canvas on one slide and holds it there while mounted. The slide bar is part of
+// the view, and the keys here send the messages its buttons do.
+export function Presentation({
 	api,
 	host,
-	onExit
+	slide: index,
+	send
 }: {
 	api: PresentAPI
 	host: HTMLElement | null
-	onExit: () => void
+	slide: number
+	send: (message: WindowMessage) => void
 }) {
 	// The deck is a snapshot: the scene can't change while presenting.
 	const slides = useMemo(() => orderFrames(api.getSceneElements()), [api])
-	const [index, setIndex] = useState(0)
-	const last = slides.length - 1
 	const slide = slides[index]
-
-	const step = useCallback(
-		(delta: number) => setIndex((i) => Math.min(last, Math.max(0, i + delta))),
-		[last]
-	)
 
 	// Pin the viewport to the current slide. refresh() first: entering hides the
 	// file bar, so Excalidraw's cached container offsets are a frame stale.
-	const fit = useCallback(
+	const fitSlide = useCallback(
 		(animate: boolean) => {
 			if (!slide) return
 			api.refresh()
@@ -105,9 +103,9 @@ export function Presenter({
 	)
 
 	useEffect(() => {
-		const raf = requestAnimationFrame(() => fit(true))
+		const raf = requestAnimationFrame(() => fitSlide(true))
 		return () => cancelAnimationFrame(raf)
-	}, [fit])
+	}, [fitSlide])
 
 	// Re-fit when the canvas box changes (window resize, host detach/attach).
 	useEffect(() => {
@@ -115,14 +113,14 @@ export function Presenter({
 		let raf = 0
 		const ro = new ResizeObserver(() => {
 			cancelAnimationFrame(raf)
-			raf = requestAnimationFrame(() => fit(false))
+			raf = requestAnimationFrame(() => fitSlide(false))
 		})
 		ro.observe(host)
 		return () => {
 			cancelAnimationFrame(raf)
 			ro.disconnect()
 		}
-	}, [host, fit])
+	}, [host, fitSlide])
 
 	// Presentation dressing, undone on exit: laser pointer, no frame outlines or
 	// names, and the pre-presentation viewport and tool restored. `image` would
@@ -168,9 +166,9 @@ export function Presenter({
 			e.stopPropagation()
 			e.preventDefault()
 			const plain = !e.ctrlKey && !e.metaKey && !e.altKey
-			if (e.key === 'Escape') onExit()
-			else if (plain && NEXT.has(e.key)) step(1)
-			else if (plain && PREV.has(e.key)) step(-1)
+			if (e.key === 'Escape') send({ type: 'exit' })
+			else if (plain && NEXT.has(e.key)) send({ type: 'step', by: 1 })
+			else if (plain && PREV.has(e.key)) send({ type: 'step', by: -1 })
 		}
 		const opts = { capture: true, passive: false } as const
 		// wheel & gestures pan/zoom; contextmenu, paste, cut & drop edit the scene.
@@ -193,22 +191,7 @@ export function Presenter({
 			window.removeEventListener('pointerdown', onPointerDown, opts)
 			window.removeEventListener('keydown', onKeyDown, opts)
 		}
-	}, [step, onExit])
+	}, [send])
 
-	return (
-		<div className="draw-present-bar">
-			<button type="button" onClick={() => step(-1)} disabled={index === 0} title="Previous slide">
-				‹
-			</button>
-			<span className="draw-present-count">
-				{index + 1} / {slides.length}
-			</span>
-			<button type="button" onClick={() => step(1)} disabled={index === last} title="Next slide">
-				›
-			</button>
-			<button type="button" onClick={onExit} title="Exit presentation (Esc)">
-				Exit
-			</button>
-		</div>
-	)
+	return null
 }

@@ -17,9 +17,21 @@ import type {
 	ExcalidrawInitialDataState,
 	ExcalidrawProps
 } from '@excalidraw/excalidraw/types'
-import type { Client } from '@justfiles/app'
-import { defineReactGUI } from '@justfiles/app/react'
-import { Fragment, StrictMode, useCallback, useEffect, useRef, useState } from 'react'
+import { type Client, createLocal } from '@justfiles/app'
+import { defineReactGUI, type GUIProps, View } from '@justfiles/app/react'
+import type { Surface } from '@justfiles/app/view'
+import { createDraft } from '@justfiles/drawing'
+import {
+	Fragment,
+	StrictMode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+	useSyncExternalStore
+} from 'react'
+import { flushSync } from 'react-dom'
 import { DRAFT_PATH, type IconApp, type IconState } from './app.ts'
 import {
 	DEFAULT_ICON_CAMERA,
@@ -41,24 +53,12 @@ import {
 	IOS_GRID_SQUIRCLE_PATH
 } from './ios-grid.ts'
 import { serializeIconSvg } from './svg-export.ts'
+import { type IconMessage, screen, titleOf } from './view.ts'
+import { DEFAULT_CANVAS_COLOR, iconWindow } from './window.ts'
 import './gui.css'
 
-const EXT = '.excalidraw'
 const AUTOSAVE_MS = 800
 const PREVIEW_MS = 140
-const DEFAULT_CANVAS_COLOR = '#ffffff'
-
-const CANVAS_COLORS = [
-	{ name: 'White', value: '#ffffff' },
-	{ name: 'Blue', value: '#1677ff' },
-	{ name: 'Purple', value: '#7c3aed' },
-	{ name: 'Pink', value: '#e11d74' },
-	{ name: 'Red', value: '#ef4444' },
-	{ name: 'Orange', value: '#f97316' },
-	{ name: 'Gold', value: '#eab308' },
-	{ name: 'Green', value: '#22c55e' },
-	{ name: 'Teal', value: '#06b6d4' }
-] as const
 
 const UI_OPTIONS: ExcalidrawProps['UIOptions'] = {
 	canvasActions: {
@@ -85,8 +85,6 @@ type LiveScene = {
 	files: BinaryFiles
 	camera: IconCamera
 }
-
-const titleOf = (path: string) => path.slice(1, -EXT.length)
 
 function parseScene(json: string): IconSceneData | null {
 	if (!json) return null
@@ -163,24 +161,17 @@ function SvgGraphic({ svg, label }: { svg: SVGSVGElement | null; label: string }
 	return <div className="icon-preview-graphic" ref={hostRef} role="img" aria-label={label} />
 }
 
-function PreviewTile({ svg, size }: { svg: SVGSVGElement | null; size: number }) {
+function PreviewGraphic({ svg, size }: { svg: SVGSVGElement | null; size: number }) {
 	const displaySize = Math.min(size, 148)
 	return (
-		<div className="icon-preview-tile">
-			<div className="icon-preview-stage" style={{ width: displaySize, height: displaySize }}>
-				<SvgGraphic svg={svg} label={`${size} pixel icon preview`} />
-			</div>
-			<span>
-				{size} × {size}
-			</span>
+		<div className="icon-preview-stage" style={{ width: displaySize, height: displaySize }}>
+			<SvgGraphic svg={svg} label={`${size} pixel icon preview`} />
 		</div>
 	)
 }
 
-type GalleryItem = { path: string; title: string; json: string }
-
 function Thumbnail({ json }: { json: string }) {
-	const hostRef = useRef<HTMLDivElement>(null)
+	const hostRef = useRef<HTMLSpanElement>(null)
 	useEffect(() => {
 		let alive = true
 		void (async () => {
@@ -207,32 +198,32 @@ function Thumbnail({ json }: { json: string }) {
 			alive = false
 		}
 	}, [json])
-	return <div className="icon-thumb" ref={hostRef} />
+	return <span className="icon-thumb" ref={hostRef} />
 }
 
 interface IconCreatorProps {
 	state: IconState
 	actions: Client<IconApp>
+	dialog: GUIProps<IconApp>['dialog']
 }
 
-function IconCreator({ state, actions }: IconCreatorProps) {
-	const { openPath, error } = state
+function IconCreator({ state, actions, dialog }: IconCreatorProps) {
+	const { openPath } = state
 	const [initialData, setInitialData] = useState<IconSceneData | null>(null)
 	const [docKey, setDocKey] = useState<string | null>(null)
-	const [gallery, setGallery] = useState<GalleryItem[] | null>(null)
-	const [naming, setNaming] = useState(false)
-	const [nameValue, setNameValue] = useState('')
-	const [reloadSeq, setReloadSeq] = useState(0)
+	// A store rather than a reducer: saves and previews read the options in a later callback,
+	// which must see a change made before the next render. It has no effects to clean up.
+	const [local] = useState(() => createLocal(iconWindow))
+	const view = useSyncExternalStore(local.subscribe, () => local.state)
+	const { naming, saving, gallery } = view
+	// The scene of each project in the gallery by path, for its thumbnail.
+	const [scenes, setScenes] = useState<ReadonlyMap<string, string>>(new Map())
 	const [previewSvg, setPreviewSvg] = useState<SVGSVGElement | null>(null)
-	const [previewError, setPreviewError] = useState<string | null>(null)
-	const [exporting, setExporting] = useState(false)
-	const [exportBackground, setExportBackground] = useState(DEFAULT_ICON_SETTINGS.exportBackground)
-	const [grid, setGrid] = useState(DEFAULT_ICON_SETTINGS.grid)
-	const [canvasColor, setCanvasColor] = useState(DEFAULT_CANVAS_COLOR)
 
 	const apiRef = useRef<ExcalidrawImperativeAPI | null>(null)
 	const editorHostRef = useRef<HTMLDivElement | null>(null)
 	const outputFrameRef = useRef<HTMLDivElement | null>(null)
+	const openPathRef = useRef(openPath) // the document asked for, which may still be loading
 	const pathRef = useRef<string>(DRAFT_PATH)
 	const dirtyRef = useRef(false)
 	const sigRef = useRef<string | null>(null)
@@ -241,26 +232,18 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 	const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 	const previewTokenRef = useRef(0)
 	const latestSceneRef = useRef<LiveScene | null>(null)
-	const exportBackgroundRef = useRef(exportBackground)
-	const gridRef = useRef(grid)
-	const canvasColorRef = useRef(canvasColor)
 	const cameraRef = useRef<IconCamera>(DEFAULT_ICON_CAMERA)
 	const cameraReadyRef = useRef(false)
 
 	const sceneJson = useCallback((): string => {
 		const api = apiRef.current
 		if (!api) return EMPTY_SCENE
+		const { exportBackground, grid } = local.state
 		return withIconSettings(
 			serializeAsJSON(api.getSceneElements(), api.getAppState(), api.getFiles(), 'local'),
-			{
-				exportBackground: exportBackgroundRef.current,
-				grid: gridRef.current,
-				camera: cameraRef.current
-			}
+			{ exportBackground, grid, camera: cameraRef.current }
 		)
-	}, [])
-
-	const hasContent = useCallback(() => (apiRef.current?.getSceneElements().length ?? 0) > 0, [])
+	}, [local])
 
 	const flush = useCallback(async () => {
 		if (!dirtyRef.current || !apiRef.current) return
@@ -283,7 +266,7 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 				elements: scene.elements,
 				appState: {
 					...scene.appState,
-					exportBackground: exportBackgroundRef.current,
+					exportBackground: local.state.exportBackground,
 					exportEmbedScene: false,
 					exportScale: iconExportScale(scene.camera)
 				},
@@ -295,12 +278,15 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 			svg.removeAttribute('width')
 			svg.removeAttribute('height')
 			setPreviewSvg(svg)
-			setPreviewError(null)
+			local.send({ type: 'previewed', problem: null })
 		} catch (cause) {
 			if (token !== previewTokenRef.current) return
-			setPreviewError(cause instanceof Error ? cause.message : 'Preview failed')
+			local.send({
+				type: 'previewed',
+				problem: cause instanceof Error ? cause.message : 'Preview failed'
+			})
 		}
-	}, [])
+	}, [local])
 
 	const schedulePreview = useCallback(() => {
 		if (previewTimerRef.current) clearTimeout(previewTimerRef.current)
@@ -339,45 +325,64 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 		}
 	}, [])
 
-	const loadDoc = useCallback(
-		async (path: string | null) => {
-			const target = path ?? DRAFT_PATH
+	// Put a document on the canvas (a fresh remount), after saving what the last one still
+	// holds. It is drawn at once, so pathRef always names the scene on the canvas.
+	const show = useCallback(
+		(target: string, json: string) => {
+			if (pathRef.current !== target) void flush()
 			const token = ++loadTokenRef.current
-			const { json } = await actions.readScene({ path: target })
-			if (loadTokenRef.current !== token) return
 			const data = parseScene(json)
 			const settings = iconSettingsOf(data)
-			const nextCanvasColor = canvasColorOf(data)
 			pathRef.current = target
 			dirtyRef.current = false
 			sigRef.current = null
 			latestSceneRef.current = null
 			cameraReadyRef.current = false
 			cameraRef.current = settings.camera
-			exportBackgroundRef.current = settings.exportBackground
-			gridRef.current = settings.grid
-			canvasColorRef.current = nextCanvasColor
-			setExportBackground(settings.exportBackground)
-			setGrid(settings.grid)
-			setCanvasColor(nextCanvasColor)
-			setPreviewSvg(null)
-			setInitialData(data)
-			setDocKey(`${target}#${token}`)
+			const { exportBackground, grid } = settings
+			flushSync(() => {
+				// The name asked for was for the last document.
+				local.send({ type: 'cancelName' })
+				local.send({
+					type: 'loaded',
+					options: { exportBackground, grid, canvasColor: canvasColorOf(data) }
+				})
+				setPreviewSvg(null)
+				setInitialData(data)
+				setDocKey(`${target}#${token}`)
+			})
 		},
-		[actions]
+		[flush, local]
 	)
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadSeq is a manual reload trigger.
+	const loadDoc = useCallback(
+		async (path: string | null) => {
+			openPathRef.current = path
+			const target = path ?? DRAFT_PATH
+			const token = ++loadTokenRef.current
+			const { json } = await actions.readScene({ path: target })
+			if (loadTokenRef.current === token) show(target, json)
+		},
+		[actions, show]
+	)
+
 	useEffect(() => {
 		void loadDoc(openPath)
-	}, [openPath, reloadSeq, loadDoc])
+	}, [openPath, loadDoc])
+
+	// Closing drops a pending load or answer. Excalidraw empties its scene as it unmounts, so
+	// the last edits are saved before that, in a layout effect.
+	useLayoutEffect(
+		() => () => {
+			loadTokenRef.current++
+			void flush()
+		},
+		[flush]
+	)
 
 	const handleChange = useCallback(
 		(elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
-			if (canvasColorRef.current !== appState.viewBackgroundColor) {
-				canvasColorRef.current = appState.viewBackgroundColor
-				setCanvasColor(appState.viewBackgroundColor)
-			}
+			local.send({ type: 'canvasColor', value: appState.viewBackgroundColor })
 			const camera = cameraReadyRef.current ? cameraFromView(appState) : cameraRef.current
 			cameraRef.current = camera
 			latestSceneRef.current = { elements, appState, files, camera }
@@ -392,102 +397,64 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 			scheduleSave()
 			schedulePreview()
 		},
-		[cameraFromView, schedulePreview, scheduleSave]
+		[cameraFromView, local, schedulePreview, scheduleSave]
 	)
 
-	const onNew = useCallback(async () => {
-		await flush()
-		setGallery(null)
-		if (openPath === null && hasContent() && !window.confirm('Discard the current icon?')) return
-		await actions.save({ path: DRAFT_PATH, json: EMPTY_SCENE })
-		dirtyRef.current = false
-		if (openPath !== null) await actions.newDraft({})
-		else setReloadSeq((n) => n + 1)
-	}, [flush, openPath, hasContent, actions])
+	// New and the name prompt, which work on the draft in several steps.
+	const [draft] = useState(() => {
+		const scene = () =>
+			apiRef.current && openPathRef.current === null && pathRef.current === DRAFT_PATH
+				? sceneJson()
+				: null
+		return createDraft({ path: DRAFT_PATH, empty: EMPTY_SCENE }, actions, {
+			load: () => loadTokenRef.current,
+			flush,
+			scene,
+			confirm: () =>
+				dialog
+					.confirm({
+						title: 'Discard the unsaved draft?',
+						body: 'A new icon replaces it. Save the draft under a name to keep it.',
+						confirmLabel: 'Discard',
+						destructive: true
+					})
+					.catch(() => false),
+			clear(shown) {
+				local.send({ type: 'gallery', projects: null })
+				if (shown) show(DRAFT_PATH, EMPTY_SCENE)
+			},
+			saving: (value) => local.send({ type: 'saving', value }),
+			saved: () => local.send({ type: 'cancelName' })
+		})
+	})
 
 	const onSave = useCallback(async () => {
 		await flush()
-		if (openPath === null) {
-			setNameValue('')
-			setNaming(true)
-		}
-	}, [flush, openPath])
+		if (openPathRef.current === null) local.send({ type: 'name', value: '' })
+	}, [flush, local])
 
-	const submitName = useCallback(async () => {
-		const name = nameValue.trim()
-		if (!name) return
-		const { path } = await actions.promote({ name, json: sceneJson() })
-		dirtyRef.current = false
-		setNaming(false)
-		await actions.open({ path })
-	}, [nameValue, sceneJson, actions])
-
-	const toggleGallery = useCallback(async () => {
-		if (gallery) {
-			setGallery(null)
-			return
-		}
-		// Preserve the live scene as the next mount's initial data before the editor
-		// is replaced by the gallery.
-		setInitialData(parseScene(sceneJson()))
-		cameraReadyRef.current = false
+	const browse = useCallback(async () => {
 		await flush()
-		const saved = await actions.list({})
-		const items = await Promise.all(
-			saved.map(async ({ path, title }) => {
-				const { json } = await actions.readScene({ path })
-				return { path, title, json }
-			})
-		)
-		setGallery(items)
-	}, [gallery, sceneJson, flush, actions])
+		const projects = await actions.list({})
+		const read = await Promise.all(projects.map(({ path }) => actions.readScene({ path })))
+		setScenes(new Map(read.map(({ path, json }) => [path, json])))
+		local.send({ type: 'gallery', projects })
+	}, [flush, actions, local])
 
 	const openIcon = useCallback(
 		async (path: string) => {
-			setGallery(null)
+			local.send({ type: 'gallery', projects: null })
 			await actions.open({ path })
 		},
-		[actions]
+		[actions, local]
 	)
-
-	const changeExportBackground = useCallback(
-		(checked: boolean) => {
-			exportBackgroundRef.current = checked
-			setExportBackground(checked)
-			scheduleSave()
-			schedulePreview()
-		},
-		[schedulePreview, scheduleSave]
-	)
-
-	// The grid never reaches the export, so toggling it only records the
-	// preference alongside the rest of the icon's settings.
-	const changeGrid = useCallback(
-		(next: boolean) => {
-			gridRef.current = next
-			setGrid(next)
-			scheduleSave()
-		},
-		[scheduleSave]
-	)
-
-	const changeCanvasColor = useCallback((color: string) => {
-		const api = apiRef.current
-		if (!api) return
-		canvasColorRef.current = color
-		setCanvasColor(color)
-		api.updateScene({
-			appState: { viewBackgroundColor: color },
-			captureUpdate: CaptureUpdateAction.IMMEDIATELY
-		})
-	}, [])
 
 	const exportIcon = useCallback(
 		async (format: 'png' | 'svg') => {
 			const api = apiRef.current
-			if (!api || exporting) return
-			setExporting(true)
-			setPreviewError(null)
+			if (!api || local.state.exporting) return
+			local.send({ type: 'exporting' })
+			let problem: string | undefined
 			try {
 				cameraRef.current = cameraFromView(api.getAppState())
 				await flush()
@@ -496,7 +463,7 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 				const camera = cameraRef.current
 				const appState = {
 					...api.getAppState(),
-					exportBackground: exportBackgroundRef.current,
+					exportBackground: local.state.exportBackground,
 					exportEmbedScene: false,
 					exportScale: iconExportScale(camera)
 				}
@@ -532,12 +499,11 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 					)
 				}
 			} catch (cause) {
-				setPreviewError(cause instanceof Error ? cause.message : 'Export failed')
-			} finally {
-				setExporting(false)
+				problem = cause instanceof Error ? cause.message : 'Export failed'
 			}
+			local.send({ type: 'exported', problem })
 		},
-		[cameraFromView, exporting, flush]
+		[cameraFromView, flush, local]
 	)
 
 	useEffect(() => {
@@ -564,7 +530,7 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 
 	useEffect(() => {
 		const host = editorHostRef.current
-		if (gallery || !host) return
+		if (!host) return
 		let raf = 0
 		const schedule = () => {
 			cancelAnimationFrame(raf)
@@ -605,7 +571,7 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 			ro.disconnect()
 			window.removeEventListener('resize', schedule)
 		}
-	}, [gallery, alignCanvas, schedulePreview, scheduleSave])
+	}, [alignCanvas, schedulePreview, scheduleSave])
 
 	useEffect(
 		() => () => {
@@ -649,183 +615,92 @@ function IconCreator({ state, actions }: IconCreatorProps) {
 		[alignCanvas, cameraFromView, schedulePreview, viewportFactor]
 	)
 
-	const normalizedCanvasColor = canvasColor.toLowerCase()
-	const customCanvasColor = /^#[0-9a-f]{6}$/i.test(canvasColor) ? canvasColor : DEFAULT_CANVAS_COLOR
-	const hasCustomCanvasColor = !CANVAS_COLORS.some((color) => color.value === normalizedCanvasColor)
+	const draftError = (error: unknown) =>
+		dialog
+			.alert({
+				title: 'Could not update the draft',
+				body: error instanceof Error ? error.message : String(error)
+			})
+			.catch(() => {})
 
-	return (
-		<div className="icon-app">
-			<div className="icon-bar">
-				{naming ? (
-					<>
-						<input
-							// biome-ignore lint/a11y/noAutofocus: a name prompt focuses its field on open by design.
-							autoFocus
-							placeholder="Icon name…"
-							value={nameValue}
-							onChange={(event) => setNameValue(event.target.value)}
-							onKeyDown={(event) => {
-								if (event.key === 'Enter') void submitName()
-								else if (event.key === 'Escape') setNaming(false)
-							}}
-						/>
-						<button type="button" onClick={() => void submitName()}>
-							Save
-						</button>
-						<button type="button" onClick={() => setNaming(false)}>
-							Cancel
-						</button>
-					</>
-				) : (
-					<>
-						<span className="icon-name" data-draft={openPath === null}>
-							{gallery ? 'Icon projects' : openPath ? titleOf(openPath) : 'Untitled icon'}
-						</span>
-						{error ? <span className="icon-error">{error}</span> : null}
-						<span className="icon-spacer" />
-						<button type="button" onClick={() => void onNew()}>
-							New
-						</button>
-						<button type="button" onClick={() => void toggleGallery()}>
-							{gallery ? 'Close' : 'Projects'}
-						</button>
-						{gallery ? null : (
-							<>
-								<button
-									type="button"
-									onClick={() => {
-										const api = apiRef.current
-										if (api) {
-											fitIcon(api, iconFitViewportFactor(viewportFactor(api.getAppState())))
-										}
-									}}
-								>
-									Fit artwork
-								</button>
-								<button type="button" aria-pressed={grid} onClick={() => changeGrid(!grid)}>
-									Grid
-								</button>
-								<button type="button" disabled={exporting} onClick={() => void exportIcon('png')}>
-									PNG
-								</button>
-								<button type="button" disabled={exporting} onClick={() => void exportIcon('svg')}>
-									SVG
-								</button>
-								<button type="button" onClick={() => void onSave()}>
-									Save
-								</button>
-							</>
-						)}
-					</>
-				)}
+	const send = (message: IconMessage) => {
+		switch (message.type) {
+			case 'new':
+				return void draft.discard().catch(draftError)
+			case 'browse':
+				return void browse()
+			case 'open':
+				return void openIcon(message.path)
+			case 'save':
+				return void onSave()
+			case 'submitName':
+				return void draft.promote(naming ?? '').catch(draftError)
+			case 'export':
+				return void exportIcon(message.format)
+			case 'fit': {
+				const api = apiRef.current
+				if (api) fitIcon(api, iconFitViewportFactor(viewportFactor(api.getAppState())))
+				return
+			}
+			case 'canvasColor': {
+				const api = apiRef.current
+				if (!api) return
+				local.send(message)
+				api.updateScene({
+					appState: { viewBackgroundColor: message.value },
+					captureUpdate: CaptureUpdateAction.IMMEDIATELY
+				})
+				return
+			}
+			// The grid never reaches the export, so it only needs saving.
+			case 'grid':
+			case 'exportBackground':
+				local.send(message)
+				scheduleSave()
+				if (message.type === 'exportBackground') schedulePreview()
+				return
+			default:
+				local.send(message)
+		}
+	}
+
+	const surface = ({ name, id = '' }: Surface) => {
+		if (name === 'thumbnail') return <Thumbnail json={scenes.get(id) ?? ''} />
+		if (name === 'preview-graphic') return <PreviewGraphic svg={previewSvg} size={Number(id)} />
+		if (name !== 'canvas') return
+		return (
+			<div
+				className="icon-editor"
+				ref={editorHostRef}
+				inert={saving || gallery !== null}
+				onPointerEnter={alignCanvas}
+			>
+				{docKey ? (
+					<Excalidraw
+						key={docKey}
+						excalidrawAPI={initializeApi}
+						initialData={initialData}
+						onChange={handleChange}
+						UIOptions={UI_OPTIONS}
+					/>
+				) : null}
+				<div className="icon-output-frame" ref={outputFrameRef} aria-hidden="true">
+					{view.grid ? <IconGridOverlay /> : null}
+					<span>
+						{ICON_SIZE} × {ICON_SIZE}
+					</span>
+				</div>
 			</div>
+		)
+	}
 
-			<div className="icon-body">
-				{gallery ? (
-					<div className="icon-gallery">
-						{gallery.length === 0 ? (
-							<div className="icon-gallery-empty">No saved icon projects yet</div>
-						) : (
-							gallery.map((item) => (
-								<button
-									type="button"
-									key={item.path}
-									className="icon-tile"
-									onClick={() => void openIcon(item.path)}
-								>
-									<Thumbnail json={item.json} />
-									<span className="icon-tile-name">{item.title}</span>
-								</button>
-							))
-						)}
-					</div>
-				) : (
-					<div className="icon-workspace">
-						<div className="icon-editor" ref={editorHostRef} onPointerEnter={alignCanvas}>
-							{docKey ? (
-								<Excalidraw
-									key={docKey}
-									excalidrawAPI={initializeApi}
-									initialData={initialData}
-									onChange={handleChange}
-									UIOptions={UI_OPTIONS}
-								/>
-							) : null}
-							<div className="icon-output-frame" ref={outputFrameRef} aria-hidden="true">
-								{grid ? <IconGridOverlay /> : null}
-								<span>
-									{ICON_SIZE} × {ICON_SIZE}
-								</span>
-							</div>
-						</div>
-
-						<aside className="icon-previews" aria-label="Icon output previews">
-							<div className="icon-previews-heading">
-								<div>
-									<strong>Output</strong>
-									<span>
-										{ICON_SIZE} × {ICON_SIZE} px
-									</span>
-								</div>
-								<label>
-									<input
-										type="checkbox"
-										checked={exportBackground}
-										onChange={(event) => changeExportBackground(event.target.checked)}
-									/>
-									Show canvas background
-								</label>
-								<fieldset className="icon-background-palette">
-									<legend>Canvas background color</legend>
-									{CANVAS_COLORS.map((color) => (
-										<button
-											type="button"
-											key={color.value}
-											className="icon-color-swatch"
-											style={{ backgroundColor: color.value }}
-											data-selected={normalizedCanvasColor === color.value}
-											aria-label={`${color.name} canvas background`}
-											aria-pressed={normalizedCanvasColor === color.value}
-											title={color.name}
-											onClick={() => changeCanvasColor(color.value)}
-										/>
-									))}
-									<label
-										className="icon-color-custom"
-										data-selected={hasCustomCanvasColor}
-										title="Custom color"
-									>
-										<input
-											type="color"
-											value={customCanvasColor}
-											aria-label="Custom canvas background color"
-											onChange={(event) => changeCanvasColor(event.target.value)}
-										/>
-									</label>
-								</fieldset>
-							</div>
-							{previewError ? <div className="icon-preview-error">{previewError}</div> : null}
-							<div className="icon-preview-list">
-								{[256, 128, 64, 32, 16].map((size) => (
-									<PreviewTile key={size} svg={previewSvg} size={size} />
-								))}
-							</div>
-							<p>
-								Zoom and pan the artwork behind the fixed purple output window. Grid overlays
-								Apple’s app icon keylines; it is a guide only and never exports.
-							</p>
-						</aside>
-					</div>
-				)}
-			</div>
-		</div>
-	)
+	return <View node={screen(state, view)} send={send} surface={surface} />
 }
 
 const INITIAL: IconState = { openPath: null, error: null }
 
-export const gui = defineReactGUI<IconApp>(({ state, client }) => (
+export const gui = defineReactGUI<IconApp>(({ state, client, dialog }) => (
 	<StrictMode>
-		<IconCreator state={state ?? INITIAL} actions={client} />
+		<IconCreator state={state ?? INITIAL} actions={client} dialog={dialog} />
 	</StrictMode>
 ))

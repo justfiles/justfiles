@@ -1,0 +1,17 @@
+{
+	"name": "@justfiles/drawing",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./draft.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit"
+	},
+	"devDependencies": {
+		"@justfiles/tsconfig": "workspace:*",
+		"typescript": "catalog:"
+	}
+}
