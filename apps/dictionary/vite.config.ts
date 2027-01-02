@@ -2,6 +2,8 @@ import { devAi, kernelHost } from '@justfiles/app/vite'
 import { defineConfig } from 'vite'
 
 export default defineConfig(({ mode }) => ({
+	// One React in `gui.js`: the app's and the SDK's can resolve to two copies.
+	resolve: { dedupe: ['react', 'react-dom'] },
 	plugins:
 		mode === 'test'
 			? []

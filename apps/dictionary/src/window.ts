@@ -34,7 +34,7 @@ export const fieldValue = ({ app, draft, pending }: WindowState): string =>
 	draft ?? pending ?? app.query
 
 // The one thing the result region shows: null for a lookup in progress, a notice, or the
-// app's last answer. Typing never changes it, so its identity says when to redraw.
+// app's last answer. Typing never changes it.
 export type Shown = DictionaryState | string | null
 export const shown = ({ app, pending, notice }: WindowState): Shown =>
 	pending === null ? notice || app : null
