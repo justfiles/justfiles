@@ -244,6 +244,13 @@ void wrong`
 		expect(errors.some((d) => d.code === 'TS2322')).toBe(true)
 	}, 30_000)
 
+	test('a draft using a newer SDK module explains how to enable it', async () => {
+		const { '@justfiles/app/view': _view, ...old } = runtime
+		const input = project({ 'app.ts': "export { text } from '@justfiles/app/view'" })
+		const { diagnostics } = await esbuildCompile(input, esbuild.build, old)
+		expect(diagnostics[0]?.message).toContain('lacks "@justfiles/app/view". Update Code')
+	})
+
 	test('an unsupported npm import is a clear compile error', async () => {
 		// app-code bundles only its fixed SDK sysroot; an external npm package is unsupported
 		// and must fail with a clear message, not esbuild's opaque "Could not resolve".

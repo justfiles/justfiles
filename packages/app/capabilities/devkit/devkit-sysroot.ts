@@ -4,12 +4,9 @@
 // from the calling app's installed bundle, so devkit needs no node_modules or host
 // package resolver.
 //
-// Deliberately tiny + dependency-free (the `TypesBundle` TYPE from toolchain.ts is
-// erased at runtime, and runtime-specs.ts is a bare list): the app-code build PLUGIN
-// imports `DEVKIT_SCHEMA`/`DevkitIndex` from here in Vite's config context, so this
-// must never drag in the kernel/fs graph.
+// The app-code build plugin imports DEVKIT_SCHEMA in Vite's config context.
+// Keep the runtime dependency-free.
 
-import { sdkRuntimeSpecs } from '../../runtime-specs.ts'
 import type { TypePaths, TypesBundle } from './toolchain.ts'
 
 // `justfiles.devkit.v1`. The schema tag app-code stamps into `devkit/index.json` and
@@ -50,9 +47,17 @@ export async function loadTypes(
 	read: (path: string) => Promise<Uint8Array>
 ): Promise<{ files: TypesBundle; paths: TypePaths }> {
 	const index = await loadIndex(read)
+	// A cold hosted bundle can require over 200 independent header downloads.
+	// Read small batches to bound concurrency and preserve the index order.
 	const files: TypesBundle = {}
-	for (const [rel, id] of Object.entries(index.files))
-		files[`${NODE_MODULES}${rel}`] = new TextDecoder().decode(await read(`devkit/store/${id}`))
+	const headers = Object.entries(index.files)
+	const batchSize = 8
+	for (let i = 0; i < headers.length; i += batchSize) {
+		const batch = headers.slice(i, i + batchSize)
+		const sources = await Promise.all(batch.map(([, id]) => read(`devkit/store/${id}`)))
+		for (const [j, [rel]] of batch.entries())
+			files[`${NODE_MODULES}${rel}`] = new TextDecoder().decode(sources[j])
+	}
 	return { files, paths: index.paths ?? {} }
 }
 
@@ -61,10 +66,9 @@ export async function loadTypes(
 // It carries the whole SDK, so a draft bundle is self-contained and the host serves no
 // library bytes.
 //
-// The map IS the set of specifiers a draft may import — a compile resolves against it
-// and nothing else. So completeness is checked once, here, against the SDK's own list:
-// an app-code bundle older than the host's SDK would otherwise surface as an opaque
-// "unsupported package" on whichever draft first imported the missing module.
+// Code ships its own SDK. Check the core and the entry points that this version
+// advertises in its type map. A newer host may know more modules than an older
+// Code bundle, and existing drafts should still compile with the SDK they used.
 export async function loadRuntime(
 	read: (path: string) => Promise<Uint8Array>
 ): Promise<Record<string, string>> {
@@ -75,7 +79,10 @@ export async function loadRuntime(
 		const spec = rel.endsWith('.js') ? rel.slice(0, -3) : rel
 		runtime[spec] = new TextDecoder().decode(await read(`devkit/store/${id}`))
 	}
-	const missing = sdkRuntimeSpecs.filter((spec) => !(spec in runtime))
+	const required = new Set(['@justfiles/app', '@justfiles/app/browser', 'valibot'])
+	for (const name of Object.keys(index.paths ?? {}))
+		if (name.startsWith('@justfiles/app/')) required.add(name)
+	const missing = [...required].filter((spec) => !Object.hasOwn(runtime, spec))
 	if (missing.length)
 		throw new Error(`devkit: sysroot is missing runtime module(s): ${missing.join(', ')}`)
 	return runtime

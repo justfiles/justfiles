@@ -179,7 +179,9 @@ package fields:
 ```
 
 App Code is not an npm environment. It has no `node_modules`, `package.json` scripts, or Vite plug-ins.
-The platform supplies these bare imports:
+Code bundles the SDK used to compile drafts. Older installations can build existing drafts with
+their own modules. Update Code before importing a module introduced in a later version.
+The current SDK supplies these bare imports.
 
 ```text
 @justfiles/app
