@@ -1,14 +1,17 @@
 // A framework-free GUI: plain DOM through `defineGUI`. The layout is split in
 // two on purpose — chrome (the search field) is built ONCE in `mount` and never
-// touched again, so focus, caret, and selection survive; only the result region
-// is rebuilt on each state push. That split is what React's reconciliation would
-// otherwise be buying us here.
+// rebuilt, so focus, caret, and selection survive; only the result region is
+// redrawn, and only when what it shows changes. That split is what React's
+// reconciliation would otherwise be buying us here. What the window remembers and
+// when it changes is `window.ts`; this file only draws it and carries out its work.
 //
 // Everything is built with `append`, never `innerHTML`, so model-authored text is
 // inserted as text nodes and can never be parsed as markup.
+import { createLocal } from '@justfiles/app'
 import { defineGUI, injectStyle } from '@justfiles/app/browser'
-import { type DictionaryApp, type DictionaryState, initialState } from './app.ts'
-import { type Entry, normalizeTerm, READER_LANGUAGE } from './lookup.ts'
+import type { DictionaryApp } from './app.ts'
+import { type Entry, READER_LANGUAGE } from './lookup.ts'
+import { dictionaryWindow, fieldValue, reason, type Shown, shown } from './window.ts'
 
 // Layout and the dictionary's own typographic hierarchy — nothing else. Controls
 // are bare `<input>`/`<button>`: the host's platform sheet (mac.css, injected
@@ -64,16 +67,19 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 	return node
 }
 
-const reason = (error: unknown): string =>
-	error instanceof Error ? error.message : 'Something went wrong.'
-
 export const gui = defineGUI<DictionaryApp>({
 	mount(root, state, { client }) {
-		let current: DictionaryState = state ?? initialState
-		// Transient, GUI-only: a lookup in flight and a message about what the
-		// reader just typed. Neither belongs in persisted, agent-visible state.
-		let pending = false
-		let notice: string | null = null
+		const local = createLocal(dictionaryWindow, async (effect, send) => {
+			if (effect.type === 'focus') return input.focus()
+			let error: string | undefined
+			try {
+				await client.lookup({ word: effect.word })
+			} catch (cause) {
+				error = reason(cause)
+			}
+			send({ type: 'settled', error })
+		})
+		local.send({ type: 'app', state })
 
 		const input = el('input')
 		input.type = 'text'
@@ -92,76 +98,49 @@ export const gui = defineGUI<DictionaryApp>({
 		root.classList.add('dict')
 		root.replaceChildren(form, result)
 
-		// The field follows the committed query — including a lookup the AGENT ran —
-		// unless the reader has an unsent edit in it, which is theirs to keep.
-		let edited = false
-		const setField = (value: string) => {
-			input.value = value
-			edited = false
-		}
-		input.addEventListener('input', () => {
-			edited = true
-		})
-
+		input.addEventListener('input', () => local.send({ type: 'edit', value: input.value }))
 		form.addEventListener('submit', (event) => {
 			event.preventDefault()
-			void lookup(input.value)
+			local.send({ type: 'submit' })
 		})
 
-		async function lookup(raw: string): Promise<void> {
-			if (pending) return
-			let word: string
-			try {
-				word = normalizeTerm(raw)
-			} catch (error) {
-				notice = reason(error)
-				render()
-				return
-			}
-			setField(word)
-			notice = null
-			pending = true
-			render()
-			try {
-				await client.lookup({ word })
-			} catch (error) {
-				notice = reason(error)
-			} finally {
-				pending = false
-				render()
-				input.focus()
-			}
-		}
-
+		let drawn: Shown | undefined
 		function render(): void {
+			const pending = local.state.pending !== null
 			input.disabled = pending
 			submitButton.disabled = pending
-			result.replaceChildren(body())
+			// Writing the field moves the caret, so leave it alone when it already agrees.
+			const value = fieldValue(local.state)
+			if (input.value !== value) input.value = value
+			const next = shown(local.state)
+			if (next === drawn) return
+			drawn = next
+			result.replaceChildren(body(next))
 		}
 
-		function body(): Node {
-			if (pending) return skeleton()
-			if (notice) return el('p', 'dict-note', notice)
-			if (current.status === 'ready' && current.entry) return entryCard(current.entry)
-			if (current.status === 'not-found')
+		function body(content: Shown): Node {
+			if (content === null) return skeleton()
+			if (typeof content === 'string') return el('p', 'dict-note', content)
+			if (content.status === 'ready' && content.entry) return entryCard(content.entry)
+			if (content.status === 'not-found')
 				return el(
 					'div',
 					undefined,
-					el('p', 'dict-note', `No entry found for “${current.query}”.`),
+					el('p', 'dict-note', `No entry found for “${content.query}”.`),
 					el(
 						'p',
 						'dict-note',
 						'This looks up words and short terms. For a question, ask the assistant.'
 					)
 				)
-			if (current.status === 'error') {
+			if (content.status === 'error') {
 				const retry = el('button', undefined, 'Try again')
 				retry.type = 'button'
-				retry.addEventListener('click', () => void lookup(current.query))
+				retry.addEventListener('click', () => local.send({ type: 'retry' }))
 				return el(
 					'div',
 					'dict-error',
-					el('p', undefined, current.error ?? 'The lookup failed.'),
+					el('p', undefined, content.error ?? 'The lookup failed.'),
 					retry
 				)
 			}
@@ -178,19 +157,15 @@ export const gui = defineGUI<DictionaryApp>({
 			)
 		}
 
-		requestAnimationFrame(() => input.focus())
-		setField(current.query)
+		const focusing = requestAnimationFrame(() => input.focus())
+		local.subscribe(render)
 		render()
 
 		return {
-			update(next) {
-				current = next ?? initialState
-				// An agent-driven lookup lands here too: the entry appears and the field
-				// catches up, so submitting again repeats THIS word, not a stale one.
-				if (!pending && !edited) setField(current.query)
-				render()
-			},
+			update: (next) => local.send({ type: 'app', state: next }),
 			unmount() {
+				cancelAnimationFrame(focusing)
+				local.dispose()
 				root.classList.remove('dict')
 				root.replaceChildren()
 			}
